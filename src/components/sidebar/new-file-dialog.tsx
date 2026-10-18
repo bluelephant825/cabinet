@@ -79,6 +79,7 @@ export function NewFileDialog({
   const expandPath = useTreeStore((s) => s.expandPath);
   const loadPage = useEditorStore((s) => s.loadPage);
   const setSection = useAppStore((s) => s.setSection);
+  const setAppMode = useAppStore((s) => s.setAppMode);
 
   const [selected, setSelected] = useState<string>("markdown");
   const [name, setName] = useState("");
@@ -132,6 +133,8 @@ export function NewFileDialog({
 
       if (parentPath) expandPath(parentPath);
       await loadTree();
+      // Creation can finish after the user has switched surfaces again.
+      setAppMode("edit");
       selectPage(data.path);
       if (data.isPage) void loadPage(data.path);
       setSection(
@@ -139,16 +142,6 @@ export function NewFileDialog({
           ? { type: "page", cabinetPath: contextCabinetPath }
           : { type: "page" }
       );
-
-      // Chat-editor handoff: invite the user to tell the AI what to do next.
-      if (typeof window !== "undefined") {
-        const fileName = data.path.split("/").pop() || trimmed;
-        window.dispatchEvent(
-          new CustomEvent("cabinet:open-editor-chat", {
-            detail: { pagePath: data.path, fileName },
-          })
-        );
-      }
 
       onOpenChange(false);
     } catch (err) {

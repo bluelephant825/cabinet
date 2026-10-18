@@ -117,6 +117,7 @@ export function TreeView() {
   const loadPage = useEditorStore((s) => s.loadPage);
   const section = useAppStore((s) => s.section);
   const setSection = useAppStore((s) => s.setSection);
+  const setAppMode = useAppStore((s) => s.setAppMode);
   const cabinetVisibilityModes = useAppStore((s) => s.cabinetVisibilityModes);
   const setCabinetVisibilityMode = useAppStore((s) => s.setCabinetVisibilityMode);
   const activeDrawer = useAppStore((s) => s.sidebarDrawer);
@@ -931,7 +932,10 @@ export function TreeView() {
                     <FilePlus className="h-4 w-4 me-2" />
                     {t("treeNode:addSubPage")}
                   </ContextMenuItem>
-                  <ContextMenuItem onClick={() => setNewFileOpen(true)}>
+                  <ContextMenuItem onClick={() => {
+                    setAppMode("edit");
+                    setNewFileOpen(true);
+                  }}>
                     <FilePlus2 className="h-4 w-4 me-2" />
                     {t("treeNode:createFile")}
                   </ContextMenuItem>

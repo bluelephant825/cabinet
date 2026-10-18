@@ -1479,7 +1479,10 @@ function TreeNodeImpl({
               <FolderPlus className="h-4 w-4 me-2" />
               {t("treeNode:newFolder")}
             </ContextMenuItem>
-            <ContextMenuItem disabled={isReadOnly} onClick={() => setNewFileOpen(true)}>
+            <ContextMenuItem disabled={isReadOnly} onClick={() => {
+              setAppMode("edit");
+              setNewFileOpen(true);
+            }}>
               <FilePlus2 className="h-4 w-4 me-2" />
               {t("treeNode:createFile")}
             </ContextMenuItem>
