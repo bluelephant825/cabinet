@@ -61,6 +61,20 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+.pele {
+  --pele-bg: var(--background);
+  --pele-fg: var(--foreground);
+  --pele-muted: var(--muted-foreground);
+  --pele-line: var(--foreground);
+  --pele-surface: var(--card);
+  --pele-surface-alt: var(--muted);
+  --pele-border: var(--border);
+  --pele-accent: var(--primary);
+  --pele-font: var(--font-sans), sans-serif;
+  --pele-font-mono: var(--font-mono), monospace;
+  --pele-radius: var(--radius);
+}
+
 :root {
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);

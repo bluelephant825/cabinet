@@ -45,7 +45,7 @@ const SAFE_URI =
 //   - `srcdoc` would let an allowed <iframe> run script in OUR origin.
 //   - `style` is refused on prose because nothing the pipeline emits needs it,
 //     and it is the standard vector for overlay/clickjacking tricks. The SVG
-//     profile re-enables it, because mermaid genuinely cannot render without it.
+//     profile re-enables it for diagram styling and notebook SVG output.
 const BASE_FORBID_ATTR = ["srcdoc", "formaction", "ping", "style"];
 const BASE_FORBID_TAGS = ["script", "style", "form", "object", "embed", "base", "link", "meta"];
 
@@ -80,15 +80,13 @@ const RICH: Config = {
 };
 
 /**
- * SVG: mermaid diagrams and a notebook's `image/svg+xml` outputs.
+ * SVG: Pele-rendered Mermaid diagrams and notebook `image/svg+xml` outputs.
  *
- * Both mermaid call sites run with `securityLevel: "loose"`, which means
- * mermaid does NOT sanitize its own output and permits HTML labels — so a
- * diagram authored by an agent is itself an injection vector, and this profile
- * is the only thing standing between that and the DOM. A notebook's SVG output
- * is straight from a file the user opened, i.e. fully untrusted.
+ * Pele escapes diagram text and filters links and styles itself. This profile
+ * remains defense in depth at both diagram render boundaries. A notebook's SVG
+ * output is straight from a file the user opened, i.e. fully untrusted.
  *
- * `html: true` is required alongside the SVG profiles because mermaid emits
+ * `html: true` is required alongside the SVG profiles for notebook SVGs with
  * HTML labels inside `<foreignObject>`. DOMPurify sanitizes across both
  * namespaces and specifically defends the namespace-confusion tricks that make
  * foreignObject interesting to an attacker.
@@ -96,18 +94,17 @@ const RICH: Config = {
  * `foreignObject` needs BOTH an ADD_TAGS entry and an HTML_INTEGRATION_POINTS
  * entry. DOMPurify refuses HTML children inside an SVG parent unless that
  * parent is a declared integration point, and its default list is just
- * `annotation-xml` — so without the second half, mermaid's labels come back as
+ * `annotation-xml` — so without the second half, notebook labels come back as
  * empty boxes. Opting in does NOT weaken the scrub: HTML inside foreignObject
  * still goes through the full allowlist (verified in sanitize.test.ts — an
  * <img onerror> and a javascript: href planted in a foreignObject both die).
  *
- * KNOWN RESIDUAL RISK: `<style>` is allowed, because stripping it renders every
- * diagram as unstyled spaghetti — and DOMPurify does not sanitize CSS. A
- * hostile diagram can therefore inject global CSS rules. That is a UI-spoofing
+ * KNOWN RESIDUAL RISK: `<style>` is allowed for notebook SVGs, and DOMPurify
+ * does not sanitize CSS. A hostile notebook can therefore inject global CSS
+ * rules. That is a UI-spoofing
  * / clickjacking surface, NOT script execution (browsers do not run
- * `javascript:` inside CSS). Closing it properly means flipping mermaid off
- * `securityLevel: "loose"`, which changes how labels render and is a separate
- * change from this one.
+ * `javascript:` inside CSS). Closing it properly requires isolating notebook
+ * SVG styles, which is a separate change from diagram rendering.
  */
 const SVG: Config = {
   USE_PROFILES: { svg: true, svgFilters: true, html: true },

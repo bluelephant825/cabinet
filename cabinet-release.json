@@ -1,44 +1,44 @@
 {
   "manifestVersion": 1,
-  "version": "0.6.5",
+  "version": "0.6.6",
   "channel": "stable",
-  "releaseDate": "2026-10-03T16:42:15.789Z",
-  "gitTag": "v0.6.5",
+  "releaseDate": "2026-10-18T11:08:13.948Z",
+  "gitTag": "v0.6.6",
   "repositoryUrl": "https://github.com/bluelephant825/cabinet",
-  "releaseNotesUrl": "https://github.com/bluelephant825/cabinet/releases/tag/v0.6.5",
-  "sourceTarballUrl": "https://github.com/bluelephant825/cabinet/archive/refs/tags/v0.6.5.tar.gz",
+  "releaseNotesUrl": "https://github.com/bluelephant825/cabinet/releases/tag/v0.6.6",
+  "sourceTarballUrl": "https://github.com/bluelephant825/cabinet/archive/refs/tags/v0.6.6.tar.gz",
   "appBundles": {
     "darwin-arm64": {
-      "assetName": "cabinet-app-darwin-arm64-v0.6.5.tgz",
-      "url": "https://github.com/bluelephant825/cabinet/releases/download/v0.6.5/cabinet-app-darwin-arm64-v0.6.5.tgz"
+      "assetName": "cabinet-app-darwin-arm64-v0.6.6.tgz",
+      "url": "https://github.com/bluelephant825/cabinet/releases/download/v0.6.6/cabinet-app-darwin-arm64-v0.6.6.tgz"
     },
     "darwin-x64": {
-      "assetName": "cabinet-app-darwin-x64-v0.6.5.tgz",
-      "url": "https://github.com/bluelephant825/cabinet/releases/download/v0.6.5/cabinet-app-darwin-x64-v0.6.5.tgz"
+      "assetName": "cabinet-app-darwin-x64-v0.6.6.tgz",
+      "url": "https://github.com/bluelephant825/cabinet/releases/download/v0.6.6/cabinet-app-darwin-x64-v0.6.6.tgz"
     },
     "linux-arm64": {
-      "assetName": "cabinet-app-linux-arm64-v0.6.5.tgz",
-      "url": "https://github.com/bluelephant825/cabinet/releases/download/v0.6.5/cabinet-app-linux-arm64-v0.6.5.tgz"
+      "assetName": "cabinet-app-linux-arm64-v0.6.6.tgz",
+      "url": "https://github.com/bluelephant825/cabinet/releases/download/v0.6.6/cabinet-app-linux-arm64-v0.6.6.tgz"
     },
     "linux-x64": {
-      "assetName": "cabinet-app-linux-x64-v0.6.5.tgz",
-      "url": "https://github.com/bluelephant825/cabinet/releases/download/v0.6.5/cabinet-app-linux-x64-v0.6.5.tgz"
+      "assetName": "cabinet-app-linux-x64-v0.6.6.tgz",
+      "url": "https://github.com/bluelephant825/cabinet/releases/download/v0.6.6/cabinet-app-linux-x64-v0.6.6.tgz"
     }
   },
   "npmPackage": "create-cabinet",
-  "createCabinetVersion": "0.6.5",
+  "createCabinetVersion": "0.6.6",
   "cabinetaiPackage": "cabinetai",
-  "cabinetaiVersion": "0.6.5",
+  "cabinetaiVersion": "0.6.6",
   "electron": {
     "macos": {
       "arch": "arm64",
-      "zipAssetName": "Cabinet-darwin-arm64-0.6.5.zip",
-      "dmgAssetName": "Cabinet-0.6.5-arm64.dmg"
+      "zipAssetName": "Cabinet-darwin-arm64-0.6.6.zip",
+      "dmgAssetName": "Cabinet-0.6.6-arm64.dmg"
     },
     "windows": {
-      "zipAssetName": "Cabinet-win32-x64-0.6.5.zip",
-      "setupExeAssetName": "Cabinet-0.6.5.Setup.exe",
-      "nupkgAssetName": "cabinet-0.6.5-full.nupkg",
+      "zipAssetName": "Cabinet-win32-x64-0.6.6.zip",
+      "setupExeAssetName": "Cabinet-0.6.6.Setup.exe",
+      "nupkgAssetName": "cabinet-0.6.6-full.nupkg",
       "releasesAssetName": "RELEASES"
     }
   }

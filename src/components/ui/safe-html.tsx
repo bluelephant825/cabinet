@@ -16,11 +16,11 @@ import { sanitizeHtml, type SanitizeProfile } from "@/lib/security/sanitize";
  *
  * Pick the `profile` that matches the PRODUCER, not the vibe:
  *   rich  — markdown/prose HTML (agent messages, notes, READMEs)
- *   svg   — mermaid diagrams, notebook image/svg+xml outputs
+ *   svg   — Pele-rendered Mermaid diagrams, notebook image/svg+xml outputs
  *   code  — lowlight syntax-highlighted spans
  *   table — SheetJS sheet_to_html output
  *
- * Sanitizing is memoized on (html, profile): mermaid and the source viewer
+ * Sanitizing is memoized on (html, profile): diagrams and the source viewer
  * re-render on every pan/zoom frame, and re-scrubbing a large SVG each frame
  * would be visible jank.
  */

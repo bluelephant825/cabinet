@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { sanitizeHtml } from "./sanitize";
 import { markdownToHtml } from "@/lib/markdown/to-html";
 import { renderLatexToHtml } from "@/components/editor/latex-render";
+import { renderMermaid } from "@/lib/diagrams/render-mermaid";
 
 // Two halves, and both matter.
 //
@@ -145,9 +146,8 @@ test("latex: still strips active content and refuses KaTeX HTML extensions", () 
 
 // ------------------------------------------------------------------------ svg
 
-// Both mermaid call sites use securityLevel: "loose", so mermaid does NOT
-// sanitize its own output and permits HTML labels. This profile is the only
-// thing between an agent-authored diagram and the DOM.
+// Pele filters diagram markup itself; sanitization remains defense in depth.
+// Notebook SVGs are fully untrusted and share this profile.
 test("svg: strips script and handlers from a mermaid-shaped payload", () => {
   const payloads = [
     '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
@@ -160,6 +160,46 @@ test("svg: strips script and handlers from a mermaid-shaped payload", () => {
     const clean = sanitizeHtml(payload, "svg");
     assert.ok(!XSS(clean), `payload survived: ${payload} -> ${clean}`);
     assert.ok(!clean.toLowerCase().includes("alert"), `alert() survived: ${payload} -> ${clean}`);
+  }
+});
+
+test("svg: real pele diagrams retain labels, geometry, theme variables, and markers", async () => {
+  const sources = [
+    'flowchart LR\n  A[Start] --> B[Finish]:::done\n  classDef done fill:#abcdef,stroke:#123456',
+    "sequenceDiagram\n  Alice->>Bob: Hello",
+    'pie title Fruit\n  "Apples" : 60\n  "Pears" : 40',
+  ];
+  for (const [index, source] of sources.entries()) {
+    const svg = await renderMermaid(source, { idPrefix: `survival-${index}` });
+    const clean = sanitizeHtml(svg, "svg");
+    assert.match(clean, /class="pele[\s"]/);
+    assert.match(clean, /<path\b/);
+    assert.match(clean, /var\(--pele-/);
+    assert.ok(!XSS(clean));
+    if (index === 0) {
+      assert.match(clean, /Start/);
+      assert.match(clean, /Finish/);
+      assert.match(clean, /#abcdef/);
+      assert.match(clean, /<path class="pele-marker" d="[^"]+"/);
+    } else if (index === 1) {
+      assert.match(clean, /Alice/);
+      assert.match(clean, /Hello/);
+    } else {
+      assert.match(clean, /Apples/);
+      assert.match(clean, /Pears/);
+    }
+  }
+});
+
+test("svg: hostile pele labels and links cannot become executable markup", async () => {
+  const svg = await renderMermaid(
+    'flowchart LR\n  A["<img src=x onerror=alert(1)>"] --> B[Safe]\n  click A "javascript:alert(1)"',
+    { idPrefix: "hostile" },
+  );
+  for (const markup of [svg, sanitizeHtml(svg, "svg")]) {
+    assert.ok(!XSS(markup), `active markup survived: ${markup}`);
+    assert.doesNotMatch(markup, /<img\b/i);
+    assert.match(markup, /Safe/);
   }
 });
 

@@ -45,3 +45,15 @@ test("code block with internal empty lines preserves them exactly", async () => 
   const md2 = htmlToMarkdown(html2);
   assert.ok(md2.includes("const x = 1;\n\n\nconsole.log(x);\n```"), "Should still preserve exactly 2 internal empty lines");
 });
+
+test("mermaid fences preserve language and diagram source across repeated saves", async () => {
+  const source = 'flowchart LR\n  A["Research & notes"] --> B["Write<br/>summary"]\n  classDef done fill:#abcdef\n  class B done';
+  const markdown = `\`\`\`mermaid\n${source}\n\`\`\``;
+  let saved = markdown;
+  for (let index = 0; index < 3; index++) {
+    const html = await markdownToHtml(saved, "diagram-page");
+    assert.match(html, /class="language-mermaid"/);
+    saved = htmlToMarkdown(html);
+    assert.equal(saved.trim(), markdown);
+  }
+});

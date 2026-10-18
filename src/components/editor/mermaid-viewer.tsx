@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useEffect, useState, useCallback, useRef, useId } from "react";
 import { Download, Code2, Eye, Copy, Check, ZoomIn, ZoomOut, Maximize, FileCode, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ViewerToolbar } from "@/components/layout/viewer-toolbar";
@@ -10,6 +10,7 @@ import { useLocale } from "@/i18n/use-locale";
 import { SplitScreenIcon } from "./editor-toolbar";
 import { SafeHtml } from "@/components/ui/safe-html";
 import { getHost } from "@/lib/host";
+import { renderMermaid } from "@/lib/diagrams/render-mermaid";
 
 interface MermaidViewerProps {
   path: string;
@@ -36,7 +37,7 @@ export function MermaidViewer({ path, title }: MermaidViewerProps) {
   const panStart = useRef({ x: 0, y: 0, panX: 0, panY: 0 });
   const containerRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
-  const renderIdRef = useRef(0);
+  const diagramId = `cabinet-mermaid-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
 
   const ZOOM_STEP = 0.25;
   const ZOOM_MIN = 0.25;
@@ -133,32 +134,29 @@ export function MermaidViewer({ path, title }: MermaidViewerProps) {
   }, [source, path, assetUrl]);
 
   useEffect(() => {
-    if (!debouncedSource.trim()) return;
+    let cancelled = false;
     const renderDiagram = async () => {
       try {
-        const mermaid = (await import("mermaid")).default;
-        mermaid.initialize({
-          startOnLoad: false,
-          theme: document.documentElement.classList.contains("dark") ? "dark" : "default",
-          securityLevel: "loose",
-          suppressErrorRendering: true,
+        const rendered = await renderMermaid(debouncedSource, {
+          idPrefix: diagramId,
+          fontFamily: getComputedStyle(containerRef.current ?? document.body).fontFamily,
         });
-
-        // Validate syntax first to avoid mermaid injecting error SVGs into the DOM
-        await mermaid.parse(debouncedSource.trim());
-
-        const id = `mermaid-${++renderIdRef.current}`;
-        const { svg: rendered } = await mermaid.render(id, debouncedSource.trim());
-        setSvg(rendered);
-        setError("");
+        if (!cancelled) {
+          setSvg(rendered);
+          setError("");
+        }
       } catch (err) {
-        // Clean up any error elements mermaid may have injected into the DOM
-        document.querySelectorAll('[id^="dmermaid-"], [id^="d"]:has(> .error-icon)').forEach(el => el.remove());
-        setError(err instanceof Error ? err.message : "Failed to render diagram");
+        if (!cancelled) {
+          setSvg("");
+          setError(err instanceof Error ? err.message : "Failed to render diagram");
+        }
       }
     };
     void renderDiagram();
-  }, [debouncedSource]);
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedSource, diagramId]);
 
   const copySource = () => {
     navigator.clipboard.writeText(source);

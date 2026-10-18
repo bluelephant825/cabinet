@@ -8,7 +8,7 @@
  * diagram/source toggle. renderHTML is left untouched, so the block still
  * serializes to a plain ```mermaid fence and files round-trip unchanged.
  *
- * Reuses the same mermaid render path as the standalone MermaidViewer.
+ * Reuses the same Pele render path as the standalone MermaidViewer.
  */
 
 import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
@@ -18,16 +18,14 @@ import {
   NodeViewContent,
   type NodeViewProps,
 } from "@tiptap/react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useId } from "react";
 import { Code, Eye, ZoomIn, ZoomOut, Maximize } from "lucide-react";
 import { SafeHtml } from "@/components/ui/safe-html";
+import { renderMermaid } from "@/lib/diagrams/render-mermaid";
 
 // Kept identical to the previous CodeBlockLowlight config so non-mermaid
 // blocks look exactly as before.
 const PRE_CLASS = "rounded-md bg-muted p-4 font-mono text-sm";
-
-// mermaid.render needs a unique, selector-safe DOM id per diagram.
-let RENDER_SEQ = 0;
 
 function MermaidCodeBlockView({ node, selected }: NodeViewProps) {
   const isMermaid = String(node.attrs.language ?? "").toLowerCase() === "mermaid";
@@ -38,7 +36,8 @@ function MermaidCodeBlockView({ node, selected }: NodeViewProps) {
   );
   const [svg, setSvg] = useState("");
   const [error, setError] = useState("");
-  const idRef = useRef(`cabinet-mermaid-${++RENDER_SEQ}`);
+  const diagramId = `cabinet-mermaid-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const containerRef = useRef<HTMLDivElement>(null);
 
   // Zoom + pan (mirrors the standalone MermaidViewer). Wheel needs Ctrl/Cmd so
   // plain scroll still scrolls the page; left-drag pans.
@@ -82,27 +81,13 @@ function MermaidCodeBlockView({ node, selected }: NodeViewProps) {
 
   useEffect(() => {
     if (!isMermaid || mode !== "preview") return;
-    const src = source.trim();
-    if (!src) {
-      setSvg("");
-      setError("");
-      return;
-    }
-
     let cancelled = false;
     (async () => {
       try {
-        const mermaid = (await import("mermaid")).default;
-        mermaid.initialize({
-          startOnLoad: false,
-          theme: document.documentElement.classList.contains("dark")
-            ? "dark"
-            : "default",
-          securityLevel: "loose",
-          suppressErrorRendering: true,
+        const rendered = await renderMermaid(source, {
+          idPrefix: diagramId,
+          fontFamily: getComputedStyle(containerRef.current ?? document.body).fontFamily,
         });
-        await mermaid.parse(src);
-        const { svg: rendered } = await mermaid.render(idRef.current, src);
         if (!cancelled) {
           setSvg(rendered);
           setError("");
@@ -110,10 +95,8 @@ function MermaidCodeBlockView({ node, selected }: NodeViewProps) {
           setPan({ x: 0, y: 0 });
         }
       } catch (err) {
-        // suppressErrorRendering can still leave a stray measuring node behind.
-        document.getElementById(idRef.current)?.remove();
-        document.getElementById(`d${idRef.current}`)?.remove();
         if (!cancelled) {
+          setSvg("");
           setError(err instanceof Error ? err.message : "Invalid diagram");
         }
       }
@@ -121,10 +104,7 @@ function MermaidCodeBlockView({ node, selected }: NodeViewProps) {
     return () => {
       cancelled = true;
     };
-    // ponytail: theme read at render time, not reactive. A theme switch keeps
-    // the old diagram colors until the next edit. Add a theme listener if that
-    // ever bothers anyone.
-  }, [isMermaid, mode, source]);
+  }, [isMermaid, mode, source, diagramId]);
 
   // Non-mermaid code blocks: same DOM as the default CodeBlockLowlight so
   // lowlight decorations and styling are unchanged.
@@ -232,6 +212,7 @@ function MermaidCodeBlockView({ node, selected }: NodeViewProps) {
               </div>
             ) : svg ? (
               <SafeHtml
+                ref={containerRef}
                 html={svg}
                 profile="svg"
                 className="flex h-full w-full items-center justify-center p-4 [&_svg]:!h-full [&_svg]:!max-h-none [&_svg]:!max-w-none [&_svg]:!w-full"
