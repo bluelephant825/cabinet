@@ -5,6 +5,10 @@ import vm from "node:vm";
 import ts from "typescript";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { Schema } from "@tiptap/pm/model";
+import { EditorState, NodeSelection } from "@tiptap/pm/state";
+import { baseKeymap } from "@tiptap/pm/commands";
+import type { NodeViewProps } from "@tiptap/react";
 
 function parseSource(path: string) {
   const source = fs.readFileSync(new URL(path, import.meta.url), "utf8");
@@ -69,7 +73,11 @@ function createMermaidView() {
       if (!(index in states)) states[index] = typeof initial === "function" ? initial() : initial;
       return [states[index], (next: unknown) => { states[index] = next; }];
     },
-    useRef: (current: unknown) => ({ current }),
+    useRef: (current: unknown) => {
+      const index = cursor++;
+      if (!(index in states)) states[index] = { current };
+      return states[index];
+    },
     useId: () => "diagram-test",
     useCallback: (callback: unknown) => callback,
     useEffect: () => {},
@@ -81,13 +89,15 @@ function createMermaidView() {
     ZoomOut: () => null,
     Maximize: () => null,
   });
-  return (textContent: string) => {
+  const tree = (textContent: string, props: Partial<NodeViewProps> = {}) => {
     cursor = 0;
-    return renderToStaticMarkup(view({
+    return view({
       node: { attrs: { language: "mermaid" }, textContent },
       selected: false,
-    }));
+      ...props,
+    }) as React.ReactElement;
   };
+  return Object.assign((textContent: string) => renderToStaticMarkup(tree(textContent)), { tree });
 }
 
 test("a new empty Mermaid scaffold starts in Code view and stays editable while typing", () => {
@@ -101,4 +111,113 @@ test("a new empty Mermaid scaffold starts in Code view and stays editable while 
 
 test("existing non-empty Mermaid blocks still open in Diagram view", () => {
   assert.match(createMermaidView()("flowchart LR\n  A --> B"), /<pre class="hidden"/);
+});
+
+type PreviewProps = {
+  children?: React.ReactNode;
+  onPointerDown: (event: React.PointerEvent) => void;
+  onPointerMove: (event: React.PointerEvent) => void;
+  onPointerUp: () => void;
+  onPointerCancel: () => void;
+  onLostPointerCapture: () => void;
+  style: { cursor: string };
+};
+
+function findPreview(tree: React.ReactElement): PreviewProps {
+  const visit = (node: React.ReactNode): PreviewProps | undefined => {
+    if (!React.isValidElement<Partial<PreviewProps>>(node)) return;
+    if (node.props.onPointerMove) return node.props as PreviewProps;
+    return React.Children.toArray(node.props.children).map(visit).find(Boolean);
+  };
+  const preview = visit(tree);
+  assert.ok(preview, "the diagram preview must expose its pointer handlers");
+  return preview;
+}
+
+const schema = new Schema({
+  nodes: {
+    doc: { content: "block+" },
+    paragraph: { group: "block", content: "text*" },
+    codeBlock: { group: "block", content: "text*", code: true, attrs: { language: {} } },
+    text: { group: "inline" },
+  },
+});
+
+function selectionHarness(editable = true, detached = false) {
+  const source = "flowchart LR\n  A --> B";
+  const paragraph = (text: string) => schema.nodes.paragraph.create(null, schema.text(text));
+  let state = EditorState.create({
+    doc: schema.nodes.doc.create(null, [
+      paragraph("before"),
+      schema.nodes.codeBlock.create({ language: "mermaid" }, schema.text(source)),
+      paragraph("after"),
+    ]),
+  });
+  let focused = false;
+  let prevented = false;
+  let captured: number | undefined;
+  const chain = {
+    setNodeSelection(pos: number) {
+      state = state.apply(state.tr.setSelection(NodeSelection.create(state.doc, pos)));
+      return this;
+    },
+    focus() { focused = true; return this; },
+    run() { return true; },
+  };
+  const editor = { isEditable: editable, chain: () => chain } as unknown as NodeViewProps["editor"];
+  const render = createMermaidView();
+  const preview = () => findPreview(render.tree(source, { editor, getPos: () => detached ? undefined : 8 }));
+  const event = {
+    button: 0, pointerId: 1, clientX: 10, clientY: 20,
+    preventDefault: () => { prevented = true; },
+    currentTarget: { setPointerCapture: (id: number) => { captured = id; } },
+  } as unknown as React.PointerEvent;
+  return {
+    preview, event,
+    state: () => state,
+    focused: () => focused,
+    prevented: () => prevented,
+    captured: () => captured,
+    dispatch: (tr: Parameters<typeof state.apply>[0]) => { state = state.apply(tr); },
+  };
+}
+
+for (const key of ["Backspace", "Delete"]) {
+  test(`clicking a rendered Mermaid block selects it for ${key} without deleting adjacent text`, () => {
+    const harness = selectionHarness();
+    harness.preview().onPointerDown(harness.event);
+    assert.equal(harness.prevented(), true, "native caret placement must not override node selection");
+    assert.equal(harness.focused(), true, "keyboard deletion must target the editor");
+    assert.equal(harness.captured(), 1);
+    const { selection } = harness.state();
+    assert.ok(selection instanceof NodeSelection);
+    assert.equal(selection.node.attrs.language, "mermaid");
+    assert.equal(baseKeymap[key](harness.state(), harness.dispatch), true);
+    assert.equal(harness.state().doc.childCount, 2);
+    assert.equal(harness.state().doc.child(0).textContent, "before");
+    assert.equal(harness.state().doc.child(1).textContent, "after");
+  });
+}
+
+test("diagram selection preserves panning and clears it after release or cancellation", () => {
+  for (const finish of ["onPointerUp", "onPointerCancel", "onLostPointerCapture"] as const) {
+    const harness = selectionHarness();
+    harness.preview().onPointerDown(harness.event);
+    assert.equal(harness.preview().style.cursor, "grabbing");
+    harness.preview().onPointerMove({ clientX: 40, clientY: 60 } as React.PointerEvent);
+    assert.ok(harness.state().selection instanceof NodeSelection);
+    harness.preview()[finish]();
+    assert.equal(harness.preview().style.cursor, "grab");
+  }
+});
+
+test("right-click, read-only previews, and detached views do not change editor selection", () => {
+  for (const scenario of ["right-click", "read-only", "detached"]) {
+    const harness = selectionHarness(scenario !== "read-only", scenario === "detached");
+    harness.preview().onPointerDown(scenario === "right-click"
+      ? { ...harness.event, button: 2 }
+      : harness.event);
+    assert.equal(harness.focused(), false);
+    assert.ok(!(harness.state().selection instanceof NodeSelection));
+  }
 });

@@ -27,7 +27,7 @@ import { renderMermaid } from "@/lib/diagrams/render-mermaid";
 // blocks look exactly as before.
 const PRE_CLASS = "rounded-md bg-muted p-4 font-mono text-sm";
 
-function MermaidCodeBlockView({ node, selected }: NodeViewProps) {
+function MermaidCodeBlockView({ node, selected, editor, getPos }: NodeViewProps) {
   const isMermaid = String(node.attrs.language ?? "").toLowerCase() === "mermaid";
   const source = node.textContent;
 
@@ -61,11 +61,18 @@ function MermaidCodeBlockView({ node, selected }: NodeViewProps) {
   const onPointerDown = useCallback(
     (e: React.PointerEvent) => {
       if (e.button !== 0) return;
+      // The non-editable preview cannot select its code block automatically.
+      // Suppress native caret placement so Delete targets the whole diagram.
+      e.preventDefault();
+      const pos = getPos();
+      if (editor.isEditable && typeof pos === "number") {
+        editor.chain().setNodeSelection(pos).focus(undefined, { scrollIntoView: false }).run();
+      }
       setIsPanning(true);
       panStart.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y };
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     },
-    [pan],
+    [pan, editor, getPos],
   );
   const onPointerMove = useCallback(
     (e: React.PointerEvent) => {
@@ -202,6 +209,8 @@ function MermaidCodeBlockView({ node, selected }: NodeViewProps) {
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
+            onPointerCancel={onPointerUp}
+            onLostPointerCapture={onPointerUp}
             onDoubleClick={() => setMode("edit")}
           >
             {error ? (
