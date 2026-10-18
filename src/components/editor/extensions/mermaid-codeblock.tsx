@@ -203,7 +203,7 @@ function MermaidCodeBlockView({ node, selected, editor, getPos }: NodeViewProps)
           {/* Viewport */}
           <div
             contentEditable={false}
-            className="h-[520px] w-full overflow-hidden"
+            className="h-130 w-full overflow-hidden"
             style={{ cursor: isPanning ? "grabbing" : "grab" }}
             onWheel={onWheel}
             onPointerDown={onPointerDown}
@@ -224,7 +224,7 @@ function MermaidCodeBlockView({ node, selected, editor, getPos }: NodeViewProps)
                 ref={containerRef}
                 html={svg}
                 profile="svg"
-                className="flex h-full w-full items-center justify-center p-4 [&_svg]:!h-full [&_svg]:!max-h-none [&_svg]:!max-w-none [&_svg]:!w-full"
+                className="flex h-full w-full items-center justify-center p-4 [&_svg]:h-full! [&_svg]:max-h-none! [&_svg]:max-w-none! [&_svg]:w-full!"
                 style={{
                   transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
                 }}
@@ -242,7 +242,7 @@ function MermaidCodeBlockView({ node, selected, editor, getPos }: NodeViewProps)
           hidden (not unmounted) while the diagram shows.
           ponytail: hidden via display:none; edit via the Code toggle, don't
           try to click into it while previewing. */}
-      <pre className={showDiagram ? "hidden" : `${PRE_CLASS} !my-0 !rounded-none`}>
+      <pre className={showDiagram ? "hidden" : `${PRE_CLASS} my-0! rounded-none!`}>
         <NodeViewContent<"code"> as="code" />
       </pre>
     </NodeViewWrapper>
