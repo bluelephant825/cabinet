@@ -163,6 +163,7 @@ const commands: SlashCommand[] = [
   { label: "File", icon: File, description: "Attach any file to this page", category: "media", action: { type: "popover", kind: { type: "media", kind: "file" } } },
 
   // Advanced
+  { label: "Mermaid Diagram", icon: Workflow, description: "Insert a Mermaid diagram in Code view", category: "advanced", action: { type: "direct", run: (editor) => editor.chain().focus().setCodeBlock({ language: "mermaid" }).run() } },
   { label: "Callout", icon: Info, description: "Insert an info callout", category: "advanced", action: { type: "direct", run: (editor) => editor.chain().focus().wrapIn("callout", { type: "info" }).run() } },
   { label: "Warning", icon: AlertTriangle, description: "Insert a warning callout", category: "advanced", action: { type: "direct", run: (editor) => editor.chain().focus().wrapIn("callout", { type: "warning" }).run() } },
   { label: "Math", icon: Sigma, description: "Insert a LaTeX math expression", category: "advanced", action: { type: "popover", kind: { type: "math" } } },
