@@ -7,6 +7,20 @@ import "@excalidraw/excalidraw/index.css";
 import { useTheme } from "@/components/theme-provider";
 import { Save, LogOut, Loader2 } from "lucide-react";
 
+declare global {
+  interface Window {
+    EXCALIDRAW_ASSET_PATH?: string | string[];
+  }
+}
+
+// Fonts, locales, and the SVG-export subsetting worker are vendored under
+// public/excalidraw-assets (copied from @excalidraw/excalidraw/dist/prod).
+// Without this the package fetches them from esm.sh and offline drawings
+// silently lose their hand-drawn fonts. The esm.sh URL remains as fallback.
+if (typeof window !== "undefined") {
+  window.EXCALIDRAW_ASSET_PATH = "/excalidraw-assets";
+}
+
 function ExcalidrawEditorInner() {
   const searchParams = useSearchParams();
   const path = searchParams.get("path");
