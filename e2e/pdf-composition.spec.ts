@@ -55,6 +55,70 @@ async function ensureChatPanelClosed(page: Page) {
   await expect(page.getByRole("button", { name: "Highlights & Notes" })).toHaveCount(0);
 }
 
+test("pdf composer: delete page selections and inspector selections without deleting field content", async ({ page }) => {
+  test.setTimeout(180_000);
+  await setup(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const source = newComposition("blank");
+  source.body = [
+    { type: "heading", id: "delete-heading", props: { text: "Delete this heading" } },
+    { type: "stack", id: "delete-stack", children: [
+      { type: "text", id: "delete-child", props: { text: "Nested text" } },
+    ] },
+    { type: "text", id: "delete-last", props: { text: "Last paragraph" } },
+  ];
+  const created = await page.request.post(`${cabinet.appUrl}/api/documents/pdf-composition/source`, {
+    data: { virtualPath: "deletion.pdf.source.json", composition: source },
+  });
+  expect(created.ok()).toBe(true);
+  await page.goto(`${cabinet.appUrl}/room`);
+  await page.getByRole("button", { name: "deletion.pdf.source", exact: true }).first().click();
+  await page.getByRole("button", { name: "Compose", exact: true }).click();
+  const preview = page.getByTestId("pdf-preview");
+  const inspector = page.getByTestId("pdf-inspector");
+  const readSource = async () => JSON.parse(await cabinet.read("deletion.pdf.source.json"));
+  const bodyIds = async () => (await readSource()).body.map((node: { id: string }) => node.id);
+  const heading = preview.locator('[data-page-node="delete-heading"]');
+  await expect(heading).toBeVisible({ timeout: 60_000 });
+  await heading.click();
+  await page.keyboard.press("Delete");
+  await expect.poll(bodyIds).toEqual(["delete-stack", "delete-last"]);
+  await expect(inspector.getByRole("button", { name: "Delete", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect.poll(bodyIds).toEqual(source.body.map((node) => node.id));
+
+  const child = preview.locator('[data-page-node="delete-child"]');
+  await expect(child).toBeVisible({ timeout: 60_000 });
+  await child.click();
+  await page.keyboard.press("Backspace");
+  await expect.poll(async () => (await readSource()).body[1].children).toEqual([]);
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect.poll(async () => (await readSource()).body[1]?.children?.[0]?.id).toBe("delete-child");
+
+  await expect(heading).toBeVisible({ timeout: 60_000 });
+  await heading.click();
+  const text = inspector.locator("textarea").first();
+  await text.focus();
+  await text.evaluate((element: HTMLTextAreaElement) => element.setSelectionRange(element.value.length, element.value.length));
+  await text.press("Backspace");
+  await expect(text).toHaveValue("Delete this headin");
+  await text.evaluate((element: HTMLTextAreaElement) => element.setSelectionRange(0, 0));
+  await text.press("Delete");
+  await expect(text).toHaveValue("elete this headin");
+  await expect.poll(bodyIds).toEqual(source.body.map((node) => node.id));
+
+  // The visible inspector action also works for containers and removes their children.
+  await expect(child).toBeVisible({ timeout: 60_000 });
+  await child.click();
+  await preview.getByRole("button", { name: "Select parent", exact: true }).click();
+  await inspector.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect.poll(bodyIds).toEqual(["delete-heading", "delete-last"]);
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect.poll(async () => (await readSource()).body[1]?.children?.[0]?.id).toBe("delete-child");
+  await page.getByRole("button", { name: "Redo", exact: true }).click();
+  await expect.poll(bodyIds).toEqual(["delete-heading", "delete-last"]);
+});
+
 test("pdf composer: create, edit, preview, save, publish, conflict", async ({ page }) => {
   test.setTimeout(180_000);
   await setup(page);
@@ -242,6 +306,100 @@ test("pdf composer: create, edit, preview, save, publish, conflict", async ({ pa
     `${cabinet.appUrl}/api/documents/revision?path=quarterly%20(2).pdf`,
   );
   expect(copyCheck.ok).toBe(true);
+});
+
+test("PDF panels and thumbnails toggle independently, reclaim space, and remember preferences", async ({ page }) => {
+  test.setTimeout(180_000);
+  await setup(page);
+  await page.setViewportSize({ width: 1920, height: 1000 });
+  const source = newComposition("blank");
+  source.body = [
+    { type: "heading", id: "panels-first", props: { text: "First page" } },
+    { type: "page-break", id: "panels-break" },
+    { type: "heading", id: "panels-second", props: { text: "Second page" } },
+  ];
+  const created = await page.request.post(`${cabinet.appUrl}/api/documents/pdf-composition/source`, {
+    data: { virtualPath: "panels.pdf.source.json", composition: source },
+  });
+  expect(created.ok()).toBe(true);
+  // API-seeded fixtures must be included in the next tree snapshot.
+  expect((await page.request.get(`${cabinet.appUrl}/api/tree?fresh=1`)).ok()).toBe(true);
+  await page.goto(`${cabinet.appUrl}/room`);
+  const openSource = () => page.getByRole("button", { name: "panels.pdf.source", exact: true }).first().click();
+  await openSource();
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+  const preview = page.getByTestId("pdf-preview");
+  const palette = page.getByTestId("pdf-palette");
+  const inspector = page.getByTestId("pdf-inspector");
+  const outline = page.getByTestId("pdf-outline");
+  const thumbnails = preview.getByTestId("pdf-page-thumbnails");
+  const pageWidth = () => preview.getByTestId("pdf-page-scroll").locator("canvas").first()
+    .evaluate((canvas) => canvas.getBoundingClientRect().width);
+  await expect(preview.getByTestId("pdf-page-scroll").locator("canvas")).toHaveCount(2, { timeout: 60_000 });
+  await expect(palette).toBeVisible();
+  await expect(inspector).toBeVisible();
+  await expect(outline).toBeVisible();
+  await expect(page.getByRole("button", { name: "Hide PDF library", exact: true })).toHaveAttribute("aria-expanded", "true");
+  const initialWidth = await pageWidth();
+  await page.getByRole("button", { name: "Hide PDF library", exact: true }).click();
+  await expect(palette).toHaveCount(0);
+  await expect.poll(pageWidth).toBeGreaterThan(initialWidth + 100);
+  const withoutLibrary = await pageWidth();
+  await page.getByRole("button", { name: "Hide inspector", exact: true }).click();
+  await expect(inspector).toHaveCount(0);
+  await expect.poll(pageWidth).toBeGreaterThan(withoutLibrary + 200);
+  await expect(outline).toBeVisible();
+  await page.getByRole("button", { name: "Show PDF library", exact: true }).click();
+  await expect(palette).toBeVisible();
+  await page.getByRole("button", { name: "Show inspector", exact: true }).click();
+  await expect(inspector).toBeVisible();
+  await page.getByRole("button", { name: "Hide PDF library", exact: true }).click();
+  await page.getByRole("button", { name: "Hide inspector", exact: true }).click();
+  await page.getByRole("button", { name: "Theme builder", exact: true }).click();
+  await expect(inspector.getByTestId("pdf-theme-builder")).toHaveAttribute("open", "");
+  await page.getByRole("button", { name: "Hide inspector", exact: true }).click();
+
+  await expect(thumbnails).toHaveCount(0);
+  await expect.poll(pageWidth).toBeGreaterThan(withoutLibrary + 200);
+  const withoutThumbnails = await pageWidth();
+  await preview.getByRole("button", { name: "Show page thumbnails", exact: true }).click();
+  await expect(thumbnails.getByRole("button")).toHaveCount(2);
+  await expect(preview.getByRole("button", { name: "Hide page thumbnails", exact: true })).toHaveAttribute("aria-expanded", "true");
+  await expect.poll(pageWidth).toBeLessThan(withoutThumbnails - 50);
+  await thumbnails.getByRole("button", { name: "Page 2", exact: true }).click();
+  await expect.poll(() => preview.getByTestId("pdf-page-scroll").evaluate((element) => element.scrollTop)).toBeGreaterThan(100);
+  await preview.getByRole("button", { name: "Hide page thumbnails", exact: true }).click();
+  await expect(thumbnails).toHaveCount(0);
+  await expect.poll(pageWidth).toBeGreaterThan(withoutThumbnails - 2);
+  await preview.getByRole("button", { name: "Show page thumbnails", exact: true }).click();
+
+  await page.getByRole("button", { name: "Compose", exact: true }).click();
+  await expect(outline).toHaveCount(0);
+  await expect(palette).toHaveCount(0);
+  await expect(inspector).toHaveCount(0);
+  await expect(thumbnails).toBeVisible();
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+  await page.reload();
+  await openSource();
+  await expect(outline).toBeVisible();
+  await expect(palette).toHaveCount(0);
+  await expect(inspector).toHaveCount(0);
+  await expect(thumbnails).toBeVisible({ timeout: 60_000 });
+
+  await page.setViewportSize({ width: 900, height: 800 });
+  await page.getByRole("button", { name: "PDF library", exact: true }).click();
+  await expect(page.getByTestId("pdf-palette-drawer")).toBeVisible();
+  await page.getByRole("button", { name: "Hide PDF library", exact: true }).click();
+  await expect(page.getByTestId("pdf-palette-drawer")).toHaveCount(0);
+  await page.getByRole("button", { name: "Inspector", exact: true }).click();
+  await expect(page.getByTestId("pdf-inspector-drawer")).toBeVisible();
+  await page.getByRole("button", { name: "Hide inspector", exact: true }).click();
+  await expect(page.getByTestId("pdf-inspector-drawer")).toHaveCount(0);
+  await page.getByRole("button", { name: "Preview", exact: true }).last().click();
+  await page.setViewportSize({ width: 480, height: 800 });
+  await expect(thumbnails).toBeVisible({ timeout: 60_000 });
+  await preview.getByRole("button", { name: "Hide page thumbnails", exact: true }).click();
+  await expect(thumbnails).toHaveCount(0);
 });
 
 test("responsive: palette/inspector collapse to drawers below 1000px", async ({ page }) => {

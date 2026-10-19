@@ -64,6 +64,32 @@ test("pointer drop indices account for removing a preceding sibling", () => {
   usePdfComposerStore.getState().move("a", { region: "body", parentId: null }, 2);
   assert.deepEqual(usePdfComposerStore.getState().composition!.body.map((n) => n.id), ["b", "a", "c"]);
 });
+test("removing a component clears deleted selections, preserves unrelated selections, and supports undo/redo", () => {
+  const c = compositionFromBlock("invoice-classic")!;
+  c.body = [
+    { type: "stack", id: "parent", children: [{ type: "text", id: "child", props: { text: "Child" } }] },
+    { type: "text", id: "other", props: { text: "Other" } },
+  ];
+  const store = usePdfComposerStore;
+  store.getState().load("test.pdf.source.json", c, "revision");
+  store.getState().select("child");
+  assert.equal(store.getState().remove("other"), null);
+  assert.equal(store.getState().selectedId, "child");
+  assert.equal(store.getState().remove("parent"), null);
+  assert.equal(store.getState().selectedId, null);
+  assert.deepEqual(store.getState().composition!.body, []);
+  store.getState().undo();
+  assert.deepEqual(store.getState().composition!.body, [c.body[0]]);
+  store.getState().redo();
+  assert.deepEqual(store.getState().composition!.body, []);
+  for (const region of ["header", "body", "footer"] as const) {
+    store.getState().load("test.pdf.source.json", { ...c, [region]: [{ type: "text", id: "target", props: { text: "Target" } }] }, "revision");
+    store.getState().select("target");
+    assert.equal(store.getState().remove("target"), null);
+    assert.equal(store.getState().selectedId, null, region);
+    assert.deepEqual(store.getState().composition![region], [], region);
+  }
+});
 test("unsafe nested component data and layout values are rejected", () => {
   for (const node of [
     { type: "form", id: "bad", props: { groups: [{ fields: [{ label: "Field", height: Infinity }] }] } },

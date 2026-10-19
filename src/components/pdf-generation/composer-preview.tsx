@@ -6,10 +6,10 @@
  * zoom, and a collapsible warnings list whose entries link back to the
  * offending outline node when they carry a nodeId.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { GlobalWorkerOptions, getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { AlertTriangle, Loader2 } from "lucide-react";
+import { AlertTriangle, GalleryVerticalEnd, Loader2 } from "lucide-react";
 
 import { useLocale } from "@/i18n/use-locale";
 import { cn } from "@/lib/utils";
@@ -88,7 +88,10 @@ function PdfPageCanvas({
   return <canvas ref={ref} className={className} data-page={index + 1} />;
 }
 
-export function ComposerPreview({ bytes, interactive = false, renderKey }: { bytes: Uint8Array | null; interactive?: boolean; renderKey?: string | null }) {
+export function ComposerPreview({ bytes, interactive = false, renderKey, thumbnailsOpen, onToggleThumbnails }: {
+  bytes: Uint8Array | null; interactive?: boolean; renderKey?: string | null;
+  thumbnailsOpen: boolean; onToggleThumbnails: () => void;
+}) {
   const { t } = useLocale();
   const preview = usePdfComposerStore((s) => s.preview);
   const dirty = usePdfComposerStore((s) => s.dirty);
@@ -101,8 +104,10 @@ export function ComposerPreview({ bytes, interactive = false, renderKey }: { byt
   const rootRef = useRef<HTMLDivElement>(null);
   const [paneW, setPaneW] = useState(640);
   const [fitWidth, setFitWidth] = useState(true);
+  const thumbnailsId = useId();
+  const showThumbnails = thumbnailsOpen && pageCount > 0;
   const pageWidth = preview.layout?.pages[0]?.widthPt ?? 595.28;
-  const scale = fitWidth ? Math.max(0.1, (paneW - (pageCount > 1 && paneW >= 480 ? 112 : 32)) / pageWidth) : zoom;
+  const scale = fitWidth ? Math.max(0.1, (paneW - (showThumbnails ? 112 : 32)) / pageWidth) : zoom;
 
   useEffect(() => {
     const el = rootRef.current;
@@ -123,8 +128,21 @@ export function ComposerPreview({ bytes, interactive = false, renderKey }: { byt
   };
 
   return (
-    <div ref={rootRef} className="flex h-full min-h-0 flex-col" data-testid="pdf-preview">
+    <div ref={rootRef} className="flex h-full min-h-0 min-w-0 flex-col" data-testid="pdf-preview">
       <div className="flex shrink-0 select-none items-center gap-2 border-b border-border px-2 py-1.5">
+        <button
+          type="button"
+          onClick={onToggleThumbnails}
+          disabled={!doc}
+          aria-label={showThumbnails ? t("pdfBuilder:hideThumbnails") : t("pdfBuilder:showThumbnails")}
+          title={showThumbnails ? t("pdfBuilder:hideThumbnails") : t("pdfBuilder:showThumbnails")}
+          aria-expanded={showThumbnails}
+          aria-controls={thumbnailsId}
+          className={cn("flex h-6 shrink-0 items-center gap-1 rounded px-1 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40", showThumbnails && "bg-muted text-foreground")}
+        >
+          <GalleryVerticalEnd className="h-3.5 w-3.5" />
+          {t("pdfBuilder:thumbnails")}
+        </button>
         {preview.rendering && (
           <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
             <Loader2 className="h-3 w-3 animate-spin" /> {t("pdfComposer:rendering")}
@@ -191,24 +209,27 @@ export function ComposerPreview({ bytes, interactive = false, renderKey }: { byt
       )}
 
       <div className="flex min-h-0 flex-1">
-        {pageCount > 1 && paneW >= 480 && (
-          <div className="w-20 shrink-0 select-none space-y-2 overflow-y-auto border-r border-border p-2">
+        {showThumbnails && (
+          <nav id={thumbnailsId} aria-label={t("pdfBuilder:thumbnails")} data-testid="pdf-page-thumbnails" className="w-20 shrink-0 select-none space-y-2 overflow-y-auto border-r border-border p-2">
             {pages.map((i) => (
               <button
                 key={i}
                 type="button"
                 onClick={() => goTo(i)}
+                aria-label={t("pdfBuilder:pageNumber", { page: i + 1 })}
+                aria-current={i === page ? "page" : undefined}
                 className={cn(
                   "block w-full rounded border",
                   i === page ? "border-primary" : "border-border",
                 )}
               >
                 <PdfPageCanvas doc={doc!} index={i} scale={62 / pageWidth} className="block" />
+                <span className="block text-[10px] text-muted-foreground">{i + 1}</span>
               </button>
             ))}
-          </div>
+          </nav>
         )}
-        <div ref={scrollRef} className="flex-1 overflow-auto bg-muted/30 p-4">
+        <div ref={scrollRef} data-testid="pdf-page-scroll" className="min-w-0 flex-1 overflow-auto bg-muted/30 p-4">
           {!doc && !preview.rendering && (
             <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
               {t("pdfComposer:previewEmpty")}

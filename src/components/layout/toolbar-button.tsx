@@ -18,6 +18,8 @@ export interface ToolbarButtonProps {
   title?: string;
   iconOnly?: boolean;
   active?: boolean;
+  expanded?: boolean;
+  controls?: string;
   disabled?: boolean;
   /** Render an <a> instead of a <button> (download links, open-raw). */
   href?: string;
@@ -35,6 +37,8 @@ export function ToolbarButton({
   title,
   iconOnly = false,
   active = false,
+  expanded,
+  controls,
   disabled = false,
   href,
   download,
@@ -80,6 +84,8 @@ export function ToolbarButton({
       className={cls}
       title={title ?? label}
       aria-label={label}
+      aria-expanded={expanded}
+      aria-controls={controls}
     >
       {inner}
     </button>

@@ -8,7 +8,7 @@
  *
  * Below ~1000px the palette and inspector collapse into overlay drawers.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Columns2,
   Eye,
@@ -44,6 +44,9 @@ import { ComposerPreview } from "./composer-preview";
 
 type Mode = "compose" | "split" | "preview";
 const MODE_KEY = "cabinet.pdfComposer.mode";
+const PANELS_KEY = "cabinet.pdfComposer.panels";
+const DEFAULT_PANELS = { library: true, inspector: true, thumbnails: false };
+type Panel = keyof typeof DEFAULT_PANELS;
 const NARROW_PX = 1000;
 
 function loadMode(): Mode {
@@ -128,6 +131,9 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [panels, setPanels] = useState(DEFAULT_PANELS);
+  const libraryId = useId();
+  const inspectorId = useId();
   const narrow = useNarrow();
   const rootRef = useRef<HTMLDivElement>(null);
   const [editorW, setEditorW] = useState(1440);
@@ -141,12 +147,12 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
     return () => ro.disconnect();
   }, []);
 
-  // Split pane budget: outline ~280px (min 220) + preview min 360px. Below
-  // 1100px of editor width the inspector collapses to a drawer; below ~600px
-  // the preview can't meet its minimum, so it moves to a drawer instead of
-  // rendering as a sliver.
-  const splitTooSmall = mode === "split" && editorW < 600;
-  const inspectorAsDrawer = narrow || (mode === "split" && editorW < 1100);
+  // Budget only for visible panels: hiding the library or inspector gives
+  // space back to the outline (280px) and PDF (at least 360px).
+  const libraryWidth = mode !== "preview" && !narrow && panels.library ? 176 : 0;
+  const inspectorAsDrawer = narrow || (mode === "split" && editorW - libraryWidth < 940);
+  const inspectorWidth = panels.inspector && !inspectorAsDrawer ? 300 : 0;
+  const splitTooSmall = mode === "split" && editorW - libraryWidth - inspectorWidth < 640;
 
   const previewTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autosaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -165,6 +171,30 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
   }, []);
 
   useEffect(() => setModeState(loadMode()), []);
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(PANELS_KEY) ?? "null");
+      if (!saved || typeof saved !== "object") return;
+      setPanels({
+        library: typeof saved.library === "boolean" ? saved.library : DEFAULT_PANELS.library,
+        inspector: typeof saved.inspector === "boolean" ? saved.inspector : DEFAULT_PANELS.inspector,
+        thumbnails: typeof saved.thumbnails === "boolean" ? saved.thumbnails : DEFAULT_PANELS.thumbnails,
+      });
+    } catch {
+      /* preferences are optional */
+    }
+  }, []);
+  const setPanel = useCallback((panel: Panel, open?: boolean) => {
+    setPanels((current) => {
+      const next = { ...current, [panel]: open ?? !current[panel] };
+      try {
+        localStorage.setItem(PANELS_KEY, JSON.stringify(next));
+      } catch {
+        /* preferences are optional */
+      }
+      return next;
+    });
+  }, []);
 
   // ── load ────────────────────────────────────────────────────────────────
 
@@ -538,20 +568,26 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
 
   const toolbar = (
     <ViewerToolbar path={path} badge="PDF SOURCE">
-      {narrow && (
+      {mode !== "preview" && (
         <ToolbarButton
           icon={PanelLeft}
-          label={t("pdfBuilder:library")}
+          label={narrow ? t("pdfBuilder:library") : panels.library ? t("pdfBuilder:hideLibrary") : t("pdfBuilder:showLibrary")}
           iconOnly
-          onClick={() => setPaletteOpen(true)}
+          active={narrow ? paletteOpen : panels.library}
+          expanded={narrow ? paletteOpen : panels.library}
+          controls={libraryId}
+          onClick={() => narrow ? setPaletteOpen(!paletteOpen) : setPanel("library")}
         />
       )}
-      {inspectorAsDrawer && mode !== "preview" && (
+      {mode !== "preview" && (
         <ToolbarButton
-          icon={SlidersHorizontal}
-          label={t("pdfComposer:inspector")}
+          icon={PanelRight}
+          label={inspectorAsDrawer ? t("pdfComposer:inspector") : panels.inspector ? t("pdfBuilder:hideInspector") : t("pdfBuilder:showInspector")}
           iconOnly
-          onClick={() => setInspectorOpen(true)}
+          active={inspectorAsDrawer ? inspectorOpen : panels.inspector}
+          expanded={inspectorAsDrawer ? inspectorOpen : panels.inspector}
+          controls={inspectorId}
+          onClick={() => inspectorAsDrawer ? setInspectorOpen(!inspectorOpen) : setPanel("inspector")}
         />
       )}
       {splitTooSmall && (
@@ -602,6 +638,7 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
         store.getState().select(null);
         if (mode === "preview") setMode("compose");
         if (inspectorAsDrawer) setInspectorOpen(true);
+        setPanel("inspector", true);
         requestAnimationFrame(() => document.querySelector<HTMLDetailsElement>('[data-testid="pdf-theme-builder"]')?.setAttribute("open", ""));
       }} />
       <ToolbarButton
@@ -635,8 +672,8 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
     </ViewerToolbar>
   );
 
-  const showPalette = mode !== "preview" && !narrow;
-  const showInspector = mode !== "preview" && !inspectorAsDrawer;
+  const showPalette = mode !== "preview" && !narrow && panels.library;
+  const showInspector = mode !== "preview" && !inspectorAsDrawer && panels.inspector;
   const showOutline = mode === "split" || (mode === "compose" && narrow);
   const showPreview = (!splitTooSmall && !narrow) || mode === "preview";
 
@@ -685,7 +722,7 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
         <div className="flex min-h-0 flex-1">
           <ComposerDnd>
             {showPalette && (
-              <div className="w-44 shrink-0 overflow-hidden border-r border-border">
+              <div id={libraryId} className="w-44 shrink-0 overflow-hidden border-r border-border">
                 <ComposerPalette />
               </div>
             )}
@@ -706,12 +743,14 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
               </div>
             )}
             {showPreview && (
-              <div className={cn("min-h-0 flex-1 overflow-hidden", mode === "split" && "min-w-[360px]")}>
-                <ComposerPreview bytes={previewBytes} renderKey={previewBytesKey} interactive={mode !== "preview"} />
+              <div className={cn("min-h-0 min-w-0 flex-1 overflow-hidden", mode === "split" && "min-w-[360px]")}>
+                <ComposerPreview bytes={previewBytes} renderKey={previewBytesKey} interactive={mode !== "preview"}
+                  thumbnailsOpen={panels.thumbnails} onToggleThumbnails={() => setPanel("thumbnails")} />
               </div>
             )}
             {showInspector && (
               <div
+                id={inspectorId}
                 className={cn(
                   "shrink-0 overflow-hidden border-l border-border",
                   mode === "split" ? "w-[300px]" : "w-64",
@@ -725,14 +764,14 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
       </div>
 
       {/* Narrow-screen overlay drawers */}
-      {narrow && paletteOpen && (
-        <div className="absolute inset-0 z-40 flex" data-testid="pdf-palette-drawer">
+      {narrow && mode !== "preview" && paletteOpen && (
+        <div id={libraryId} className="absolute inset-0 z-40 flex" data-testid="pdf-palette-drawer">
           <div className="h-full w-56 border-r border-border bg-background shadow-xl">
             <div className="flex items-center justify-between border-b border-border px-2 py-1.5">
               <span className="text-[11px] font-semibold uppercase text-muted-foreground">
                 {t("pdfBuilder:library")}
               </span>
-              <button type="button" onClick={() => setPaletteOpen(false)} aria-label="close palette">
+              <button type="button" onClick={() => setPaletteOpen(false)} aria-label={t("pdfBuilder:hideLibrary")}>
                 <PanelRight className="h-4 w-4" />
               </button>
             </div>
@@ -746,16 +785,19 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
           />
         </div>
       )}
-      {inspectorAsDrawer && inspectorOpen && (
-        <div className="absolute inset-0 z-40 flex justify-end" data-testid="pdf-inspector-drawer">
+      {inspectorAsDrawer && mode !== "preview" && inspectorOpen && (
+        <div id={inspectorId} className="absolute inset-0 z-40 flex justify-end" data-testid="pdf-inspector-drawer">
           <button
             type="button"
             aria-label="close"
             className="flex-1 bg-black/30"
             onClick={() => setInspectorOpen(false)}
           />
-          <div className="h-full w-72 border-l border-border bg-background shadow-xl">
-            <ComposerInspector />
+          <div className="flex h-full w-72 flex-col border-l border-border bg-background shadow-xl">
+            <div className="flex justify-end border-b border-border px-2 py-1.5">
+              <ToolbarButton icon={PanelRight} iconOnly label={t("pdfBuilder:hideInspector")} onClick={() => setInspectorOpen(false)} />
+            </div>
+            <div className="min-h-0 flex-1"><ComposerInspector /></div>
           </div>
         </div>
       )}
@@ -768,7 +810,7 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
             onClick={() => setPreviewOpen(false)}
           />
           <div className="flex h-full w-[480px] max-w-[90%] flex-col border-l border-border bg-background shadow-xl">
-            <ComposerPreview bytes={previewBytes} />
+            <ComposerPreview bytes={previewBytes} thumbnailsOpen={panels.thumbnails} onToggleThumbnails={() => setPanel("thumbnails")} />
           </div>
         </div>
       )}

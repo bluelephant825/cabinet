@@ -520,7 +520,12 @@ export const usePdfComposerStore = create<ComposerState>((set, get) => ({
 
   remove: (id) => {
     const s = get();
-    return s.applyOp((t) => removeNode(t, id), undefined);
+    const error = s.applyOp((t) => removeNode(t, id), undefined);
+    const composition = get().composition;
+    if (!error && composition && s.selectedId && !locateIn(composition, s.selectedId)) {
+      set({ selectedId: null });
+    }
+    return error;
   },
 
   duplicate: (id) => {

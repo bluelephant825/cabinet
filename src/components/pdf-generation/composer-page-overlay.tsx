@@ -33,7 +33,15 @@ function PageNode({ fragment, scale }: { fragment: PdfNodeFragment; scale: numbe
       aria-label={`${t("pdfBuilder:selectComponent")}: ${spec?.label ?? location.node.type}`}
       onClick={() => select(fragment.nodeId)}
       onKeyDown={(e) => {
-        if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) { e.preventDefault(); usePdfComposerStore.getState().moveBy(fragment.nodeId, e.key === "ArrowUp" ? -1 : 1); }
+        if (e.key === "Delete" || e.key === "Backspace") {
+          e.preventDefault();
+          e.stopPropagation();
+          const state = usePdfComposerStore.getState();
+          if (!state.activeDrag && !state.remove(fragment.nodeId)) {
+            window.dispatchEvent(new CustomEvent("cabinet:toast", { detail: { kind: "info", message: t("pdfComposer:removedUndo") } }));
+          }
+        }
+        else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) { e.preventDefault(); usePdfComposerStore.getState().moveBy(fragment.nodeId, e.key === "ArrowUp" ? -1 : 1); }
         else listeners?.onKeyDown?.(e);
       }}
       className={cn("pointer-events-auto absolute inset-0 h-full w-full cursor-grab border border-transparent text-left hover:border-primary/60 active:cursor-grabbing", selected && "border-primary ring-1 ring-primary", isDragging && "bg-primary/10")}

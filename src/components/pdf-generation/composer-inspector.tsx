@@ -776,6 +776,7 @@ export function ComposerInspector() {
   const path = usePdfComposerStore((s) => s.path);
   const updateProps = usePdfComposerStore((s) => s.updateProps);
   const updateData = usePdfComposerStore((s) => s.updateData);
+  const remove = usePdfComposerStore((s) => s.remove);
   const setDoc = usePdfComposerStore((s) => s.setDoc);
   const [jsonMode, setJsonMode] = useState(false);
   const firstFieldRef = useMemo(() => ({ current: 0 }), []);
@@ -809,13 +810,31 @@ export function ComposerInspector() {
         <span className="select-none text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/60">
           {node ? (spec ? componentLabel(t, spec.type, spec.label) : node.type) : t("pdfComposer:document")}
         </span>
-        <button
-          type="button"
-          onClick={() => setJsonMode(!jsonMode)}
-          className="select-none text-[10px] text-muted-foreground hover:text-foreground"
-        >
-          {jsonMode ? t("pdfComposer:formView") : t("pdfComposer:jsonView")}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setJsonMode(!jsonMode)}
+            className="select-none text-[10px] text-muted-foreground hover:text-foreground"
+          >
+            {jsonMode ? t("pdfComposer:formView") : t("pdfComposer:jsonView")}
+          </button>
+          {node && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 gap-1 px-2 text-xs text-destructive hover:text-destructive"
+              onClick={() => {
+                if (!remove(node.id)) {
+                  window.dispatchEvent(new CustomEvent("cabinet:toast", { detail: { kind: "info", message: t("pdfComposer:removedUndo") } }));
+                }
+              }}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {t("pdfComposer:delete")}
+            </Button>
+          )}
+        </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
         {jsonMode ? (

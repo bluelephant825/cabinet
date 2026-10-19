@@ -1,5 +1,9 @@
 {
   "pdfBuilder": {
+    "showLibrary": "הצגת ספריית PDF", "hideLibrary": "הסתרת ספריית PDF",
+    "showInspector": "הצגת מפקח", "hideInspector": "הסתרת מפקח",
+    "thumbnails": "תמונות ממוזערות", "showThumbnails": "הצגת תמונות עמודים ממוזערות", "hideThumbnails": "הסתרת תמונות עמודים ממוזערות",
+    "pageNumber": "עמוד {{page}}",
     "fieldLabel": "תווית שדה", "addField": "הוספת שדה", "addGroup": "הוספת קבוצה", "removeGroup": "הסרת קבוצה",
     "components": "רכיבים", "blocks": "תבניות", "library": "ספריית PDF",
     "searchComponents": "חיפוש רכיבים...", "searchBlocks": "חיפוש תבניות...",

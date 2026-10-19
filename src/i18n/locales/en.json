@@ -1,5 +1,9 @@
 {
   "pdfBuilder": {
+    "showLibrary": "Show PDF library", "hideLibrary": "Hide PDF library",
+    "showInspector": "Show inspector", "hideInspector": "Hide inspector",
+    "thumbnails": "Thumbnails", "showThumbnails": "Show page thumbnails", "hideThumbnails": "Hide page thumbnails",
+    "pageNumber": "Page {{page}}",
     "fieldLabel": "Field label", "addField": "Add field", "addGroup": "Add group", "removeGroup": "Remove group",
     "components": "Components", "blocks": "Blocks", "library": "PDF library",
     "searchComponents": "Search components...", "searchBlocks": "Search blocks...",
