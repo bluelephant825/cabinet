@@ -55,6 +55,138 @@ async function ensureChatPanelClosed(page: Page) {
   await expect(page.getByRole("button", { name: "Highlights & Notes" })).toHaveCount(0);
 }
 
+test("pdf composer: component margins and alignment persist with undo and default reset", async ({ page }) => {
+  test.setTimeout(180_000);
+  await setup(page);
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  const source = newComposition("blank");
+  source.body = [
+    { type: "heading", id: "layout-heading", props: { text: "Layout controls" } },
+    { type: "stack", id: "layout-stack", children: [
+      { type: "text", id: "layout-child", props: { text: "Independent layout" } },
+    ] },
+  ];
+  const created = await page.request.post(`${cabinet.appUrl}/api/documents/pdf-composition/source`, {
+    data: { virtualPath: "layout.pdf.source.json", composition: source },
+  });
+  expect(created.ok()).toBe(true);
+  expect((await page.request.get(`${cabinet.appUrl}/api/tree?fresh=1`)).ok()).toBe(true);
+  await page.goto(`${cabinet.appUrl}/room`);
+  const openSource = () => page.getByRole("button", { name: "layout.pdf.source", exact: true }).first().click();
+  await openSource();
+  await page.getByRole("button", { name: "Compose", exact: true }).click();
+  const preview = page.getByTestId("pdf-preview");
+  const heading = preview.locator('[data-page-node="layout-heading"]');
+  const inspector = page.getByTestId("pdf-inspector");
+  const layout = inspector.locator("details").filter({ hasText: "Component layout" });
+  const readLayout = async () => JSON.parse(await cabinet.read("layout.pdf.source.json")).body[0].layout;
+  await expect(heading).toBeVisible({ timeout: 60_000 });
+  await heading.click();
+  await inspector.getByText("Component layout", { exact: true }).click();
+  await expect(layout.getByRole("spinbutton", { name: "Top margin (pt)", exact: true })).toBeVisible();
+  await layout.getByRole("spinbutton", { name: "Top margin (pt)", exact: true }).fill("12.5");
+  await layout.getByRole("spinbutton", { name: "Bottom margin (pt)", exact: true }).fill("18");
+  await layout.getByRole("spinbutton", { name: "Left margin (pt)", exact: true }).fill("24");
+  await layout.getByRole("spinbutton", { name: "Right margin (pt)", exact: true }).fill("30");
+  await layout.getByRole("combobox", { name: "Alignment", exact: true }).selectOption("center");
+  const expected = { marginTop: 12.5, marginBottom: 18, marginLeft: 24, marginRight: 30, textAlign: "center" };
+  await expect.poll(readLayout).toEqual(expected);
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect.poll(async () => (await readLayout())?.textAlign).toBeUndefined();
+  await page.getByRole("button", { name: "Redo", exact: true }).click();
+  await expect.poll(readLayout).toEqual(expected);
+  for (const alignment of ["right", "left"]) {
+    await layout.getByRole("combobox", { name: "Alignment", exact: true }).selectOption(alignment);
+    await expect.poll(async () => (await readLayout()).textAlign).toBe(alignment);
+  }
+  await layout.getByRole("spinbutton", { name: "Right margin (pt)", exact: true }).fill("0");
+  await expect.poll(async () => (await readLayout()).marginRight).toBe(0);
+  await layout.getByRole("spinbutton", { name: "Right margin (pt)", exact: true }).clear();
+  await expect.poll(async () => (await readLayout()).marginRight).toBeUndefined();
+  await layout.getByRole("combobox", { name: "Alignment", exact: true }).selectOption("");
+  await expect.poll(async () => (await readLayout()).textAlign).toBeUndefined();
+
+  const child = preview.locator('[data-page-node="layout-child"]');
+  await expect(child).toBeVisible({ timeout: 60_000 });
+  await child.click();
+  await expect(layout.getByRole("spinbutton", { name: "Left margin (pt)", exact: true })).toHaveValue("");
+  await page.reload();
+  await openSource();
+  await expect(heading).toBeVisible({ timeout: 60_000 });
+  await heading.click();
+  await inspector.getByText("Component layout", { exact: true }).click();
+  await expect(layout.getByRole("spinbutton", { name: "Top margin (pt)", exact: true })).toHaveValue("12.5");
+  await expect(layout.getByRole("spinbutton", { name: "Left margin (pt)", exact: true })).toHaveValue("24");
+  await expect(layout.getByRole("spinbutton", { name: "Right margin (pt)", exact: true })).toHaveValue("");
+  await expect(layout.getByRole("combobox", { name: "Alignment", exact: true })).toHaveValue("");
+});
+
+test("pdf composer: blank page and gutter clicks clear selection without changing the document", async ({ page }) => {
+  test.setTimeout(120_000);
+  await setup(page);
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  const source = newComposition("blank");
+  source.body = [
+    { type: "heading", id: "deselect-heading", props: { text: "Selectable heading" } },
+    { type: "stack", id: "deselect-stack", children: [
+      { type: "text", id: "deselect-child", props: { text: "Nested paragraph" } },
+    ] },
+  ];
+  const created = await page.request.post(`${cabinet.appUrl}/api/documents/pdf-composition/source`, {
+    data: { virtualPath: "deselection.pdf.source.json", composition: source },
+  });
+  expect(created.ok()).toBe(true);
+  expect((await page.request.get(`${cabinet.appUrl}/api/tree?fresh=1`)).ok()).toBe(true);
+  const before = await cabinet.read("deselection.pdf.source.json");
+  await page.goto(`${cabinet.appUrl}/room`);
+  await page.getByRole("button", { name: "deselection.pdf.source", exact: true }).first().click();
+  const preview = page.getByTestId("pdf-preview");
+  const inspector = page.getByTestId("pdf-inspector");
+  const heading = preview.locator('[data-page-node="deselect-heading"]');
+  const child = preview.locator('[data-page-node="deselect-child"]');
+  const scroll = preview.getByTestId("pdf-page-scroll");
+  const canvas = scroll.locator("canvas").first();
+  const selected = preview.locator("[data-page-node].border-primary");
+
+  for (const mode of ["Compose", "Split"]) {
+    await page.getByRole("button", { name: mode, exact: true }).click();
+    await expect(heading).toBeVisible({ timeout: 60_000 });
+    await heading.click();
+    await expect(inspector.locator("textarea").first()).toHaveValue("Selectable heading");
+    await expect(selected).toHaveCount(1);
+    if (mode === "Split") {
+      await expect(page.getByTestId("pdf-outline").getByRole("treeitem", { selected: true })).toHaveCount(1);
+    }
+    // Blank paper margins reach the canvas through the pointer-transparent overlay.
+    await canvas.click({ position: { x: 5, y: 5 } });
+    await expect(inspector.getByText("Document", { exact: true })).toBeVisible();
+    await expect(selected).toHaveCount(0);
+    await expect(page.getByTestId("pdf-outline").getByRole("treeitem", { selected: true })).toHaveCount(0);
+    await page.keyboard.press("Delete");
+    await expect(heading).toBeVisible();
+    await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeDisabled();
+
+    await child.click();
+    await expect(inspector.locator("textarea").first()).toHaveValue("Nested paragraph");
+    await preview.getByRole("button", { name: "Select parent", exact: true }).click();
+    await expect(preview.locator('[data-page-node="deselect-stack"]')).toHaveClass(/(?:^|\s)border-primary(?:\s|$)/);
+    const box = await canvas.boundingBox();
+    expect(box).toBeTruthy();
+    await canvas.click({ position: { x: box!.width / 2, y: Math.min(box!.height - 5, 400) } });
+    await expect(selected).toHaveCount(0);
+    await expect(inspector.getByText("Document", { exact: true })).toBeVisible();
+
+    await heading.click();
+    await inspector.locator("textarea").first().click();
+    await expect(selected).toHaveCount(1);
+    await scroll.click({ position: { x: 2, y: 2 } });
+    await expect(selected).toHaveCount(0);
+    await expect(inspector.getByText("Document", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeDisabled();
+  }
+  expect(await cabinet.read("deselection.pdf.source.json")).toBe(before);
+});
+
 test("pdf composer: delete page selections and inspector selections without deleting field content", async ({ page }) => {
   test.setTimeout(180_000);
   await setup(page);
@@ -71,6 +203,7 @@ test("pdf composer: delete page selections and inspector selections without dele
     data: { virtualPath: "deletion.pdf.source.json", composition: source },
   });
   expect(created.ok()).toBe(true);
+  expect((await page.request.get(`${cabinet.appUrl}/api/tree?fresh=1`)).ok()).toBe(true);
   await page.goto(`${cabinet.appUrl}/room`);
   await page.getByRole("button", { name: "deletion.pdf.source", exact: true }).first().click();
   await page.getByRole("button", { name: "Compose", exact: true }).click();
@@ -432,6 +565,7 @@ test("complete PDF library, hex colors, custom themes, Retina canvas, and page d
     ];
     const created = await page.request.post(`${cabinet.appUrl}/api/documents/pdf-composition/source`, { data: { virtualPath: "upgrade.pdf.source.json", composition: source } });
     expect(created.ok()).toBe(true);
+    expect((await page.request.get(`${cabinet.appUrl}/api/tree?fresh=1`)).ok()).toBe(true);
     await page.goto(`${cabinet.appUrl}/room`);
     await page.getByRole("button", { name: "upgrade.pdf.source", exact: true }).first().click();
     await page.getByRole("button", { name: "Compose", exact: true }).click();
@@ -471,6 +605,7 @@ test("complete PDF library, hex colors, custom themes, Retina canvas, and page d
     await page.mouse.move(to!.x + 25, to!.y + to!.height - 2, { steps: 15 });
     await page.mouse.up();
     await expect.poll(async () => JSON.parse(await cabinet.read("upgrade.pdf.source.json")).body.map((n: { id: string }) => n.id)).toEqual(["upgrade-first", "upgrade-second", "upgrade-title"]);
+    await expect(title).toHaveClass(/(?:^|\s)border-primary(?:\s|$)/, { timeout: 60_000 });
     await page.getByRole("button", { name: "Undo", exact: true }).click();
     await expect.poll(async () => JSON.parse(await cabinet.read("upgrade.pdf.source.json")).body[0].id).toBe("upgrade-title");
     await page.getByRole("button", { name: "Theme builder", exact: true }).click();

@@ -368,9 +368,16 @@ function NodeRoot({ element, node }: { element: ReactNode; node: PdfNode }): Rea
   while (isValidElement(root) && typeof root.type === "function") root = (root.type as (props: unknown) => ReactNode)(root.props);
   if (!isValidElement(root)) return root;
   const props = root.props as { style?: Record<string, unknown> };
+  const style: Record<string, unknown> = { ...props.style, ...normalizeTakumiStyle(node.layout ?? {}), ...(node.type === "heading" ? { fontWeight: theme.typography.heading.fontWeight } : {}) };
+  const alignment = node.layout?.textAlign;
+  if (typeof alignment === "string" && style.display === "flex") {
+    // Text alignment alone cannot position images or other flex children.
+    const axis = style.flexDirection === "row" ? "justifyContent" : "alignItems";
+    style[axis] = alignment === "left" ? "flex-start" : alignment === "right" ? "flex-end" : "center";
+  }
   return cloneElement(root as ReactElement<Record<string, unknown>>, {
     "data-cabinet-node": node.id,
-    style: { ...props.style, ...normalizeTakumiStyle(node.layout ?? {}), ...(node.type === "heading" ? { fontWeight: theme.typography.heading.fontWeight } : {}) },
+    style,
   });
 }
 function renderNode(node: PdfNode, ctx: { composition: PdfComposition; warnings: CompositionWarning[] }): ReactNode {

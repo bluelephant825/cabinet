@@ -229,7 +229,13 @@ export function ComposerPreview({ bytes, interactive = false, renderKey, thumbna
             ))}
           </nav>
         )}
-        <div ref={scrollRef} data-testid="pdf-page-scroll" className="min-w-0 flex-1 overflow-auto bg-muted/30 p-4">
+        <div ref={scrollRef} data-testid="pdf-page-scroll" className="min-w-0 flex-1 overflow-auto bg-muted/30 p-4"
+          onClick={(e) => {
+            if (!interactive || usePdfComposerStore.getState().activeDrag) return;
+            // Overlay controls bubble here too; only paper and gutter clicks deselect.
+            if (e.target === e.currentTarget || e.target instanceof HTMLCanvasElement) select(null);
+          }}
+        >
           {!doc && !preview.rendering && (
             <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
               {t("pdfComposer:previewEmpty")}

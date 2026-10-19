@@ -83,7 +83,7 @@ const err = (path: string, code: CompositionError["code"], message: string): Com
   message,
 });
 
-const LAYOUT_NUMBERS = new Set(["padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "marginTop", "marginBottom", "gap", "width", "height", "flex", "borderWidth", "borderRadius", "fontSize"]);
+const LAYOUT_NUMBERS = new Set(["padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "marginTop", "marginRight", "marginBottom", "marginLeft", "gap", "width", "height", "flex", "borderWidth", "borderRadius", "fontSize"]);
 const LAYOUT_ENUMS: Record<string, string[]> = {
   flexDirection: ["row", "column"], alignItems: ["flex-start", "center", "flex-end", "stretch"],
   justifyContent: ["flex-start", "center", "flex-end", "space-between"], textAlign: ["left", "center", "right"],
@@ -340,7 +340,7 @@ export function validateComposition(input: unknown): ValidationResult {
         else for (const [key, value] of Object.entries(n.layout)) {
           const valid = LAYOUT_NUMBERS.has(key) ? typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1400 :
             ["color", "backgroundColor", "borderColor"].includes(key) ? isPdfColor(value) :
-            LAYOUT_ENUMS[key]?.includes(String(value));
+            typeof value === "string" && LAYOUT_ENUMS[key]?.includes(value);
           if (!valid) errors.push(err(`${np}.layout.${key}`, "bad-prop", "unsupported layout value"));
         }
       }

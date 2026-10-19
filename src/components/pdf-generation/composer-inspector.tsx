@@ -804,6 +804,20 @@ export function ComposerInspector() {
     updateProps(node.id, { asset: decl.key });
   };
 
+  const onLayoutChange = (key: string, value: string | number | undefined) => {
+    if (!node) return;
+    const state = usePdfComposerStore.getState();
+    if (!state.composition) return;
+    const tree = structuredClone(state.composition);
+    const current = locateIn(tree, node.id)?.node;
+    if (!current) return;
+    current.layout = { ...current.layout };
+    if (value === undefined) delete current.layout[key];
+    else current.layout[key] = value;
+    if (Object.keys(current.layout).length === 0) delete current.layout;
+    state.commit(tree, `layout:${node.id}:${key}`);
+  };
+
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="pdf-inspector">
       <div className="flex items-center justify-between border-b border-border px-3 py-2">
@@ -888,17 +902,32 @@ export function ComposerInspector() {
               <summary className="cursor-pointer text-xs">{t("pdfBuilder:layoutSettings")}</summary>
               {(["width", "padding", "gap"] as const).map((key) => <label className="mt-2 block text-xs" key={key}>{t(`pdfBuilder:${key}`)}
                 <Input type="number" min={0} max={1400} value={node.layout?.[key] ?? ""} className="h-8 text-xs" onChange={(e) => {
-                  const state = usePdfComposerStore.getState();
-                  if (!state.composition) return;
-                  const tree = structuredClone(state.composition);
-                  const current = locateIn(tree, node.id)?.node;
-                  if (!current) return;
-                  current.layout = { ...current.layout };
-                  if (e.target.value === "") delete current.layout[key];
-                  else current.layout[key] = e.target.valueAsNumber;
-                  state.commit(tree, `layout:${node.id}:${key}`);
+                  onLayoutChange(key, e.target.value === "" ? undefined : e.target.valueAsNumber);
                 }} />
               </label>)}
+              <fieldset className="mt-3">
+                <legend className="text-xs font-medium">{t("pdfBuilder:margins")}</legend>
+                <div className="grid grid-cols-2 gap-2">
+                  {(["marginTop", "marginBottom", "marginLeft", "marginRight"] as const).map((key) => (
+                    <label className="mt-2 block text-[11px]" key={key}>
+                      {t(`pdfBuilder:${key}`)}
+                      <Input type="number" min={0} max={1400} step="any" value={node.layout?.[key] ?? ""} className="h-8 text-xs"
+                        onChange={(e) => onLayoutChange(key, e.target.value === "" ? undefined : e.target.valueAsNumber)} />
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              <label className="mt-3 block text-xs">
+                {t("pdfBuilder:alignment")}
+                <select className={cn(selectCls, "mt-1")} value={node.layout?.textAlign ?? ""}
+                  onChange={(e) => onLayoutChange("textAlign", e.target.value || undefined)}>
+                  <option value="">{t("pdfBuilder:layoutDefault")}</option>
+                  <option value="left">{t("pdfBuilder:alignLeft")}</option>
+                  <option value="center">{t("pdfBuilder:alignCenter")}</option>
+                  <option value="right">{t("pdfBuilder:alignRight")}</option>
+                </select>
+              </label>
+              <p className="mt-2 text-[10px] text-muted-foreground">{t("pdfBuilder:layoutDefaultsHint")}</p>
             </details>
           </>
         ) : (

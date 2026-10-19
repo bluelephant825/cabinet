@@ -102,3 +102,33 @@ test("unsafe nested component data and layout values are rejected", () => {
     assert.equal(validateComposition(c).ok, false);
   }
 });
+test("component margins and alignment validate strictly and retain undo/redo", () => {
+  const c = compositionFromBlock("invoice-classic")!;
+  c.body = [{ type: "heading", id: "layout-title", props: { text: "Layout proof" } }];
+  for (const textAlign of ["left", "center", "right"]) {
+    c.body[0].layout = { marginTop: 0, marginRight: 12.5, marginBottom: 20, marginLeft: 1400, textAlign };
+    assert.equal(validateComposition(c).ok, true, textAlign);
+  }
+  const valid = structuredClone(c);
+  for (const key of ["marginTop", "marginRight", "marginBottom", "marginLeft"]) {
+    for (const value of [-1, 1401, NaN, Infinity, "12", null, []]) {
+      const bad = structuredClone(valid);
+      bad.body[0].layout![key] = value as never;
+      assert.equal(validateComposition(bad).ok, false, `${key}: ${String(value)}`);
+    }
+  }
+  for (const value of ["justify", "start", ["left"], 0, null]) {
+    const bad = structuredClone(valid);
+    bad.body[0].layout!.textAlign = value as never;
+    assert.equal(validateComposition(bad).ok, false, String(value));
+  }
+  usePdfComposerStore.getState().load("layout.pdf.source.json", valid, "revision");
+  const changed = structuredClone(valid);
+  changed.body[0].layout!.marginLeft = 24;
+  changed.body[0].layout!.textAlign = "center";
+  assert.equal(usePdfComposerStore.getState().commit(changed), null);
+  usePdfComposerStore.getState().undo();
+  assert.deepEqual(usePdfComposerStore.getState().composition, valid);
+  usePdfComposerStore.getState().redo();
+  assert.deepEqual(usePdfComposerStore.getState().composition, changed);
+});

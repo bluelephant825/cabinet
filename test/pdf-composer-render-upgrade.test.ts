@@ -89,6 +89,53 @@ test("table component bounds track every paginated fragment", async () => {
   const pages = new Set(result.layout!.fragments.filter((f) => f.nodeId === "long-table").map((f) => f.page));
   assert.equal(pages.size, result.pageCount);
 });
+test("all four component margins affect PDF bounds in points", async () => {
+  const composition = newComposition();
+  composition.body = [
+    { type: "heading", id: "margin-title", props: { text: "Margin proof" }, layout: { marginTop: 0, marginRight: 0, marginBottom: 0, marginLeft: 0 } },
+    { type: "text", id: "following", props: { text: "Following paragraph" } },
+  ];
+  const before = await renderComposition({ composition, assetsDir: os.tmpdir(), mode: "preview" });
+  composition.body[0].layout = { marginTop: 12, marginRight: 30, marginBottom: 18, marginLeft: 24 };
+  const after = await renderComposition({ composition, assetsDir: os.tmpdir(), mode: "preview" });
+  const a = before.layout!.fragments.find((f) => f.nodeId === "margin-title")!;
+  const b = after.layout!.fragments.find((f) => f.nodeId === "margin-title")!;
+  assert.ok(Math.abs(b.x - a.x - 24) < 1);
+  assert.ok(Math.abs(b.y - a.y - 12) < 1);
+  assert.ok(Math.abs(b.width - a.width + 54) < 1);
+  const followingBefore = before.layout!.fragments.find((f) => f.nodeId === "following")!;
+  const followingAfter = after.layout!.fragments.find((f) => f.nodeId === "following")!;
+  assert.ok(Math.abs(followingAfter.y - followingBefore.y - 30) < 1);
+});
+test("layout alignment positions text and images in the actual PDF", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "cabinet-pdf-alignment-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const { runOp } = await import("../server/documents/worker-ops");
+  for (const textAlign of ["left", "center", "right"]) {
+    const composition = newComposition();
+    const layout = { marginLeft: 24, marginRight: 30, textAlign };
+    composition.assets = { sample: { path: "document-editor/pdf-blocks/event-ticket.png" } };
+    composition.body = [
+      { type: "heading", id: "aligned-heading", props: { text: "Alignment proof", align: "left" }, layout },
+      { type: "image", id: "aligned-image", props: { asset: "sample", width: 80, height: 40 }, layout },
+    ];
+    const result = await renderComposition({ composition, assetsDir: path.resolve("public"), mode: "publish" });
+    const inputPath = path.join(directory, `${textAlign}.pdf`);
+    await fs.writeFile(inputPath, result.bytes!);
+    const actual = await runOp("pdfPageGeometry", { inputPath }) as import("../src/lib/documents/types").PdfGeometryResult;
+    const page = actual.pages[0];
+    const line = page.textLines.find((line) => line.text.includes("Alignment proof"))!;
+    const image = page.images[0];
+    assert.ok(line && image, textAlign);
+    const left = composition.page.margins.left + 24;
+    const right = page.width - composition.page.margins.right - 30;
+    for (const bounds of [line.bounds, image.bounds]) {
+      const actual = textAlign === "left" ? bounds[0] : textAlign === "right" ? bounds[2] : (bounds[0] + bounds[2]) / 2;
+      const expected = textAlign === "left" ? left : textAlign === "right" ? right : (left + right) / 2;
+      assert.ok(Math.abs(actual - expected) < 3, JSON.stringify({ textAlign, actual, expected, bounds }));
+    }
+  }
+});
 test("custom page background covers the margins without obscuring searchable content", async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "cabinet-pdf-background-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));

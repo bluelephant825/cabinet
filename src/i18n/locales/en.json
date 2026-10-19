@@ -1,5 +1,9 @@
 {
   "pdfBuilder": {
+    "margins": "Margins", "marginTop": "Top margin (pt)", "marginBottom": "Bottom margin (pt)",
+    "marginLeft": "Left margin (pt)", "marginRight": "Right margin (pt)",
+    "alignment": "Alignment", "alignLeft": "Left", "alignCenter": "Center", "alignRight": "Right",
+    "layoutDefault": "Default", "layoutDefaultsHint": "Margins add space around the component. Alignment controls its content. Clear a value to restore the component default.",
     "showLibrary": "Show PDF library", "hideLibrary": "Hide PDF library",
     "showInspector": "Show inspector", "hideInspector": "Hide inspector",
     "thumbnails": "Thumbnails", "showThumbnails": "Show page thumbnails", "hideThumbnails": "Hide page thumbnails",
