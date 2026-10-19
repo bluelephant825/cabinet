@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { bootCabinet, type CabinetInstance } from "../test/support/harness";
+import { newComposition } from "../src/lib/documents/pdf-composition";
 
 let cabinet: CabinetInstance;
 const SHOTS = process.env.CABINET_E2E_SHOTS ?? "test-results";
@@ -71,12 +72,13 @@ test("pdf composer: create, edit, preview, save, publish, conflict", async ({ pa
   await page.getByRole("button", { name: "Create", exact: true }).click();
 
   await ensureChatPanelClosed(page);
+  await page.getByRole("button", { name: "Split", exact: true }).click();
 
   // ── editor opens with the report outline populated ──────────────────────
   const outline = page.getByTestId("pdf-outline");
   await expect(outline).toBeVisible({ timeout: 30_000 });
   // Rows below the fold report "hidden" — assert presence, then scroll.
-  const chartRow = outline.locator("[data-node-id]").filter({ hasText: "Chart" }).first();
+  const chartRow = outline.locator("[data-node-id]").filter({ hasText: "Graph" }).first();
   await expect(chartRow).toHaveCount(1);
   await expect(outline.getByText("Table").first()).toBeAttached();
 
@@ -137,6 +139,7 @@ test("pdf composer: create, edit, preview, save, publish, conflict", async ({ pa
   const paletteWatermark = page
     .getByTestId("pdf-palette")
     .getByRole("button", { name: "Watermark", exact: true });
+  await paletteWatermark.scrollIntoViewIfNeeded();
   const wb = await paletteWatermark.boundingBox();
   const outlineBefore = await outline.locator("[data-node-id]").count();
   await page.mouse.move(wb!.x + 10, wb!.y + 5);
@@ -251,8 +254,75 @@ test("responsive: palette/inspector collapse to drawers below 1000px", async ({ 
   await expect(page.getByTestId("pdf-outline")).toBeVisible({ timeout: 30_000 });
   // Palette is hidden; the drawer toggle exists instead.
   await expect(page.getByTestId("pdf-palette")).toHaveCount(0);
-  await page.getByRole("button", { name: "Blocks" }).click();
+  await page.getByRole("button", { name: "PDF library" }).click();
   await expect(page.getByTestId("pdf-palette-drawer")).toBeVisible();
   await ensureChatPanelClosed(page);
   await page.screenshot({ path: `${SHOTS}/pdf-composer-narrow.png` });
+});
+
+test("complete PDF library, hex colors, custom themes, Retina canvas, and page dragging", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2 });
+  const page = await context.newPage();
+  try {
+    await setup(page);
+    const source = newComposition();
+    source.body = [
+      { type: "heading", id: "upgrade-title", props: { text: "Page editing", level: 1 } },
+      { type: "text", id: "upgrade-first", props: { text: "First paragraph" } },
+      { type: "text", id: "upgrade-second", props: { text: "Second paragraph" } },
+    ];
+    const created = await page.request.post(`${cabinet.appUrl}/api/documents/pdf-composition/source`, { data: { virtualPath: "upgrade.pdf.source.json", composition: source } });
+    expect(created.ok()).toBe(true);
+    await page.goto(`${cabinet.appUrl}/room`);
+    await page.getByRole("button", { name: "upgrade.pdf.source", exact: true }).first().click();
+    await page.getByRole("button", { name: "Compose", exact: true }).click();
+    const palette = page.getByTestId("pdf-palette");
+    await expect(palette.getByRole("button", { name: "Components (24)" })).toBeVisible();
+    await palette.getByRole("button", { name: "Blocks (20)" }).click();
+    await expect(palette.locator("[data-block-id]")).toHaveCount(20);
+    await palette.getByPlaceholder("Search blocks...").fill("Invoice Classic");
+    await palette.locator('[data-block-id="invoice-classic"]').click();
+    await expect(page.getByRole("dialog").getByText("Your document theme and page settings are preserved.", { exact: false })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await palette.getByPlaceholder("Search blocks...").clear();
+    await palette.getByRole("button", { name: "Components (24)" }).click();
+    const preview = page.getByTestId("pdf-preview");
+    const title = preview.locator('[data-page-node="upgrade-title"]');
+    await expect(title).toBeVisible({ timeout: 60_000 });
+    await title.click();
+    const color = page.getByTestId("pdf-inspector").getByRole("textbox", { name: "Color value", exact: true });
+    await color.pressSequentially("#12abef");
+    await expect(color).toHaveValue("#12abef");
+    await color.press("Tab");
+    await expect.poll(async () => JSON.parse(await cabinet.read("upgrade.pdf.source.json")).body[0].props.color).toBe("#12abef");
+    await page.getByTestId("pdf-inspector").getByLabel("Choose color", { exact: true }).fill("#abcdef");
+    await expect.poll(async () => JSON.parse(await cabinet.read("upgrade.pdf.source.json")).body[0].props.color).toBe("#abcdef");
+    await expect(page.getByText("This source changed on disk. Reload to see the latest version.", { exact: true })).toHaveCount(0);
+    await expect(title).toBeVisible({ timeout: 60_000 });
+    const canvas = preview.locator('canvas[data-page="1"]').last();
+    const dimensions = await canvas.evaluate((element) => ({ pixels: (element as HTMLCanvasElement).width, width: element.getBoundingClientRect().width }));
+    expect(dimensions.pixels).toBeCloseTo(dimensions.width * 2, -1);
+    const second = preview.locator('[data-page-node="upgrade-second"]');
+    const from = await title.boundingBox();
+    const to = await second.boundingBox();
+    expect(from).toBeTruthy(); expect(to).toBeTruthy();
+    await page.mouse.move(from!.x + 20, from!.y + from!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(from!.x + 30, from!.y + 30, { steps: 5 });
+    await page.mouse.move(to!.x + 25, to!.y + to!.height - 2, { steps: 15 });
+    await page.mouse.up();
+    await expect.poll(async () => JSON.parse(await cabinet.read("upgrade.pdf.source.json")).body.map((n: { id: string }) => n.id)).toEqual(["upgrade-first", "upgrade-second", "upgrade-title"]);
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await expect.poll(async () => JSON.parse(await cabinet.read("upgrade.pdf.source.json")).body[0].id).toBe("upgrade-title");
+    await page.getByRole("button", { name: "Theme builder", exact: true }).click();
+    const builder = page.getByTestId("pdf-theme-builder");
+    await expect(builder).toHaveAttribute("open", "");
+    await builder.getByRole("button", { name: "Typography", exact: true }).click();
+    await builder.getByLabel("Body font size (pt)", { exact: true }).fill("13");
+    await expect.poll(async () => JSON.parse(await cabinet.read("upgrade.pdf.source.json")).themeOverrides?.body?.fontSize).toBe(13);
+    await page.reload();
+    await page.getByRole("button", { name: "upgrade.pdf.source", exact: true }).first().click();
+    await expect(preview.locator("canvas").first()).toBeVisible({ timeout: 60_000 });
+  } finally { await context.close(); }
 });

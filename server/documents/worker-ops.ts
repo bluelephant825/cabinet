@@ -1247,6 +1247,14 @@ export async function runOp(
     case "pdfCompositionRender": {
       const { renderComposition } = await import("./pdf-generation");
       const { bytes, ...result } = await renderComposition(args as never);
+      if (bytes && typeof args.thumbnailOutputPath === "string") {
+        const { renderPageByIndexPng } = await import("../../src/vendor/genoffice/packages/pdf2docx/src/extract");
+        const m = await pdfium();
+        const png = await chainPdfium(() => withDocument(m, bytes, async (doc) =>
+          renderPageByIndexPng(m as unknown as import("../../src/vendor/genoffice/packages/pdf2docx/src/extract/pdfium").PdfiumModule, doc, 0, 0.6)));
+        if (!png) throw new Error("Unable to render block thumbnail");
+        await writeFile(args.thumbnailOutputPath, png.data);
+      }
       // Bytes live in the worker-written outputPath; report the size only.
       return { ...result, byteLength: bytes?.byteLength ?? 0 };
     }

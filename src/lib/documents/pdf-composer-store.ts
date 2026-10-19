@@ -7,6 +7,8 @@
  */
 import { create } from "zustand";
 import { componentSpec } from "./pdf-component-catalog";
+import { compositionFromBlock } from "./pdf-block-catalog";
+import type { PdfPreviewLayout } from "./pdf-preview-layout";
 import {
   duplicateNode,
   insertNode,
@@ -25,6 +27,7 @@ export type PdfRegion = "body" | "header" | "footer";
 
 export type DragRef =
   | { kind: "palette"; type: string }
+  | { kind: "block"; blockId: string }
   | { kind: "node"; id: string };
 
 /** Where a drop would land: `parentId` null → the region's root list. */
@@ -34,6 +37,8 @@ export interface DropTarget {
 }
 
 export interface PreviewState {
+  layout?: PdfPreviewLayout;
+  sourceRevision?: string;
   key: string | null;
   jobId: string | null;
   pageCount: number;
@@ -84,6 +89,8 @@ interface ComposerState {
   redo: () => void;
 
   insertPalette: (type: string) => string | null;
+  insertBlock: (id: string, options?: { bands?: boolean; pageBreak?: boolean; index?: number }) => string | null;
+  clearProp: (id: string, key: string) => string | null;
   insertTypeAt: (type: string, target: DropTarget, index: number) => string | null;
   insertNodesAt: (nodes: PdfNode[], target: DropTarget, index?: number) => string | null;
   applyOp: (op: (tree: PdfComposition) => TreeOpResult, selectId?: string) => string | null;
@@ -97,10 +104,10 @@ interface ComposerState {
   moveOut: (id: string) => string | null;
   moveIntoPrev: (id: string) => string | null;
 
-  setDoc: (patch: Partial<Pick<PdfComposition, "title" | "page" | "theme" | "assets">>) => string | null;
+  setDoc: (patch: Partial<Pick<PdfComposition, "title" | "page" | "theme" | "themeOverrides" | "assets">>) => string | null;
 
   setSaving: (saving: boolean) => void;
-  markSaved: (revision: string) => void;
+  markSaved: (revision: string, generation?: number) => void;
   setSourceRevision: (revision: string) => void;
   setStatus: (status: OutputStatus | null) => void;
   setPreview: (p: Partial<PreviewState>) => void;
@@ -183,7 +190,9 @@ export function computeDropValidity(
   target: DropTarget,
 ): { ok: true } | { ok: false; reason: string } {
   let childType: string;
-  if (drag.kind === "palette") {
+  if (drag.kind === "block") {
+    return target.parentId === null && target.region === "body" ? { ok: true } : { ok: false, reason: "Document blocks must be inserted into the body" };
+  } else if (drag.kind === "palette") {
     childType = drag.type;
     if (!componentSpec(childType)) return { ok: false, reason: `unknown type ${childType}` };
   } else {
@@ -428,6 +437,32 @@ export const usePdfComposerStore = create<ComposerState>((set, get) => ({
     );
   },
 
+  insertBlock: (id, options = {}) => {
+    const s = get();
+    const block = compositionFromBlock(id);
+    if (!s.composition || !block) return "unknown block";
+    const tree = structuredClone(s.composition);
+    const body = [...(options.pageBreak ? [{ type: "page-break", id: newNodeId("page-break") }] : []), ...block.body];
+    tree.body.splice(options.index ?? tree.body.length, 0, ...body);
+    if (options.bands) {
+      tree.header = [...(tree.header ?? []), ...(block.header ?? [])];
+      tree.footer = [...(tree.footer ?? []), ...(block.footer ?? [])];
+    }
+    const error = s.commit(tree);
+    if (!error) set({ selectedId: block.body[0]?.id ?? null });
+    return error;
+  },
+
+  clearProp: (id, key) => {
+    const s = get();
+    if (!s.composition) return "no composition loaded";
+    const tree = structuredClone(s.composition);
+    const node = findNodeById(tree, id);
+    if (!node) return "node not found";
+    if (node.props) delete node.props[key];
+    return s.commit(tree);
+  },
+
   insertNodesAt: (nodes, target, index) => {
     const s = get();
     const c = s.composition;
@@ -519,7 +554,9 @@ export const usePdfComposerStore = create<ComposerState>((set, get) => ({
       set({ editError: validity.reason });
       return validity.reason;
     }
-    return s.applyOp((t) => moveNode(t, id, target.parentId, index, target.region), id);
+    const source = locateIn(s.composition, id);
+    const adjusted = source?.parentId === target.parentId && source.region === target.region && source.index < index ? index - 1 : index;
+    return s.applyOp((t) => moveNode(t, id, target.parentId, adjusted, target.region), id);
   },
 
   moveBy: (id, delta) => {
@@ -581,8 +618,8 @@ export const usePdfComposerStore = create<ComposerState>((set, get) => ({
   },
 
   setSaving: (saving) => set({ saving }),
-  markSaved: (revision) =>
-    set({ sourceRevision: revision, dirty: false, saving: false, lastMergeKey: null }),
+  markSaved: (revision, generation) =>
+    set({ sourceRevision: revision, dirty: generation !== undefined && generation !== get().dirtyGeneration, saving: false, lastMergeKey: null }),
   setSourceRevision: (revision) => set({ sourceRevision: revision }),
   setStatus: (status) => set({ status }),
   setPreview: (p) => set({ preview: { ...get().preview, ...p } }),

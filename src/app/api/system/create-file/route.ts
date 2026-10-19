@@ -20,6 +20,7 @@ import type { PdfComposition } from "@/lib/documents/pdf-composition";
 import blankPdfTemplate from "@/lib/documents/pdf-templates/blank.json";
 import invoicePdfTemplate from "@/lib/documents/pdf-templates/invoice.json";
 import reportPdfTemplate from "@/lib/documents/pdf-templates/report.json";
+import { compositionFromBlock } from "@/lib/documents/pdf-block-catalog";
 
 export const dynamic = "force-dynamic";
 
@@ -150,7 +151,7 @@ export async function POST(req: NextRequest) {
       await ensureDirectory(parentResolved);
       const { filename } = await uniqueFilePath(parentResolved, base, ".pdf.source.json");
       const virtualPath = parentPath ? `${parentPath}/${filename}` : filename;
-      const composition = newComposition({ template });
+      const composition = compositionFromBlock(body.template ?? "") ?? newComposition({ template });
       composition.documentId = newNodeId("doc");
       composition.title = rawName;
       const res = await documentsDaemonFetch("/documents/pdf-composition/source", {

@@ -7,14 +7,15 @@
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import type { ReactNode } from "react";
-import { render as takumiRender } from "takumi-pdf";
+import { cloneElement, isValidElement, type ReactNode, type ReactElement } from "react";
+import { render as takumiRender, measure } from "takumi-pdf";
+import { fromJsx } from "@takumi-rs/helpers/jsx";
 
 import { docResourceDir } from "./resource-paths";
 
 import type { PdfComposition, PdfNode, JsonValue } from "@/lib/documents/pdf-composition";
 import { PDFCN_RENDERER } from "@/lib/documents/pdf-component-catalog";
-import { runWithPdfcnTheme } from "@/vendor/pdfcn/registry/bases/takumi/components/theme-provider";
+import { runWithPdfcnTheme, usePdfcnTheme } from "@/vendor/pdfcn/registry/bases/takumi/components/theme-provider";
 import type { PdfcnTheme } from "@/vendor/pdfcn/registry/bases/takumi/components/theme-provider";
 import { professionalTheme } from "@/vendor/pdfcn/registry/themes/professional";
 import { minimalTheme } from "@/vendor/pdfcn/registry/themes/minimal";
@@ -24,6 +25,7 @@ import {
   Page,
   View,
   pointToCssPixel,
+  normalizeTakumiStyle,
 } from "@/vendor/pdfcn/registry/bases/takumi/lib/pdf-primitives";
 import { Heading } from "@/vendor/pdfcn/registry/bases/takumi/components/heading/heading";
 import { Text } from "@/vendor/pdfcn/registry/bases/takumi/components/text/text";
@@ -51,6 +53,14 @@ import { PageNumber } from "@/vendor/pdfcn/registry/bases/takumi/components/page
 import { PdfWatermark } from "@/vendor/pdfcn/registry/bases/takumi/components/watermark/watermark";
 import { Link } from "@/vendor/pdfcn/registry/bases/takumi/components/link/link";
 import { PdfList } from "@/vendor/pdfcn/registry/bases/takumi/components/list/list";
+import { DataTable } from "@/vendor/pdfcn/registry/bases/takumi/components/data-table/data-table";
+import { PdfForm } from "@/vendor/pdfcn/registry/bases/takumi/components/form/form";
+import { PdfSignatureBlock } from "@/vendor/pdfcn/registry/bases/takumi/components/signature/signature";
+import { PageHeader } from "@/vendor/pdfcn/registry/bases/takumi/components/page-header/page-header";
+import { PageFooter } from "@/vendor/pdfcn/registry/bases/takumi/components/page-footer/page-footer";
+import { effectivePdfTheme, PDF_FONT_ALIASES } from "@/lib/documents/pdf-theme-catalog";
+import type { PdfPreviewLayout } from "@/lib/documents/pdf-preview-layout";
+import { completePdfLayout, extractPdfLayout, instrumentPdfTree } from "./pdf-preview-layout";
 
 export const PDF_RENDERER = PDFCN_RENDERER;
 
@@ -74,6 +84,10 @@ const FONT_FILES: [string, string, number, string][] = [
   ["Courier", "LiberationMono-Bold.ttf", 700, "normal"],
   ["Lora", "LiberationSerif-Regular.ttf", 400, "normal"],
   ["Playfair Display", "LiberationSerif-Bold.ttf", 700, "normal"],
+  ...Object.entries(PDF_FONT_ALIASES).filter(([name]) => !["Helvetica", "Times-Roman", "Courier", "Lora", "Playfair Display"].includes(name)).flatMap(([name, alias]): [string, string, number, string][] => {
+    const face = alias === "Liberation Serif" ? "Serif" : alias === "Liberation Mono" ? "Mono" : "Sans";
+    return [[name, `Liberation${face}-Regular.ttf`, 400, "normal"], [name, `Liberation${face}-Bold.ttf`, 700, "normal"]];
+  }),
 ];
 
 let cachedFonts: { name: string; data: Buffer; weight: number; style: "normal" | "italic" }[] | null = null;
@@ -104,6 +118,7 @@ export interface RenderCompositionInput {
 }
 
 export interface RenderCompositionResult {
+  layout?: PdfPreviewLayout;
   pageCount: number;
   pages: { index: number; widthPt: number; heightPt: number }[];
   warnings: CompositionWarning[];
@@ -140,7 +155,7 @@ function assetUri(
   return `asset://${key}`;
 }
 
-function renderNode(
+function renderComponent(
   node: PdfNode,
   ctx: { composition: PdfComposition; warnings: CompositionWarning[] },
 ): ReactNode {
@@ -229,13 +244,15 @@ function renderNode(
       const data = (node.data ?? {}) as { columns?: unknown[]; rows?: unknown[][] };
       const columns = (data.columns ?? []).map((c) => String(c));
       const rows = data.rows ?? [];
+      const alignment = (index: number) => (Array.isArray(p.columnAlignments) ? p.columnAlignments[index] : undefined) as "left" | "center" | "right" | undefined;
+      const width = (index: number) => Array.isArray(p.columnWidths) ? num(p.columnWidths[index]) : undefined;
       return (
-        <Table variant={str(p.variant) as never} zebraStripe={bool(p.zebraStripe)}>
+        <Table variant={(str(p.variant) === "bordered" ? "grid" : str(p.variant)) as never} zebraStripe={bool(p.zebraStripe)}>
           {p.header !== false && columns.length > 0 && (
             <TableHeader>
               <TableRow header>
                 {columns.map((c, i) => (
-                  <TableCell key={i} header>{c}</TableCell>
+                  <TableCell key={i} header align={alignment(i)} width={width(i)}>{c}</TableCell>
                 ))}
               </TableRow>
             </TableHeader>
@@ -244,7 +261,7 @@ function renderNode(
             {rows.map((row, ri) => (
               <TableRow key={ri}>
                 {(Array.isArray(row) ? row : []).map((cell, ci) => (
-                  <TableCell key={ci}>{String(cell)}</TableCell>
+                  <TableCell key={ci} align={alignment(ci)} width={width(ci)}>{String(cell)}</TableCell>
                 ))}
               </TableRow>
             ))}
@@ -252,6 +269,25 @@ function renderNode(
         </Table>
       );
     }
+    case "data-table": {
+      const data = node.data as { columns: string[]; rows: JsonValue[][] };
+      return <DataTable
+        columns={data.columns.map((header, i) => ({ key: String(i), header,
+          align: (Array.isArray(p.columnAlignments) ? p.columnAlignments[i] : undefined) as "left" | "center" | "right" | undefined,
+          width: Array.isArray(p.columnWidths) ? num(p.columnWidths[i]) : undefined,
+        }))}
+        data={data.rows.map((row) => Object.fromEntries(row.map((value, i) => [String(i), String(value)])))}
+        stripe={bool(p.stripe)} variant={str(p.variant) as never}
+      />;
+    }
+    case "form":
+      return <PdfForm title={str(p.title)} subtitle={str(p.subtitle)} variant={str(p.variant) as never} groups={p.groups as never} />;
+    case "signature":
+      return <PdfSignatureBlock variant={str(p.variant) as never} label={str(p.label)} name={str(p.name)} title={str(p.title)} date={str(p.date)} signers={p.signers as never} />;
+    case "page-header":
+      return <PageHeader title={str(p.title) ?? ""} subtitle={str(p.subtitle)} rightText={str(p.rightText)} variant={str(p.variant) as never} marginBottom={0} />;
+    case "page-footer":
+      return <PageFooter leftText={str(p.leftText)} centerText={str(p.centerText)} rightText={str(p.rightText)} variant={str(p.variant) as never} marginTop={0} />;
     case "graph": {
       const d = (node.data ?? {}) as { data?: GraphDataPoint[] | GraphSeries[] };
       return (
@@ -283,6 +319,10 @@ function renderNode(
       );
     }
     case "qr-code":
+      if (!str(p.value)) {
+        ctx.warnings.push({ nodeId: node.id, code: "empty-qr", message: "Enter a value for the QR code." });
+        return null;
+      }
       return (
         <PdfQRCode
           value={str(p.value) ?? ""}
@@ -322,10 +362,26 @@ function renderNode(
   }
 }
 
-function band(nodes: PdfNode[] | undefined, ctx: { composition: PdfComposition; warnings: CompositionWarning[] }): ReactNode {
+function NodeRoot({ element, node }: { element: ReactNode; node: PdfNode }): ReactNode {
+  const theme = usePdfcnTheme();
+  let root = element;
+  while (isValidElement(root) && typeof root.type === "function") root = (root.type as (props: unknown) => ReactNode)(root.props);
+  if (!isValidElement(root)) return root;
+  const props = root.props as { style?: Record<string, unknown> };
+  return cloneElement(root as ReactElement<Record<string, unknown>>, {
+    "data-cabinet-node": node.id,
+    style: { ...props.style, ...normalizeTakumiStyle(node.layout ?? {}), ...(node.type === "heading" ? { fontWeight: theme.typography.heading.fontWeight } : {}) },
+  });
+}
+function renderNode(node: PdfNode, ctx: { composition: PdfComposition; warnings: CompositionWarning[] }): ReactNode {
+  return node.hidden ? null : <NodeRoot key={node.id} element={renderComponent(node, ctx)} node={node} />;
+}
+
+function band(nodes: PdfNode[] | undefined, ctx: { composition: PdfComposition; warnings: CompositionWarning[] }, region: "header" | "footer"): ReactNode {
   if (!nodes || nodes.length === 0) return undefined;
   return (
-    <View style={{ display: "flex", flexDirection: "column", width: "100%" }}>
+    <View style={{ display: "flex", flexDirection: "column", width: "100%", paddingLeft: ctx.composition.page.margins.left, paddingRight: ctx.composition.page.margins.right,
+      ...(region === "header" ? { paddingTop: Math.max(0, ctx.composition.page.margins.top - 15) } : { paddingBottom: Math.max(0, ctx.composition.page.margins.bottom - 15) }) }}>
       {nodes.map((n) => renderNode(n, ctx))}
     </View>
   );
@@ -333,7 +389,12 @@ function band(nodes: PdfNode[] | undefined, ctx: { composition: PdfComposition; 
 
 export async function renderComposition(input: RenderCompositionInput): Promise<RenderCompositionResult> {
   const { composition } = input;
-  const theme = THEMES[composition.theme] ?? professionalTheme;
+  const effective = effectivePdfTheme(composition.theme, composition.themeOverrides);
+  const base = THEMES[composition.theme] ?? professionalTheme;
+  const theme: PdfcnTheme = { ...base, name: composition.theme, colors: effective.colors,
+    typography: { body: effective.body, heading: effective.heading },
+    spacing: { ...effective.spacing, page: { marginTop: composition.page.margins.top, marginRight: composition.page.margins.right, marginBottom: composition.page.margins.bottom, marginLeft: composition.page.margins.left } },
+  };
   const warnings: CompositionWarning[] = [];
   const ctx = { composition, warnings };
 
@@ -375,33 +436,79 @@ export async function renderComposition(input: RenderCompositionInput): Promise<
   );
 
   const timeoutMs = input.mode === "preview" ? 20_000 : 60_000;
-  const bytes = await runWithPdfcnTheme(theme, () =>
-    Promise.race([
-      takumiRender(<Body />, {
+  const renderPromise = runWithPdfcnTheme(theme, async () => {
+    const [body, header, footer] = await Promise.all([
+      fromJsx(<Body />), composition.header?.length ? fromJsx(band(composition.header, ctx, "header")) : null,
+      composition.footer?.length ? fromJsx(band(composition.footer, ctx, "footer")) : null,
+    ]);
+    const resolveColors = (node: typeof body.node) => {
+      if (node.style) for (const key of ["color", "backgroundColor", "borderColor"]) {
+        const token = node.style[key as keyof typeof node.style];
+        if (typeof token === "string" && token in theme.colors) Object.assign(node.style, { [key]: theme.colors[token as keyof typeof theme.colors] });
+      }
+      if (node.type === "container") node.children?.forEach(resolveColors);
+    };
+    for (const tree of [body, header, footer]) if (tree) resolveColors(tree.node);
+    const resources = { fonts: compositionFonts(), images: { sources: images } };
+    const bandHeight = async (tree: typeof header) => tree ? (await measure(tree.node, { viewport: { width: composition.page.orientation === "landscape" ? cssSize.height : cssSize.width }, ...resources })).height : 0;
+    const [headerHeight, footerHeight] = await Promise.all([bandHeight(header), bandHeight(footer)]);
+    const options = {
         size: cssSize,
         landscape: composition.page.orientation === "landscape",
         margin: {
-          top: pointToCssPixel(composition.page.margins.top),
+          top: header ? headerHeight + pointToCssPixel(15 + effective.spacing.componentGap) : pointToCssPixel(composition.page.margins.top),
           right: pointToCssPixel(composition.page.margins.right),
-          bottom: pointToCssPixel(composition.page.margins.bottom),
+          bottom: footer ? footerHeight + pointToCssPixel(15 + effective.spacing.componentGap) : pointToCssPixel(composition.page.margins.bottom),
           left: pointToCssPixel(composition.page.margins.left),
         },
-        header: band(composition.header, ctx),
-        footer: band(composition.footer, ctx),
+        header: header?.node,
+        footer: footer?.node,
         fonts: compositionFonts(),
         images: { sources: images },
         metadata: { title: composition.title, creator: "cabinet-documents" },
-      }),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`render timed out after ${timeoutMs}ms`)), timeoutMs),
-      ),
-    ]),
-  );
+    };
+    const bytes = await takumiRender(body.node, options);
+    const layout = input.mode === "preview" ? await extractPdfLayout(await takumiRender(instrumentPdfTree(body.node), {
+      ...options, header: header ? instrumentPdfTree(header.node) : undefined, footer: footer ? instrumentPdfTree(footer.node) : undefined,
+    }), composition) : undefined;
+    if (layout) {
+      const width = composition.page.orientation === "landscape" ? cssSize.height : cssSize.width;
+      for (const [tree, height, region] of [[header, headerHeight, "header"], [footer, footerHeight, "footer"]] as const) {
+        if (!tree || !height) continue;
+        const bandLayout = await extractPdfLayout(await takumiRender(instrumentPdfTree(tree.node), { ...resources, viewport: { width, height } }), composition);
+        for (const page of layout.pages) for (const fragment of bandLayout.fragments) {
+          layout.fragments.push({ ...fragment, page: page.index, y: fragment.y + (region === "header" ? 15 : page.heightPt - 15 - height * 0.75) });
+        }
+      }
+      completePdfLayout(layout, composition);
+    }
+    return { bytes, layout };
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const { bytes: renderedBytes, layout } = await Promise.race([renderPromise, new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`render timed out after ${timeoutMs}ms`)), timeoutMs);
+  })]).finally(() => clearTimeout(timer));
 
   // Exact page geometry from the produced bytes (pdf-lib is already a
   // worker-side dep; Takumi exposes no per-page or per-node boxes).
-  const { PDFDocument } = await import("pdf-lib");
-  const doc = await PDFDocument.load(bytes);
+  const { PDFArray, PDFDocument, rgb } = await import("pdf-lib");
+  const doc = await PDFDocument.load(renderedBytes);
+  let bytes = renderedBytes;
+  const namedBackgrounds: Record<string, string> = { black: "#000000", white: "#ffffff", red: "#ff0000", green: "#008000", blue: "#0000ff", gray: "#808080", grey: "#808080", orange: "#ffa500", yellow: "#ffff00", purple: "#800080", pink: "#ffc0cb", brown: "#a52a2a" };
+  let background = namedBackgrounds[theme.colors.background.toLowerCase()] ?? theme.colors.background;
+  if (/^#[\da-f]{3}$/i.test(background)) background = `#${background.slice(1).split("").map((v) => v + v).join("")}`;
+  if (/^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(background) && background.toLowerCase() !== "#ffffff") {
+    for (const page of doc.getPages()) {
+      page.drawRectangle({ x: 0, y: 0, width: page.getWidth(), height: page.getHeight(), color: rgb(parseInt(background.slice(1,3),16)/255, parseInt(background.slice(3,5),16)/255, parseInt(background.slice(5,7),16)/255), opacity: background.length === 9 ? parseInt(background.slice(7),16)/255 : 1 });
+      const contents = page.node.Contents();
+      if (contents instanceof PDFArray) {
+        const last = contents.get(contents.size() - 1);
+        contents.remove(contents.size() - 1);
+        contents.insert(0, last);
+      }
+    }
+    bytes = await doc.save();
+  }
   const pages = doc.getPages().map((p, index) => ({
     index,
     widthPt: p.getWidth(),
@@ -413,6 +520,7 @@ export async function renderComposition(input: RenderCompositionInput): Promise<
     writeFileSync(input.outputPath, bytes);
   }
   return {
+    layout,
     pageCount: pages.length,
     pages,
     warnings,

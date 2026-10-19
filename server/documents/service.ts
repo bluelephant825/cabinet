@@ -20,6 +20,8 @@ import {
   PDF_COMPONENTS,
   PDF_THEMES,
 } from "../../src/lib/documents/pdf-component-catalog";
+import { PDF_BLOCKS, PDF_BLOCK_SOURCE } from "../../src/lib/documents/pdf-block-catalog";
+import type { PdfPreviewLayout } from "../../src/lib/documents/pdf-preview-layout";
 import { CABINET_INTERNAL_DIR, virtualPathFromFs } from "../../src/lib/storage/path-utils";
 import { DocumentError } from "../../src/lib/documents/errors";
 import { fileExists } from "../../src/lib/storage/fs-operations";
@@ -1002,6 +1004,8 @@ export class DocumentService {
       catalogVersion: PDFCN_CATALOG_VERSION,
       themes: [...PDF_THEMES],
       components: PDF_COMPONENTS,
+      blocks: PDF_BLOCKS,
+      blockSource: PDF_BLOCK_SOURCE,
     };
   }
 
@@ -1151,17 +1155,21 @@ export class DocumentService {
     if (input.mode === "preview") {
       const cacheFile = path.join(PDF_PREVIEW_CACHE_DIR, `${previewKey}.pdf`);
       if (await fileExists(cacheFile)) {
-        const job = this.broker.createJob("pdf-render", []);
-        job.status = "done";
-        job.result = { previewKey, cached: true };
-        this.broker.onJobChange?.(job);
-        return { jobId: job.jobId };
+        const metadata = await fs.readFile(`${cacheFile}.json`, "utf8").then((s) => JSON.parse(s)).catch(() => null);
+        if (metadata?.sourceRevision === sourceRevision && metadata.layout) {
+          const job = this.broker.createJob("pdf-render", []);
+          job.status = "done";
+          job.result = { ...metadata, previewKey, cached: true };
+          this.broker.onJobChange?.(job);
+          return { jobId: job.jobId };
+        }
       }
       // outputPaths includes the cache file so a cancelled render doesn't
       // leave a truncated PDF behind to be served as a later cache hit.
-      const job = this.broker.createJob("pdf-render", [cacheFile]);
+      const temporary = `${cacheFile}.${crypto.randomUUID()}.tmp`;
+      const job = this.broker.createJob("pdf-render", [temporary, `${temporary}.json`]);
       this.broker.onJobChange?.(job);
-      void this.runPdfRenderJob(job.jobId, composition, assetsDir, cacheFile, {
+      void this.runPdfRenderJob(job.jobId, composition, assetsDir, temporary, {
         mode: "preview",
         actor,
         sourceVirtualPath: input.sourceVirtualPath,
@@ -1237,17 +1245,26 @@ export class DocumentService {
         warnings: { nodeId?: string; code: string; message: string }[];
         renderer: { id: string; version: string };
         byteLength: number;
+        layout?: PdfPreviewLayout;
       };
       if (job.status === "cancelled") return;
 
       if (ctx.mode === "preview") {
-        await this.evictPreviewCache();
         job.result = {
           previewKey: ctx.previewKey,
           cached: false,
           pageCount: meta.pageCount,
           warnings: meta.warnings.map((w) => w.message),
+          compositionWarnings: meta.warnings,
+          layout: meta.layout,
+          sourceRevision: ctx.sourceRevision,
         };
+        const cacheFile = path.join(PDF_PREVIEW_CACHE_DIR, `${ctx.previewKey}.pdf`);
+        await fs.writeFile(`${outputPath}.json`, JSON.stringify(job.result));
+        if (this.broker.jobs.get(jobId)?.status === "cancelled") return;
+        await fs.rename(outputPath, cacheFile);
+        await fs.rename(`${outputPath}.json`, `${cacheFile}.json`);
+        await this.evictPreviewCache();
         job.status = "done";
         this.broker.onJobChange?.(job);
         return;
@@ -1440,6 +1457,7 @@ export class DocumentService {
       for (const f of files) {
         if (total <= CAP) break;
         await fs.rm(f.p, { force: true }).catch(() => {});
+        await fs.rm(`${f.p}.json`, { force: true }).catch(() => {});
         total -= f.size;
       }
     } catch {
@@ -1546,5 +1564,3 @@ export class DocumentService {
     await this.broker.shutdown();
   }
 }
-
-

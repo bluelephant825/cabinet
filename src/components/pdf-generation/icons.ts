@@ -1,3 +1,4 @@
+import { createElement } from "react";
 import {
   BarChart3,
   Columns2,
@@ -50,6 +51,9 @@ const ICONS: Record<string, LucideIcon> = {
 
 export function catalogIcon(name: string): LucideIcon {
   return ICONS[name] ?? File;
+}
+export function CatalogIcon({ name, className }: { name: string; className?: string }) {
+  return createElement(catalogIcon(name), { className });
 }
 
 export { GripVertical };

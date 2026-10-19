@@ -26,6 +26,7 @@ import { useTreeStore } from "@/stores/tree-store";
 import { useEditorStore } from "@/stores/editor-store";
 import { useAppStore } from "@/stores/app-store";
 import { useLocale } from "@/i18n/use-locale";
+import { PDF_BLOCKS } from "@/lib/documents/pdf-block-catalog";
 
 interface NewFileDialogProps {
   open: boolean;
@@ -278,6 +279,12 @@ export function NewFileDialog({
                   </button>
                 ))}
               </div>
+              <select value={pdfTemplate} onChange={(e) => setPdfTemplate(e.target.value)} aria-label={t("pdfBuilder:blocks")} className="mt-2 h-8 w-full rounded border border-input bg-background px-2 text-xs">
+                <option value="blank">{t("newFile:pdfTemplates.blank")}</option>
+                <option value="invoice">{t("newFile:pdfTemplates.invoice")}</option>
+                <option value="report">{t("newFile:pdfTemplates.report")}</option>
+                {PDF_BLOCKS.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}
+              </select>
             </div>
           )}
 

@@ -367,6 +367,9 @@ export interface JobProgress {
 }
 
 export interface JobResult {
+  layout?: import("./pdf-preview-layout").PdfPreviewLayout;
+  sourceRevision?: string;
+  compositionWarnings?: { nodeId?: string; code: string; message: string }[];
   virtualPath?: string;
   revision?: string;
   size?: number;

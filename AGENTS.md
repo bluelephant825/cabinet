@@ -37,3 +37,7 @@ why, what was verified) — match that.
 
 Entries must stay in chronological order: oldest at the top, newest at the bottom. Always append new
 entries at the end of the file, never prepend them at the top.
+
+## Document test isolation
+
+Run service-backed document tests with `CABINET_DATA_DIR` pointing to a temporary copy of `test/support/fixtures/seed-cabinet`, or use `npm test`, whose launcher sets up that isolation. Do not run `test/pdf-generation.test.ts` directly against the default data directory: its fixtures and cleanup use `docs/gen` under the active Cabinet.

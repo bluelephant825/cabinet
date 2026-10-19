@@ -9,9 +9,12 @@
  * how "drop into" works). Validity is computed against the catalog during
  * onDragOver so invalid targets light up red and onDragEnd no-ops.
  */
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   DndContext,
+  pointerWithin,
+  rectIntersection,
+  type KeyboardCoordinateGetter,
   MeasuringStrategy,
   PointerSensor,
   KeyboardSensor,
@@ -23,7 +26,6 @@ import {
   type DragOverEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import {
   ChevronDown,
   ChevronRight,
@@ -57,7 +59,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { catalogIcon, GripVertical } from "./icons";
+import { CatalogIcon, GripVertical } from "./icons";
 import { componentLabel } from "./labels";
 
 function toast(kind: "success" | "error" | "info", message: string) {
@@ -69,6 +71,16 @@ interface ZoneId {
   parentId: string | null;
   index: number;
 }
+
+const keyboardCoordinates: KeyboardCoordinateGetter = (event, { context, currentCoordinates }) => {
+  const direction = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] }[event.code];
+  if (!direction) return;
+  event.preventDefault();
+  const candidates = [...context.droppableRects.values()].map((rect) => ({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }))
+    .filter((point) => (point.x - currentCoordinates.x) * direction[0] + (point.y - currentCoordinates.y) * direction[1] > 1)
+    .sort((a, b) => Math.hypot(a.x - currentCoordinates.x, a.y - currentCoordinates.y) - Math.hypot(b.x - currentCoordinates.x, b.y - currentCoordinates.y));
+  return candidates[0];
+};
 
 function zoneId(z: ZoneId): string {
   return `zone:${z.region}:${z.parentId ?? "root"}:${z.index}`;
@@ -142,6 +154,7 @@ function OutlineRow({
 }) {
   const { t } = useLocale();
   const selectedId = usePdfComposerStore((s) => s.selectedId);
+  const composition = usePdfComposerStore((s) => s.composition);
   const select = usePdfComposerStore((s) => s.select);
   const setHidden = usePdfComposerStore((s) => s.setHidden);
   const duplicate = usePdfComposerStore((s) => s.duplicate);
@@ -152,7 +165,6 @@ function OutlineRow({
   const [open, setOpen] = useState(true);
 
   const spec = componentSpec(node.type);
-  const Icon = catalogIcon(spec?.icon ?? "");
   const selected = selectedId === node.id;
   const hasChildren = Boolean(spec?.allowsChildren);
 
@@ -162,9 +174,9 @@ function OutlineRow({
   });
 
   const loc = useMemo(
-    () => locateIn(usePdfComposerStore.getState().composition!, node.id),
+    () => composition ? locateIn(composition, node.id) : null,
     // re-locate on every render — tree identity changes per commit.
-    [node.id],
+    [node.id, composition],
   );
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -235,7 +247,7 @@ function OutlineRow({
         >
           {open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
         </button>
-        <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        <CatalogIcon name={spec?.icon ?? ""} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         <span className="truncate font-medium" title={spec ? componentLabel(t, spec.type, spec.label) : node.type}>
           {spec ? componentLabel(t, spec.type, spec.label) : node.type}
         </span>
@@ -416,18 +428,25 @@ export function ComposerDnd({ children }: { children: React.ReactNode }) {
   const setDragState = usePdfComposerStore((s) => s.setDragState);
   const insertTypeAt = usePdfComposerStore((s) => s.insertTypeAt);
   const move = usePdfComposerStore((s) => s.move);
+  const insertBlock = usePdfComposerStore((s) => s.insertBlock);
+  const dragTree = useRef<unknown>(null);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+    useSensor(KeyboardSensor, { coordinateGetter: keyboardCoordinates }),
   );
 
   const onDragStart = (e: DragStartEvent) => {
+    dragTree.current = usePdfComposerStore.getState().composition;
     // Pointer drags over text would otherwise leave a stray selection behind.
     window.getSelection()?.removeAllRanges();
     setDragState({ drag: (e.active.data.current as DragRef) ?? null, valid: true, overZone: null });
   };
 
   const onDragOver = (e: DragOverEvent) => {
+    if (dragTree.current !== usePdfComposerStore.getState().composition) {
+      setDragState({ drag: null, valid: true, overZone: null });
+      return;
+    }
     const drag = (e.active.data.current as DragRef) ?? null;
     const zone = e.over?.data.current as ZoneId | undefined;
     if (!drag || !zone) {
@@ -451,11 +470,13 @@ export function ComposerDnd({ children }: { children: React.ReactNode }) {
     const drag = (e.active.data.current as DragRef) ?? null;
     const zone = e.over?.data.current as ZoneId | undefined;
     setDragState({ drag: null, valid: true, overZone: null });
+    if (dragTree.current !== usePdfComposerStore.getState().composition) return;
     if (!drag || !zone) return;
     const target: DropTarget = { parentId: zone.parentId, region: zone.region };
     const err =
       drag.kind === "palette"
         ? insertTypeAt(drag.type, target, zone.index)
+        : drag.kind === "block" ? (computeDropValidity(usePdfComposerStore.getState().composition!, drag, target).ok ? insertBlock(drag.blockId, { index: zone.index }) : "Document blocks must be inserted into the body")
         : move(drag.id, target, zone.index);
     if (err) toast("error", err);
     else if (drag.kind === "node") requestAnimationFrame(() => focusRow(drag.id));
@@ -463,6 +484,10 @@ export function ComposerDnd({ children }: { children: React.ReactNode }) {
 
   return (
     <DndContext
+      collisionDetection={(args) => {
+        const hits = args.pointerCoordinates ? pointerWithin(args) : rectIntersection(args);
+        return hits.sort((a, b) => Number(b.data?.droppableContainer?.data.current?.depth ?? 0) - Number(a.data?.droppableContainer?.data.current?.depth ?? 0));
+      }}
       sensors={sensors}
       // Zones expand from 2px to 12px when a drag starts, shifting every
       // droppable rect — re-measure continuously so hit tests stay correct.

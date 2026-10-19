@@ -14,6 +14,7 @@ import { AlertTriangle, Loader2 } from "lucide-react";
 import { useLocale } from "@/i18n/use-locale";
 import { cn } from "@/lib/utils";
 import { usePdfComposerStore } from "@/lib/documents/pdf-composer-store";
+import { ComposerPageOverlay } from "./composer-page-overlay";
 
 GlobalWorkerOptions.workerSrc = "/document-editor/pdfjs/pdf.worker.min.mjs";
 
@@ -21,28 +22,27 @@ function usePdfDocument(bytes: Uint8Array | null): {
   doc: PDFDocumentProxy | null;
   pageCount: number;
 } {
-  const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
+  const [loaded, setLoaded] = useState<{ bytes: Uint8Array; doc: PDFDocumentProxy } | null>(null);
   useEffect(() => {
     if (!bytes) {
-      setDoc(null);
       return;
     }
     let cancelled = false;
-    const task = getDocument({ data: bytes });
+    const task = getDocument({ data: bytes.slice() });
     void task.promise
       .then((d) => {
         if (cancelled) return;
-        setDoc(d);
+        setLoaded({ bytes, doc: d });
       })
       .catch(() => {
-        if (!cancelled) setDoc(null);
+        if (!cancelled) setLoaded(null);
       });
     return () => {
       cancelled = true;
       void task.destroy();
-      setDoc(null);
     };
   }, [bytes]);
+  const doc = loaded?.bytes === bytes ? loaded.doc : null;
   return { doc, pageCount: doc?.numPages ?? 0 };
 }
 
@@ -62,30 +62,36 @@ function PdfPageCanvas({
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     let cancelled = false;
+    let renderTask: ReturnType<Awaited<ReturnType<PDFDocumentProxy["getPage"]>>["render"]> | undefined;
     void doc.getPage(index + 1).then((page) => {
       if (cancelled) return;
       const viewport = page.getViewport({ scale });
       const canvas = ref.current;
       if (!canvas) return;
-      canvas.width = viewport.width;
-      canvas.height = viewport.height;
+      const density = window.devicePixelRatio || 1;
+      canvas.width = Math.ceil(viewport.width * density);
+      canvas.height = Math.ceil(viewport.height * density);
+      canvas.style.width = `${viewport.width}px`;
+      canvas.style.height = `${viewport.height}px`;
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
-      void page
-        .render({ canvas, canvasContext: ctx, viewport })
+      renderTask = page.render({ canvas, canvasContext: ctx, viewport, transform: [density, 0, 0, density, 0, 0] });
+      void renderTask
         .promise.then(() => onRendered?.(viewport.height))
         .catch(() => {});
     });
     return () => {
       cancelled = true;
+      renderTask?.cancel();
     };
   }, [doc, index, scale, onRendered]);
   return <canvas ref={ref} className={className} data-page={index + 1} />;
 }
 
-export function ComposerPreview({ bytes }: { bytes: Uint8Array | null }) {
+export function ComposerPreview({ bytes, interactive = false, renderKey }: { bytes: Uint8Array | null; interactive?: boolean; renderKey?: string | null }) {
   const { t } = useLocale();
   const preview = usePdfComposerStore((s) => s.preview);
+  const dirty = usePdfComposerStore((s) => s.dirty);
   const select = usePdfComposerStore((s) => s.select);
   const { doc, pageCount } = usePdfDocument(bytes);
   const [zoom, setZoom] = useState(0.9);
@@ -94,6 +100,9 @@ export function ComposerPreview({ bytes }: { bytes: Uint8Array | null }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const [paneW, setPaneW] = useState(640);
+  const [fitWidth, setFitWidth] = useState(true);
+  const pageWidth = preview.layout?.pages[0]?.widthPt ?? 595.28;
+  const scale = fitWidth ? Math.max(0.1, (paneW - (pageCount > 1 && paneW >= 480 ? 112 : 32)) / pageWidth) : zoom;
 
   useEffect(() => {
     const el = rootRef.current;
@@ -129,10 +138,11 @@ export function ComposerPreview({ bytes }: { bytes: Uint8Array | null }) {
         )}
         <select
           className="h-6 rounded border border-input bg-background px-1 text-[11px]"
-          value={zoom}
-          onChange={(e) => setZoom(Number(e.target.value))}
+          value={fitWidth ? "fit" : zoom}
+          onChange={(e) => { setFitWidth(e.target.value === "fit"); if (e.target.value !== "fit") setZoom(Number(e.target.value)); }}
           aria-label={t("pdfComposer:zoom")}
         >
+          <option value="fit">{t("pdfBuilder:fitWidth")}</option>
           {[0.5, 0.75, 0.9, 1, 1.25, 1.5, 2].map((z) => (
             <option key={z} value={z}>
               {Math.round(z * 100)}%
@@ -146,6 +156,7 @@ export function ComposerPreview({ bytes }: { bytes: Uint8Array | null }) {
           {preview.error}
         </div>
       )}
+      {interactive && (dirty || preview.rendering) && <p className="border-b border-border px-2 py-1 text-[10px] text-muted-foreground">{t("pdfBuilder:updating")}</p>}
 
       {preview.warnings.length > 0 && (
         <div className="select-none border-b border-amber-500/30 bg-amber-500/10 px-3 py-1 text-[11px]">
@@ -192,7 +203,7 @@ export function ComposerPreview({ bytes }: { bytes: Uint8Array | null }) {
                   i === page ? "border-primary" : "border-border",
                 )}
               >
-                <PdfPageCanvas doc={doc!} index={i} scale={0.14} className="w-full" />
+                <PdfPageCanvas doc={doc!} index={i} scale={62 / pageWidth} className="block" />
               </button>
             ))}
           </div>
@@ -206,10 +217,11 @@ export function ComposerPreview({ bytes }: { bytes: Uint8Array | null }) {
           {pages.map((i) => (
             <div
               key={i}
-              className="mx-auto mb-4 w-fit shadow-md"
+              className="relative mx-auto mb-4 w-fit shadow-md"
               onMouseEnter={() => setPage(i)}
             >
-              <PdfPageCanvas doc={doc!} index={i} scale={zoom} className="block bg-white" />
+              <PdfPageCanvas doc={doc!} index={i} scale={scale} className="block bg-white" />
+              {interactive && renderKey === preview.key && <ComposerPageOverlay page={i} scale={scale} />}
             </div>
           ))}
         </div>

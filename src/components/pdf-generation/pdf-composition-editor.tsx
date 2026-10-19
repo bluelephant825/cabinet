@@ -92,6 +92,9 @@ interface JobInfo {
   jobId: string;
   status: string;
   result?: {
+    layout?: import("@/lib/documents/pdf-preview-layout").PdfPreviewLayout;
+    sourceRevision?: string;
+    compositionWarnings?: { nodeId?: string; message: string }[];
     previewKey?: string;
     cached?: boolean;
     pageCount?: number;
@@ -109,6 +112,7 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
   const saving = usePdfComposerStore((s) => s.saving);
   const status = usePdfComposerStore((s) => s.status);
   const dirtyGeneration = usePdfComposerStore((s) => s.dirtyGeneration);
+  const sourceRevision = usePdfComposerStore((s) => s.sourceRevision);
   const undoStack = usePdfComposerStore((s) => s.undoStack);
   const redoStack = usePdfComposerStore((s) => s.redoStack);
 
@@ -120,6 +124,7 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
   const [publishConflict, setPublishConflict] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [previewBytes, setPreviewBytes] = useState<Uint8Array | null>(null);
+  const [previewBytesKey, setPreviewBytesKey] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -148,6 +153,7 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const previewJobRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
+  const pendingDiskRevision = useRef<string | null>(null);
 
   const setMode = useCallback((m: Mode) => {
     setModeState(m);
@@ -221,7 +227,8 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
   const save = useCallback(
     async (as?: "copy"): Promise<boolean> => {
       const s = store.getState();
-      if (!s.composition) return false;
+      if (!s.composition || s.saving) return false;
+      pendingDiskRevision.current = null;
       s.setSaving(true);
       try {
         const body: Record<string, unknown> = {
@@ -252,7 +259,9 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
           focusPath(vp);
           return true;
         }
-        s.markSaved(data.revision);
+        if (store.getState().path !== s.path) return false;
+        s.markSaved(data.revision, s.dirtyGeneration);
+        setDiskChanged(pendingDiskRevision.current !== null && pendingDiskRevision.current !== data.revision);
         setSaveConflict(false);
         void refreshStatus();
         return true;
@@ -329,6 +338,10 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
     if (s.dirty) {
       if (!(await save())) return;
     }
+    if (store.getState().dirty) return;
+    const requestedPath = store.getState().path;
+    const requestedGeneration = store.getState().dirtyGeneration;
+    const current = () => mountedRef.current && store.getState().path === requestedPath && store.getState().dirtyGeneration === requestedGeneration;
     if (previewJobRef.current) {
       void fetch(`/api/documents/jobs/${previewJobRef.current}/cancel`, { method: "POST" }).catch(
         () => {},
@@ -344,11 +357,16 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
           body: JSON.stringify({ sourceVirtualPath: s.path!, mode: "preview" }),
         }),
       );
+      if (!current()) {
+        void fetch(`/api/documents/jobs/${jobId}/cancel`, { method: "POST" });
+        return;
+      }
       previewJobRef.current = jobId;
       stopPoll();
       pollRef.current = setInterval(async () => {
         try {
           const job = await jsonOr<JobInfo>(await fetch(`/api/documents/jobs/${jobId}`));
+          if (!current() || previewJobRef.current !== jobId) return;
           if (job.status === "done") {
             stopPoll();
             previewJobRef.current = null;
@@ -357,13 +375,16 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
             const bytes = new Uint8Array(
               await (await fetch(`/api/documents/preview/${key}`)).arrayBuffer(),
             );
-            if (!mountedRef.current) return;
+            if (!current()) return;
             setPreviewBytes(bytes);
+            setPreviewBytesKey(key);
             store.getState().setPreview({
               key,
               jobId: null,
               pageCount: job.result?.pageCount ?? 0,
-              warnings: (job.result?.warnings ?? []).map((message) => ({ message })),
+              warnings: job.result?.compositionWarnings ?? (job.result?.warnings ?? []).map((message) => ({ message })),
+              layout: job.result?.layout,
+              sourceRevision: job.result?.sourceRevision,
               rendering: false,
               error: null,
             });
@@ -384,7 +405,7 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
         }
       }, 600);
     } catch (e) {
-      s.setPreview({
+      if (current()) s.setPreview({
         rendering: false,
         error: e instanceof Error ? e.message : String(e),
       });
@@ -400,7 +421,7 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
   useEffect(() => {
     if (phase !== "ready") return;
     schedulePreview();
-  }, [dirtyGeneration, phase, schedulePreview]);
+  }, [dirtyGeneration, sourceRevision, phase, schedulePreview]);
 
   // ── external changes ────────────────────────────────────────────────────
 
@@ -408,6 +429,7 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
     if (data.type !== "document:changed" || data.virtualPath !== path) return;
     const s = usePdfComposerStore.getState();
     if (data.revision === s.sourceRevision) return; // our own commit
+    if (s.saving) { pendingDiskRevision.current = data.revision as string; return; }
     if (s.dirty) setDiskChanged(true);
     else void loadSource();
   });
@@ -519,7 +541,7 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
       {narrow && (
         <ToolbarButton
           icon={PanelLeft}
-          label={t("pdfComposer:blocks")}
+          label={t("pdfBuilder:library")}
           iconOnly
           onClick={() => setPaletteOpen(true)}
         />
@@ -576,6 +598,12 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
           </button>
         ))}
       </span>
+      <ToolbarButton icon={SlidersHorizontal} label={t("pdfBuilder:themeBuilder")} iconOnly={narrow || editorW < 1100} onClick={() => {
+        store.getState().select(null);
+        if (mode === "preview") setMode("compose");
+        if (inspectorAsDrawer) setInspectorOpen(true);
+        requestAnimationFrame(() => document.querySelector<HTMLDetailsElement>('[data-testid="pdf-theme-builder"]')?.setAttribute("open", ""));
+      }} />
       <ToolbarButton
         icon={Save}
         label={saving ? t("docxEditor:saving") : t("pdfComposer:save")}
@@ -607,10 +635,10 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
     </ViewerToolbar>
   );
 
-  const showPalette = mode === "compose" && !narrow;
+  const showPalette = mode !== "preview" && !narrow;
   const showInspector = mode !== "preview" && !inspectorAsDrawer;
-  const showOutline = mode !== "preview";
-  const showPreview = (mode === "split" && !splitTooSmall) || mode === "preview";
+  const showOutline = mode === "split" || (mode === "compose" && narrow);
+  const showPreview = (!splitTooSmall && !narrow) || mode === "preview";
 
   return (
     <ViewerLayout toolbar={toolbar}>
@@ -679,7 +707,7 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
             )}
             {showPreview && (
               <div className={cn("min-h-0 flex-1 overflow-hidden", mode === "split" && "min-w-[360px]")}>
-                <ComposerPreview bytes={previewBytes} />
+                <ComposerPreview bytes={previewBytes} renderKey={previewBytesKey} interactive={mode !== "preview"} />
               </div>
             )}
             {showInspector && (
@@ -702,7 +730,7 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
           <div className="h-full w-56 border-r border-border bg-background shadow-xl">
             <div className="flex items-center justify-between border-b border-border px-2 py-1.5">
               <span className="text-[11px] font-semibold uppercase text-muted-foreground">
-                {t("pdfComposer:blocks")}
+                {t("pdfBuilder:library")}
               </span>
               <button type="button" onClick={() => setPaletteOpen(false)} aria-label="close palette">
                 <PanelRight className="h-4 w-4" />

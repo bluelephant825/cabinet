@@ -1,0 +1,78 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { PDF_COMPONENTS } from "../src/lib/documents/pdf-component-catalog";
+import { PDF_BLOCKS, compositionFromBlock } from "../src/lib/documents/pdf-block-catalog";
+import { validateComposition } from "../src/lib/documents/pdf-composition";
+import { isPdfColor, PDF_THEME_IDS, validatePdfThemeOverrides } from "../src/lib/documents/pdf-theme-catalog";
+import { usePdfComposerStore } from "../src/lib/documents/pdf-composer-store";
+
+test("all upstream primitives, plus Columns, have valid editable defaults", async () => {
+  const { buildNode } = await import("../src/lib/documents/pdf-composer-store");
+  assert.equal(PDF_COMPONENTS.length, 25);
+  for (const spec of PDF_COMPONENTS) {
+    if (spec.type === "image") continue;
+    const c = compositionFromBlock("invoice-classic")!;
+    c.body = [buildNode(spec.type)!];
+    assert.deepEqual(validateComposition(c), { ok: true, value: c }, spec.type);
+  }
+});
+test("twenty blocks are valid, distinct scaffolds with fresh identities", () => {
+  assert.equal(PDF_BLOCKS.length, 20);
+  assert.equal(new Set(PDF_BLOCKS.map((b) => b.id)).size, 20);
+  for (const b of PDF_BLOCKS) {
+    assert.equal(validateComposition(b.composition).ok, true, b.id);
+    const a = compositionFromBlock(b.id)!;
+    const other = compositionFromBlock(b.id)!;
+    assert.notEqual(a.body[0].id, other.body[0].id);
+  }
+});
+test("colors and theme settings reject invalid values without rejecting hex or tokens", () => {
+  for (const value of ["#123456", "#ABC", "#12345678", "primary", "mutedForeground"]) assert.ok(isPdfColor(value));
+  for (const value of ["#", "#12", "javascript:alert(1)", 123]) assert.equal(isPdfColor(value), false);
+  assert.equal(PDF_THEME_IDS.length, 9);
+  assert.ok(validatePdfThemeOverrides({ colors: { primary: "#123456" }, body: { fontSize: 12 } }));
+  assert.equal(validatePdfThemeOverrides({ body: { fontSize: Infinity } }), false);
+  assert.equal(validatePdfThemeOverrides({ colors: { primary: "primary" } }), false);
+  assert.equal(validatePdfThemeOverrides({ body: { fontFamily: "remote-font" } }), false);
+});
+test("block insertion preserves existing content and page geometry in one undo gesture", () => {
+  const c = compositionFromBlock("invoice-classic")!;
+  usePdfComposerStore.getState().load("test.pdf.source.json", c, "revision");
+  const before = structuredClone(usePdfComposerStore.getState().composition);
+  usePdfComposerStore.getState().insertBlock("event-agenda");
+  const after = usePdfComposerStore.getState();
+  assert.ok(after.composition!.body.length > before!.body.length);
+  assert.deepEqual(after.composition!.page, before!.page);
+  assert.equal(after.undoStack.length, 1);
+  after.undo();
+  assert.deepEqual(usePdfComposerStore.getState().composition, before);
+});
+test("optional colors can be cleared and an older save cannot clear newer edits", () => {
+  usePdfComposerStore.getState().load("test.pdf.source.json", compositionFromBlock("invoice-classic")!, "revision");
+  const id = usePdfComposerStore.getState().composition!.body[1].id;
+  usePdfComposerStore.getState().updateProps(id, { color: "#123456" });
+  const generation = usePdfComposerStore.getState().dirtyGeneration;
+  usePdfComposerStore.getState().clearProp(id, "color");
+  usePdfComposerStore.getState().markSaved("older-save", generation);
+  assert.equal(usePdfComposerStore.getState().dirty, true);
+  assert.equal(usePdfComposerStore.getState().composition!.body[1].props?.color, undefined);
+});
+test("pointer drop indices account for removing a preceding sibling", () => {
+  const c = compositionFromBlock("invoice-classic")!;
+  c.body = [{ type: "text", id: "a", props: { text: "A" } }, { type: "text", id: "b", props: { text: "B" } }, { type: "text", id: "c", props: { text: "C" } }];
+  usePdfComposerStore.getState().load("test.pdf.source.json", c, "revision");
+  usePdfComposerStore.getState().move("a", { region: "body", parentId: null }, 2);
+  assert.deepEqual(usePdfComposerStore.getState().composition!.body.map((n) => n.id), ["b", "a", "c"]);
+});
+test("unsafe nested component data and layout values are rejected", () => {
+  for (const node of [
+    { type: "form", id: "bad", props: { groups: [{ fields: [{ label: "Field", height: Infinity }] }] } },
+    { type: "form", id: "bad", props: { groups: [{ fields: "invalid" }] } },
+    { type: "signature", id: "bad", props: { signers: [{ name: "A" }] } },
+    { type: "text", id: "bad", props: { text: "Text" }, layout: { position: "absolute" } },
+  ]) {
+    const c = compositionFromBlock("invoice-classic")!;
+    c.body = [node as never];
+    assert.equal(validateComposition(c).ok, false);
+  }
+});

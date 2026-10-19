@@ -1,4 +1,25 @@
 {
+  "pdfBuilder": {
+    "fieldLabel": "Field label", "addField": "Add field", "addGroup": "Add group", "removeGroup": "Remove group",
+    "components": "Components", "blocks": "Blocks", "library": "PDF library",
+    "searchComponents": "Search components...", "searchBlocks": "Search blocks...",
+    "category": "Block category", "allCategories": "All categories",
+    "scaffoldHint": "Insert an editable scaffold. Your document theme and page settings are preserved.",
+    "includeBands": "Add this block's repeating header and footer",
+    "startNewPage": "Start on a new page", "insertBlock": "Insert block",
+    "themeBuilder": "Theme builder", "colors": "Colors", "typography": "Typography", "layout": "Layout",
+    "body": "Body", "heading": "Heading", "bodySize": "Body font size (pt)", "headingWeight": "Heading weight",
+    "pageSettingsHint": "Paper size, orientation, and margins are in document settings above.",
+    "applyMargins": "Use this preset's recommended margins", "reset": "Reset", "export": "Export JSON", "import": "Import JSON",
+    "invalidTheme": "Choose a valid PDF theme JSON file.",
+    "pickColor": "Choose color", "colorValue": "Color value", "themeColor": "Theme color",
+    "inherit": "Inherit / custom color", "invalidColor": "Enter #rgb, #rrggbb, #rrggbbaa, a basic color name, or a theme token.",
+    "graph": "Graph", "pdfImage": "PDF Image", "alert": "Alert", "dataTable": "Data Table", "form": "Form", "signature": "Signature",
+    "pageHeader": "Page Header", "pageFooter": "Page Footer", "fitWidth": "Fit width", "selectComponent": "Select component",
+    "updating": "Updating page layout...", "parent": "Select parent", "outline": "Outline",
+    "layoutSettings": "Component layout", "width": "Width (pt)", "padding": "Padding (pt)", "gap": "Gap (pt)",
+    "previewBlock": "Block preview", "fontAliases": "Fonts use the bundled Liberation families for offline rendering."
+  },
   "agents": {
     "dialog": {
       "createAgent": "Create Agent",

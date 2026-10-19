@@ -11,6 +11,7 @@ import {
   type PdfComponentSpec,
   type PdfPropSpec,
 } from "./pdf-component-catalog";
+import { isPdfColor, validatePdfThemeOverrides, type PdfThemeOverrides } from "./pdf-theme-catalog";
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [k: string]: JsonValue };
 
@@ -21,6 +22,7 @@ export interface PdfNode {
   data?: JsonValue;
   children?: PdfNode[];
   hidden?: boolean;
+  layout?: Record<string, string | number>;
 }
 
 export interface PdfComposition {
@@ -34,6 +36,7 @@ export interface PdfComposition {
     margins: { top: number; right: number; bottom: number; left: number };
   };
   theme: string;
+  themeOverrides?: PdfThemeOverrides;
   header?: PdfNode[];
   footer?: PdfNode[];
   body: PdfNode[];
@@ -80,11 +83,11 @@ const err = (path: string, code: CompositionError["code"], message: string): Com
   message,
 });
 
-const COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
-const NAMED_COLORS = new Set([
-  "black", "white", "red", "green", "blue", "gray", "grey", "orange", "yellow",
-  "purple", "pink", "brown", "transparent", "currentcolor",
-]);
+const LAYOUT_NUMBERS = new Set(["padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "marginTop", "marginBottom", "gap", "width", "height", "flex", "borderWidth", "borderRadius", "fontSize"]);
+const LAYOUT_ENUMS: Record<string, string[]> = {
+  flexDirection: ["row", "column"], alignItems: ["flex-start", "center", "flex-end", "stretch"],
+  justifyContent: ["flex-start", "center", "flex-end", "space-between"], textAlign: ["left", "center", "right"],
+};
 
 function isLinkAllowed(href: string): boolean {
   if (/^(https|mailto):/i.test(href)) return true;
@@ -130,7 +133,7 @@ function checkProp(
       if (typeof value !== "boolean") errors.push(err(path, "bad-prop", "expected a boolean"));
       break;
     case "color":
-      if (typeof value !== "string" || (!COLOR_RE.test(value) && !NAMED_COLORS.has(value.toLowerCase()))) {
+      if (!isPdfColor(value)) {
         errors.push(err(path, "bad-prop", "expected #rgb/#rrggbb or a basic color name"));
       }
       break;
@@ -149,11 +152,24 @@ function checkProp(
         if (spec.required) errors.push(err(path, "bad-prop", "required"));
         break;
       }
+      if (!isJsonData(value)) {
+        errors.push(err(path, "bad-prop", "expected bounded JSON data"));
+        break;
+      }
       if (JSON.stringify(value).length > MAX_TABLE_CELLS * 40) {
         errors.push(err(path, "too-large", "json payload too large"));
       }
       break;
   }
+}
+
+function isJsonData(value: unknown, depth = 0): boolean {
+  if (depth > MAX_DEPTH) return false;
+  if (value === null || typeof value === "boolean") return true;
+  if (typeof value === "string") return value.length <= MAX_STRING;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (Array.isArray(value)) return value.length <= MAX_TABLE_CELLS && value.every((v) => isJsonData(v, depth + 1));
+  return isObj(value) && Object.keys(value).length <= 2000 && Object.entries(value).every(([k, v]) => !["__proto__", "prototype", "constructor"].includes(k) && isJsonData(v, depth + 1));
 }
 
 function checkData(
@@ -170,6 +186,7 @@ function checkData(
         errors.push(err(path, "bad-data", "table data must be {columns:[string], rows:[[cells]]}"));
         return;
       }
+      if (!d.columns.every((v) => typeof v === "string" && v.length <= MAX_STRING)) errors.push(err(path, "bad-data", "column labels must be strings"));
       if ((d.rows as unknown[]).length > MAX_TABLE_ROWS) {
         errors.push(err(path, "too-large", `table exceeds ${MAX_TABLE_ROWS} rows`));
       }
@@ -180,6 +197,7 @@ function checkData(
           return;
         }
         cells += row.length;
+        if (row.some((v) => v !== null && !["string", "number", "boolean"].includes(typeof v))) errors.push(err(path, "bad-data", "cells must be scalar values"));
       }
       if (cells > MAX_TABLE_CELLS) errors.push(err(path, "too-large", `table exceeds ${MAX_TABLE_CELLS} cells`));
       break;
@@ -240,7 +258,7 @@ export function validateComposition(input: unknown): ValidationResult {
     } else {
       for (const side of ["top", "right", "bottom", "left"] as const) {
         const v = p.margins[side];
-        if (typeof v !== "number" || v < 0 || v > 400) {
+        if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 400) {
           errors.push(err(`$.page.margins.${side}`, "bad-prop", "margin must be 0-400pt"));
         }
       }
@@ -248,6 +266,9 @@ export function validateComposition(input: unknown): ValidationResult {
   }
   if (typeof c.theme !== "string" || !isPdfThemeId(c.theme)) {
     errors.push(err("$.theme", "bad-prop", "unknown theme"));
+  }
+  if (c.themeOverrides !== undefined && !validatePdfThemeOverrides(c.themeOverrides)) {
+    errors.push(err("$.themeOverrides", "bad-prop", "invalid theme overrides"));
   }
   if (c.assets !== undefined) {
     if (!isObj(c.assets)) {
@@ -314,6 +335,15 @@ export function validateComposition(input: unknown): ValidationResult {
       if (n.hidden !== undefined && typeof n.hidden !== "boolean") {
         errors.push(err(`${np}.hidden`, "shape", "hidden must be boolean"));
       }
+      if (n.layout !== undefined) {
+        if (!isObj(n.layout)) errors.push(err(`${np}.layout`, "bad-prop", "layout must be an object"));
+        else for (const [key, value] of Object.entries(n.layout)) {
+          const valid = LAYOUT_NUMBERS.has(key) ? typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1400 :
+            ["color", "backgroundColor", "borderColor"].includes(key) ? isPdfColor(value) :
+            LAYOUT_ENUMS[key]?.includes(String(value));
+          if (!valid) errors.push(err(`${np}.layout.${key}`, "bad-prop", "unsupported layout value"));
+        }
+      }
       // props
       for (const [key, spec2] of Object.entries(spec.props)) {
         if (spec2.required && (!isObj(n.props) || n.props[key] === undefined)) {
@@ -347,6 +377,27 @@ export function validateComposition(input: unknown): ValidationResult {
         }
       }
       checkData(spec, n as unknown as PdfNode, `${np}.data`, errors);
+      if ((n.type === "table" || n.type === "data-table") && isObj(n.props)) {
+        if (n.props.columnAlignments !== undefined && (!Array.isArray(n.props.columnAlignments) || n.props.columnAlignments.some((v) => !["left", "center", "right"].includes(String(v))))) errors.push(err(`${np}.props.columnAlignments`, "bad-prop", "expected left/center/right alignments"));
+        if (n.props.columnWidths !== undefined && (!Array.isArray(n.props.columnWidths) || n.props.columnWidths.some((v) => typeof v !== "number" || !Number.isFinite(v) || v < 8 || v > 1400))) errors.push(err(`${np}.props.columnWidths`, "bad-prop", "expected bounded column widths"));
+      }
+      if (n.type === "form" && isObj(n.props)) {
+        const groups = n.props.groups;
+        if (!Array.isArray(groups) || groups.length > 100 || groups.some((g) =>
+          !isObj(g) || !Array.isArray(g.fields) || g.fields.length > 100 || (g.title !== undefined && typeof g.title !== "string") ||
+          (g.layout !== undefined && !["single", "two-column", "three-column"].includes(String(g.layout))) ||
+          g.fields.some((f) => !isObj(f) || typeof f.label !== "string" || (f.hint !== undefined && typeof f.hint !== "string") ||
+            (f.height !== undefined && (typeof f.height !== "number" || !Number.isFinite(f.height) || f.height < 0 || f.height > 400)) ||
+            (f.width !== undefined && (typeof f.width !== "number" || !Number.isFinite(f.width) || f.width < 0 || f.width > 1400))))) {
+          errors.push(err(`${np}.props.groups`, "bad-data", "form groups require labeled fields with bounded dimensions"));
+        }
+      }
+      if (n.type === "signature" && isObj(n.props) && n.props.signers !== undefined) {
+        const signers = n.props.signers;
+        if (!Array.isArray(signers) || signers.length !== 2 || signers.some((s) => !isObj(s) || Object.entries(s).some(([k, v]) => !["label", "name", "title", "date"].includes(k) || typeof v !== "string"))) {
+          errors.push(err(`${np}.props.signers`, "bad-data", "double signatures require two signer records"));
+        }
+      }
       if (n.children !== undefined) {
         if (!spec.allowsChildren) {
           errors.push(err(np, "bad-parent", `"${n.type}" cannot contain children`));

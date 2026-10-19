@@ -27,6 +27,9 @@ import { Switch } from "@/components/ui/switch";
 import { useLocale } from "@/i18n/use-locale";
 import { cn } from "@/lib/utils";
 import { componentLabel, propLabel } from "./labels";
+import { ComposerColorField } from "./composer-color-field";
+import { ComposerThemeBuilder } from "./composer-theme-builder";
+import { effectivePdfTheme } from "@/lib/documents/pdf-theme-catalog";
 
 const inputCls = "h-8 text-xs";
 const selectCls =
@@ -429,15 +432,16 @@ function PropField({
   }
   if (spec.type === "color") {
     const str = typeof value === "string" ? value : "";
+    const colors = effectivePdfTheme(composition.theme, composition.themeOverrides).colors;
     return (
       <Field label={label}>
-        <div className="flex items-center gap-1.5">
-          <span
-            className="h-6 w-6 shrink-0 rounded border border-border"
-            style={{ background: str || "transparent" }}
-          />
-          <Input className={inputCls} value={str} onChange={(e) => onChange(e.target.value)} />
-        </div>
+        <ComposerColorField value={str} resolved={colors[str as keyof typeof colors]} onChange={(v) => {
+          if (v) onChange(v);
+          else {
+            const state = usePdfComposerStore.getState();
+            if (state.selectedId) state.clearProp(state.selectedId, name);
+          }
+        }} />
       </Field>
     );
   }
@@ -461,6 +465,22 @@ function PropField({
     );
   }
   if (spec.type === "json") {
+    if (name === "groups") {
+      const groups = (value ?? []) as { title?: string; fields: { label: string; hint?: string }[] }[];
+      const update = (index: number, field: number, key: string, next: string) => onChange(groups.map((g, i) => i === index ? { ...g, fields: g.fields.map((f, j) => j === field ? { ...f, [key]: next } : f) } : g));
+      return <Field label={label}>
+        {groups.map((group, i) => <div key={i} className="mb-2 rounded border border-border p-2">
+          <Input className={inputCls} value={group.title ?? ""} placeholder={t("pdfComposer:props.title")} onChange={(e) => onChange(groups.map((g, j) => j === i ? { ...g, title: e.target.value } : g))} />
+          {group.fields.map((field, j) => <div key={j} className="mt-1 flex gap-1">
+            <Input className={inputCls} value={field.label} aria-label={t("pdfBuilder:fieldLabel")} onChange={(e) => update(i,j,"label",e.target.value)} />
+            <button type="button" aria-label={t("pdfComposer:removeRow")} onClick={() => onChange(groups.map((g, k) => k === i ? { ...g, fields: g.fields.filter((_, f) => f !== j) } : g))}><Trash2 className="h-3 w-3" /></button>
+          </div>)}
+          <button type="button" className="mt-1 text-xs" onClick={() => onChange(groups.map((g, j) => j === i ? { ...g, fields: [...g.fields, { label: t("pdfBuilder:fieldLabel") }] } : g))}>{t("pdfBuilder:addField")}</button>
+          <button type="button" className="ml-2 text-xs" onClick={() => onChange(groups.filter((_, j) => j !== i))}>{t("pdfBuilder:removeGroup")}</button>
+        </div>)}
+        <button type="button" className="text-xs" onClick={() => onChange([...groups, { title: "", fields: [{ label: t("pdfBuilder:fieldLabel") }] }])}>{t("pdfBuilder:addGroup")}</button>
+      </Field>;
+    }
     return (
       <Field label={label}>
         <JsonPropEditor value={value} onChange={onChange} />
@@ -608,7 +628,7 @@ function DocumentForm() {
         ))}
       </div>
       <Field label={t("pdfComposer:theme")}>
-        <div className="flex gap-1.5">
+        <div className="grid grid-cols-3 gap-1.5">
           {PDF_THEMES.map((theme) => (
             <button
               key={theme}
@@ -621,11 +641,12 @@ function DocumentForm() {
                   : "border-border text-muted-foreground hover:bg-foreground/3",
               )}
             >
-              {t(`pdfComposer:themes.${theme}`)}
+              {theme}
             </button>
           ))}
         </div>
       </Field>
+      <ComposerThemeBuilder />
       <div className="mb-2">
         <div className="mb-0.5 text-[11px] font-medium text-muted-foreground">
           {t("pdfComposer:assets")}
@@ -844,6 +865,22 @@ export function ComposerInspector() {
                 <ChartEditor data={node.data} onChange={(d) => updateData(node.id, d)} />
               </>
             )}
+            <details className="my-3 rounded border border-border p-2">
+              <summary className="cursor-pointer text-xs">{t("pdfBuilder:layoutSettings")}</summary>
+              {(["width", "padding", "gap"] as const).map((key) => <label className="mt-2 block text-xs" key={key}>{t(`pdfBuilder:${key}`)}
+                <Input type="number" min={0} max={1400} value={node.layout?.[key] ?? ""} className="h-8 text-xs" onChange={(e) => {
+                  const state = usePdfComposerStore.getState();
+                  if (!state.composition) return;
+                  const tree = structuredClone(state.composition);
+                  const current = locateIn(tree, node.id)?.node;
+                  if (!current) return;
+                  current.layout = { ...current.layout };
+                  if (e.target.value === "") delete current.layout[key];
+                  else current.layout[key] = e.target.valueAsNumber;
+                  state.commit(tree, `layout:${node.id}:${key}`);
+                }} />
+              </label>)}
+            </details>
           </>
         ) : (
           <DocumentForm />

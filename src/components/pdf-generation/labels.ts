@@ -28,14 +28,19 @@ export function componentLabel(
     "keep-together": t("pdfComposer:components.keep-together"),
     "page-break": t("pdfComposer:components.page-break"),
     table: t("pdfComposer:components.table"),
-    graph: t("pdfComposer:components.graph"),
-    image: t("pdfComposer:components.image"),
+    graph: t("pdfBuilder:graph"),
+    image: t("pdfBuilder:pdfImage"),
     "qr-code": t("pdfComposer:components.qr-code"),
     badge: t("pdfComposer:components.badge"),
-    callout: t("pdfComposer:components.callout"),
+    callout: t("pdfBuilder:alert"),
     card: t("pdfComposer:components.card"),
     "page-number": t("pdfComposer:components.page-number"),
     watermark: t("pdfComposer:components.watermark"),
+    "data-table": t("pdfBuilder:dataTable"),
+    form: t("pdfBuilder:form"),
+    signature: t("pdfBuilder:signature"),
+    "page-header": t("pdfBuilder:pageHeader"),
+    "page-footer": t("pdfBuilder:pageFooter"),
   };
   return labels[type] ?? fallback;
 }

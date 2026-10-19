@@ -1,4 +1,25 @@
 {
+  "pdfBuilder": {
+    "fieldLabel": "תווית שדה", "addField": "הוספת שדה", "addGroup": "הוספת קבוצה", "removeGroup": "הסרת קבוצה",
+    "components": "רכיבים", "blocks": "תבניות", "library": "ספריית PDF",
+    "searchComponents": "חיפוש רכיבים...", "searchBlocks": "חיפוש תבניות...",
+    "category": "קטגוריית תבנית", "allCategories": "כל הקטגוריות",
+    "scaffoldHint": "הוספת תבנית ניתנת לעריכה. ערכת הנושא והגדרות העמוד נשמרות.",
+    "includeBands": "הוספת הכותרת העליונה והתחתונה החוזרות של התבנית",
+    "startNewPage": "התחלה בעמוד חדש", "insertBlock": "הוספת תבנית",
+    "themeBuilder": "בונה ערכות נושא", "colors": "צבעים", "typography": "טיפוגרפיה", "layout": "פריסה",
+    "body": "גוף", "heading": "כותרת", "bodySize": "גודל גופן גוף (pt)", "headingWeight": "משקל כותרת",
+    "pageSettingsHint": "גודל הנייר, הכיוון והשוליים נמצאים בהגדרות המסמך למעלה.",
+    "applyMargins": "שימוש בשוליים המומלצים של ערכת הנושא", "reset": "איפוס", "export": "ייצוא JSON", "import": "ייבוא JSON",
+    "invalidTheme": "יש לבחור קובץ JSON תקין של ערכת נושא ל-PDF.",
+    "pickColor": "בחירת צבע", "colorValue": "ערך צבע", "themeColor": "צבע ערכת נושא",
+    "inherit": "ירושה / צבע מותאם", "invalidColor": "יש להזין צבע הקסדצימלי, שם צבע בסיסי או צבע ערכת נושא.",
+    "graph": "תרשים", "pdfImage": "תמונת PDF", "alert": "התראה", "dataTable": "טבלת נתונים", "form": "טופס", "signature": "חתימה",
+    "pageHeader": "כותרת עליונה", "pageFooter": "כותרת תחתונה", "fitWidth": "התאמה לרוחב", "selectComponent": "בחירת רכיב",
+    "updating": "עדכון פריסת העמוד...", "parent": "בחירת רכיב אב", "outline": "מבנה",
+    "layoutSettings": "פריסת רכיב", "width": "רוחב (pt)", "padding": "ריווח פנימי (pt)", "gap": "מרווח (pt)",
+    "previewBlock": "תצוגה מקדימה של תבנית", "fontAliases": "הגופנים משתמשים במשפחות Liberation המצורפות לעבודה ללא רשת."
+  },
   "agents": {
     "dialog": {
       "createAgent": "יצירת סוכן",

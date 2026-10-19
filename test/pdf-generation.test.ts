@@ -110,6 +110,9 @@ test("preview render caches by content key", { timeout: 120_000 }, async () => {
     assert.equal(first.status, "done", JSON.stringify(first.error));
     assert.match(first.result?.previewKey ?? "", /^[a-f0-9]{64}$/);
     assert.equal(first.result?.cached, false);
+    assert.ok(first.result?.layout);
+    assert.ok((first.result?.pageCount ?? 0) >= 1);
+    assert.equal(typeof first.result?.sourceRevision, "string");
     assert.equal(renders, 1);
 
     const second = await waitJob(svc, (await svc.pdfCompositionRender({
@@ -117,6 +120,9 @@ test("preview render caches by content key", { timeout: 120_000 }, async () => {
     })).jobId);
     assert.equal(second.result?.cached, true);
     assert.equal(second.result?.previewKey, first.result?.previewKey);
+    assert.deepEqual(second.result?.layout, first.result?.layout);
+    assert.deepEqual(second.result?.compositionWarnings, first.result?.compositionWarnings);
+    assert.equal(second.result?.pageCount, first.result?.pageCount);
     assert.equal(renders, 1, "cache hit must not spawn a render");
 
     // Preview bytes are streamable and are a real PDF.

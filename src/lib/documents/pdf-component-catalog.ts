@@ -6,7 +6,9 @@
  * dynamic lookup.
  */
 
-export const PDFCN_CATALOG_VERSION = "1.0.0";
+import { PDF_THEME_IDS } from "./pdf-theme-catalog";
+
+export const PDFCN_CATALOG_VERSION = "1.1.0";
 
 /** Renderer identity reported in render results + cache keys. Worker-side
     pdf-generation.tsx re-exports this as PDF_RENDERER (service code must not
@@ -200,9 +202,11 @@ export const PDF_COMPONENTS: readonly PdfComponentSpec[] = [
     icon: "table",
     allowedParents: ANYWHERE,
     props: {
-      variant: { type: "string", enum: ["line", "bordered", "striped", "minimal"] },
+      variant: { type: "string", enum: ["line", "bordered", "grid", "striped", "minimal", "compact"] },
       zebraStripe: { type: "boolean" },
       header: { type: "boolean" },
+      columnAlignments: { type: "json" },
+      columnWidths: { type: "json" },
     },
     defaults: { variant: "line", header: true },
     data: { kind: "rows" },
@@ -210,7 +214,7 @@ export const PDF_COMPONENTS: readonly PdfComponentSpec[] = [
   {
     type: "graph",
     category: "Data",
-    label: "Chart",
+    label: "Graph",
     icon: "bar-chart-3",
     allowedParents: ANYWHERE,
     props: {
@@ -231,7 +235,7 @@ export const PDF_COMPONENTS: readonly PdfComponentSpec[] = [
   {
     type: "image",
     category: "Media",
-    label: "Image",
+    label: "PDF Image",
     icon: "image",
     allowedParents: ANYWHERE,
     props: {
@@ -254,7 +258,7 @@ export const PDF_COMPONENTS: readonly PdfComponentSpec[] = [
       color: { type: "color" },
       caption: { type: "string" },
     },
-    defaults: { size: 96 },
+    defaults: { size: 96, value: "QR-0001" },
   },
   // ── Status ───────────────────────────────────────────────────────────
   {
@@ -272,7 +276,7 @@ export const PDF_COMPONENTS: readonly PdfComponentSpec[] = [
   {
     type: "callout",
     category: "Status",
-    label: "Callout",
+    label: "Alert",
     icon: "info",
     allowedParents: ANYWHERE,
     allowsChildren: true,
@@ -321,6 +325,44 @@ export const PDF_COMPONENTS: readonly PdfComponentSpec[] = [
       angle: { type: "number", min: -90, max: 90 },
     },
   },
+  {
+    type: "data-table", label: "Data Table", category: "Data", icon: "table", allowedParents: ANYWHERE,
+    props: { variant: { type: "string", enum: ["line", "grid", "striped", "minimal", "compact"] }, stripe: { type: "boolean" }, columnAlignments: { type: "json" }, columnWidths: { type: "json" } },
+    data: { kind: "rows" },
+  },
+  {
+    type: "form", label: "Form", category: "Data", icon: "list", allowedParents: ANYWHERE,
+    props: {
+      title: { type: "string" }, subtitle: { type: "string" },
+      variant: { type: "string", enum: ["underline", "box", "outlined", "ghost"] },
+      groups: { type: "json", required: true },
+    },
+    defaults: { groups: [{ title: "Contact information", fields: [{ label: "Name" }, { label: "Email" }] }] },
+  },
+  {
+    type: "signature", label: "Signature", category: "Content", icon: "text", allowedParents: ANYWHERE,
+    props: {
+      variant: { type: "string", enum: ["single", "double", "inline"] }, label: { type: "string" },
+      name: { type: "string" }, title: { type: "string" }, date: { type: "string" }, signers: { type: "json" },
+    },
+    defaults: { label: "Signature" },
+  },
+  {
+    type: "page-header", label: "Page Header", category: "Document", icon: "heading-1", allowedParents: ANYWHERE,
+    props: {
+      title: { type: "string" }, subtitle: { type: "string" }, rightText: { type: "string" },
+      variant: { type: "string", enum: ["simple", "centered", "branded", "minimal", "logo-left", "logo-right", "two-column"] },
+    },
+    defaults: { title: "Document title", variant: "simple" },
+  },
+  {
+    type: "page-footer", label: "Page Footer", category: "Document", icon: "text", allowedParents: ANYWHERE,
+    props: {
+      leftText: { type: "string" }, centerText: { type: "string" }, rightText: { type: "string" },
+      variant: { type: "string", enum: ["simple", "centered", "branded", "minimal", "three-column", "detailed"] },
+    },
+    defaults: { leftText: "Footer", variant: "simple" },
+  },
 ];
 
 const byType = new Map(PDF_COMPONENTS.map((c) => [c.type, c]));
@@ -329,7 +371,7 @@ export function componentSpec(type: string): PdfComponentSpec | undefined {
   return byType.get(type);
 }
 
-export const PDF_THEMES = ["professional", "minimal", "elegant"] as const;
+export const PDF_THEMES = PDF_THEME_IDS;
 export type PdfThemeId = (typeof PDF_THEMES)[number];
 
 export function isPdfThemeId(id: string): id is PdfThemeId {
