@@ -48,6 +48,10 @@ export function mergeWikiGraph(input: MergeInput): WikiGraph {
     if (node.type === "claim") return;
     const key = slugify(node.name);
     if (key && !nameIndex.has(key)) nameIndex.set(key, node.id);
+    for (const alias of node.aliases ?? []) {
+      const aliasKey = slugify(alias);
+      if (aliasKey && !nameIndex.has(aliasKey)) nameIndex.set(aliasKey, node.id);
+    }
     if (node.type === "page") {
       const stemKey = slugify(node.id.slice("page:".length).split("/").pop() ?? "");
       if (stemKey && !nameIndex.has(stemKey)) nameIndex.set(stemKey, node.id);
@@ -168,6 +172,40 @@ export function mergeWikiGraph(input: MergeInput): WikiGraph {
   if (result.issues.length) throw new Error(`Wiki graph validation failed: ${result.issues.slice(0, 5).join("; ")}`);
   result.stats.unresolvedLinks = input.explicit.unresolvedLinks +
     input.inferred.reduce((total, scan) => total + scan.unresolvedLinks, 0);
+  if (input.explicit.staleConceptPages !== undefined) result.stats.staleConceptPages = input.explicit.staleConceptPages;
+  if (input.explicit.stubPages !== undefined) result.stats.stubPages = input.explicit.stubPages;
+  const pageNodeIds = graph.nodes.filter((node) => node.type === "page").map((node) => node.id);
+  if (pageNodeIds.length > 0) {
+    const pageSet = new Set(pageNodeIds);
+    const adj = new Map<string, Set<string>>();
+    for (const id of pageNodeIds) adj.set(id, new Set());
+    for (const edge of graph.edges) {
+      if (edge.source !== edge.target && pageSet.has(edge.source) && pageSet.has(edge.target)) {
+        adj.get(edge.source)!.add(edge.target);
+        adj.get(edge.target)!.add(edge.source);
+      }
+    }
+    const visited = new Set<string>();
+    let components = 0;
+    let largest = 0;
+    for (const start of pageNodeIds) {
+      if (visited.has(start)) continue;
+      components++;
+      let size = 0;
+      const queue = [start];
+      visited.add(start);
+      while (queue.length > 0) {
+        const curr = queue.shift()!;
+        size++;
+        for (const next of adj.get(curr) ?? []) {
+          if (!visited.has(next)) { visited.add(next); queue.push(next); }
+        }
+      }
+      if (size > largest) largest = size;
+    }
+    result.stats.connectedComponents = components;
+    result.stats.largestComponentShare = Math.round((largest / pageNodeIds.length) * 100);
+  }
   graph.stats = result.stats;
   graph.warnings = [...warnings, ...result.warnings];
   return graph;

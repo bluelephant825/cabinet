@@ -25,6 +25,7 @@ export const EDGE_TYPE_ALIASES: Record<string, { type: GraphEdgeType; reversed: 
   part_of: { type: "part_of", reversed: false }, member_of: { type: "part_of", reversed: false },
   contains: { type: "part_of", reversed: true },
   extends: { type: "builds_on", reversed: false }, builds_on: { type: "builds_on", reversed: false },
+  supports: { type: "builds_on", reversed: false },
   depends_on: { type: "builds_on", reversed: false }, derived_from: { type: "builds_on", reversed: false },
   conflicts_with: { type: "contradicts", reversed: false }, contradicts: { type: "contradicts", reversed: false },
   disputes: { type: "contradicts", reversed: false },
@@ -79,6 +80,15 @@ export function validateWikiGraph(graph: WikiGraph): { issues: string[]; warning
   }
 
   const seen = new Set<string>();
+  const pageIds = new Set(graph.nodes.filter((node) => node.type === "page").map((node) => node.id));
+  const navPageKinds = new Set(["overview", "concept-table"]);
+  const contentPageIds = new Set(
+    graph.nodes.filter((node) => node.type === "page" && !navPageKinds.has(node.pageKind ?? "")).map((node) => node.id),
+  );
+  const inboundPageLinks = new Map<string, number>();
+  for (const id of contentPageIds) inboundPageLinks.set(id, 0);
+  let pageLinkEdges = 0;
+
   for (const edge of graph.edges) {
     if (typeof edge.source !== "string" || typeof edge.target !== "string" ||
         !(graphEdgeTypes as string[]).includes(edge.type) || typeof edge.confidence !== "number") {
@@ -98,10 +108,18 @@ export function validateWikiGraph(graph: WikiGraph): { issues: string[]; warning
     byEdgeType[edge.type] = (byEdgeType[edge.type] ?? 0) + 1;
     degree.set(edge.source, (degree.get(edge.source) ?? 0) + 1);
     degree.set(edge.target, (degree.get(edge.target) ?? 0) + 1);
+    if (edge.source !== edge.target && pageIds.has(edge.source) && pageIds.has(edge.target)) {
+      pageLinkEdges++;
+      if (inboundPageLinks.has(edge.target)) {
+        inboundPageLinks.set(edge.target, (inboundPageLinks.get(edge.target) ?? 0) + 1);
+      }
+    }
   }
 
   const orphans = [...degree.entries()].filter(([, value]) => value === 0).map(([id]) => id);
   if (orphans.length) warnings.push(`${orphans.length} orphan node(s) with no edges`);
+  const inboundOrphanPages = [...inboundPageLinks.values()].filter((count) => count === 0).length;
+  const avgPageLinkDegree = pageIds.size > 0 ? Math.round((pageLinkEdges / pageIds.size) * 100) / 100 : 0;
 
   const layered = new Set<string>();
   for (const layer of graph.layers) {
@@ -120,6 +138,12 @@ export function validateWikiGraph(graph: WikiGraph): { issues: string[]; warning
   const stats: WikiGraphStats = {
     nodes: graph.nodes.length, edges: graph.edges.length, byNodeType, byEdgeType,
     explicitEdges, inferredEdges, unresolvedLinks: graph.stats?.unresolvedLinks ?? 0,
+    inboundOrphanPages,
+    avgPageLinkDegree,
+    ...(graph.stats?.connectedComponents !== undefined ? { connectedComponents: graph.stats.connectedComponents } : {}),
+    ...(graph.stats?.largestComponentShare !== undefined ? { largestComponentShare: graph.stats.largestComponentShare } : {}),
+    ...(graph.stats?.staleConceptPages !== undefined ? { staleConceptPages: graph.stats.staleConceptPages } : {}),
+    ...(graph.stats?.stubPages !== undefined ? { stubPages: graph.stats.stubPages } : {}),
   };
   return { issues, warnings, stats };
 }

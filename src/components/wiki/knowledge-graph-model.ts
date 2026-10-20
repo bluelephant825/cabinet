@@ -1,6 +1,14 @@
 import Graph from "graphology";
 import forceAtlas2 from "graphology-layout-forceatlas2";
 import type { GraphEdge, GraphNode, WikiGraph } from "../../lib/llm-wiki/graph/types";
+import {
+  computeWikiHealthDiagnostics,
+  queryShortestPath,
+  type ShortestPathResult,
+  type WikiHealthDiagnostics,
+} from "../../lib/llm-wiki/graph/query";
+
+export { computeWikiHealthDiagnostics, queryShortestPath, type ShortestPathResult, type WikiHealthDiagnostics };
 
 export const COMMUNITY_PALETTE = [
   "#4f79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948",
@@ -44,7 +52,24 @@ export function nodeVisible(node: GraphNode, filters: GraphFilters, layerMembers
 
 /** Search dims rather than hides: non-matching nodes stay rendered muted. */
 export function nodeMatches(node: GraphNode, search: string): boolean {
-  return !search || node.name.toLowerCase().includes(search.toLowerCase());
+  if (!search) return true;
+  const needle = search.toLowerCase();
+  if (node.name.toLowerCase().includes(needle)) return true;
+  return node.aliases?.some((alias) => alias.toLowerCase().includes(needle)) ?? false;
+}
+
+export function pathHighlightSets(
+  path: ShortestPathResult | null,
+): { nodes: ReadonlySet<string>; pairs: ReadonlySet<string> } | null {
+  if (!path || path.nodeIds.length < 2) return null;
+  const nodes = new Set(path.nodeIds);
+  const pairs = new Set<string>();
+  for (const pair of path.edgePairs) {
+    pairs.add(pair);
+    const [a, b] = pair.split("\t");
+    pairs.add(`${b}\t${a}`);
+  }
+  return { nodes, pairs };
 }
 
 export function edgeVisible(edge: GraphEdge, filters: GraphFilters): boolean {

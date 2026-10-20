@@ -252,3 +252,70 @@ test("a missing agent fails clearly and a timed-out run fails", async (t) => {
   const runner = new WikiAgentRunner(f.root, { persona, async execute() { return { exitCode: null, signal: "SIGTERM", timedOut: true }; } });
   await assert.rejects(runner.run(f.task, {}, "job-5", new AbortController().signal), /timed out/);
 });
+
+test("ingest and lint prompts embed 1-hop graph context and deterministic diagnostics, and repair preserves aliases", async (t) => {
+  const f = await fixture(t);
+  await fs.writeFile(
+    path.join(f.root, "wiki/sources/my-note.md"),
+    sourcePage + "\n## Entities\n\n- **RAG** (concept): Pattern [E1]\n",
+  );
+  await fs.writeFile(
+    path.join(f.root, "wiki/graph.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      kind: "cabinet-wiki-graph",
+      cabinetId: "cab",
+      generatedAt: "2026-09-20T00:00:00Z",
+      jobId: "job-0",
+      inventoryFingerprint: "fp",
+      warnings: ['Unresolved wikilink "Ghost" in wiki/concepts/rag.md'],
+      stats: { nodes: 1, edges: 0, byNodeType: { page: 1 }, byEdgeType: {}, explicitEdges: 0, inferredEdges: 0, unresolvedLinks: 1 },
+      nodes: [
+        {
+          id: "page:concepts/rag",
+          type: "page",
+          name: "Retrieval Augmented Generation",
+          summary: "Grounds answers in retrieved documents.",
+          tags: [],
+          aliases: ["RAG"],
+          pagePath: "wiki/concepts/rag.md",
+          pageKind: "concept",
+          degree: 0,
+        },
+      ],
+      edges: [],
+      layers: [],
+    }),
+  );
+  let ingestPrompt = "";
+  const runner = new WikiAgentRunner(f.root, {
+    persona,
+    async execute(ctx) {
+      ingestPrompt = ctx.prompt;
+      await fs.mkdir(path.join(f.root, "wiki/concepts"), { recursive: true });
+      await fs.writeFile(
+        path.join(f.root, "wiki/concepts/rag.md"),
+        "---\ntitle: Retrieval Augmented Generation\naliases: [RAG, \"  \"]\n---\n\n# Retrieval Augmented Generation\n\nBody.\n",
+      );
+      return ok();
+    },
+  });
+  await runner.run(f.task, {}, "job-graph-ingest", new AbortController().signal);
+  assert.match(ingestPrompt, /=== 1-Hop Graph Context ===/);
+  assert.match(ingestPrompt, /\*\*Retrieval Augmented Generation\*\* \(aliases: RAG\)/);
+  const repaired = await fs.readFile(path.join(f.root, "wiki/concepts/rag.md"), "utf8");
+  assert.match(repaired, /aliases:\n  - RAG/);
+
+  let lintPrompt = "";
+  const lintRunner = new WikiAgentRunner(f.root, {
+    persona,
+    async execute(ctx) {
+      lintPrompt = ctx.prompt;
+      return ok();
+    },
+  });
+  await lintRunner.run({ kind: "lint" }, {}, "job-graph-lint", new AbortController().signal);
+  assert.match(lintPrompt, /=== Pre-computed Graph & Lint Diagnostics ===/);
+  assert.match(lintPrompt, /Inbound orphan rate:/);
+  assert.match(lintPrompt, /wiki\/concepts\/rag\.md -> \[\[Ghost\]\]/);
+});

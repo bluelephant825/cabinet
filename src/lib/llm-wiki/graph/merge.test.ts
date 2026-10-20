@@ -148,3 +148,36 @@ test("validator issues throw instead of returning a broken graph", () => {
     [edge("page:concepts/a", "page:concepts/b", "links_to", { confidence: 1.7 })]);
   assert.throws(() => mergeWikiGraph(base(explicit)), /validation failed/);
 });
+
+test("inferred entities remap onto existing pages by frontmatter alias and stats include component and orphan metrics", () => {
+  const explicit = scan(
+    [
+      node("page:concepts/retrieval-augmented-generation", "Retrieval Augmented Generation", "page", {
+        pagePath: "wiki/concepts/retrieval-augmented-generation.md",
+        pageKind: "concept",
+        aliases: ["RAG"],
+      }),
+      node("page:concepts/vector-search", "Vector Search", "page", {
+        pagePath: "wiki/concepts/vector-search.md",
+        pageKind: "concept",
+      }),
+      node("page:concepts/isolated", "Isolated", "page", {
+        pagePath: "wiki/concepts/isolated.md",
+        pageKind: "concept",
+      }),
+    ],
+    [edge("page:concepts/vector-search", "page:concepts/retrieval-augmented-generation", "links_to")],
+  );
+  const inferred = scan(
+    [node("entity:rag", "RAG", "entity")],
+    [edge("entity:rag", "page:concepts/vector-search", "builds_on", {
+      provenance: "inferred", extractor: "llm:test", confidence: 0.8, evidence: [{ quote: "RAG" }],
+    })],
+  );
+  const graph = mergeWikiGraph(base(explicit, [inferred]));
+  assert.ok(!graph.nodes.some((n) => n.id === "entity:rag"));
+  assert.ok(graph.edges.some((e) => e.source === "page:concepts/retrieval-augmented-generation" && e.target === "page:concepts/vector-search" && e.type === "builds_on"));
+  assert.equal(graph.stats.connectedComponents, 2);
+  assert.equal(graph.stats.largestComponentShare, 67);
+  assert.equal(graph.stats.inboundOrphanPages, 1); // only "isolated" has 0 inbound page-to-page edges
+});

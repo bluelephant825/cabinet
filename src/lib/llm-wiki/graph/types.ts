@@ -28,6 +28,7 @@ export interface GraphNode {
   name: string;
   summary: string;
   tags: string[];
+  aliases?: string[];
   pagePath?: string;
   pageKind?: PageKind;
   category?: string;
@@ -57,6 +58,12 @@ export interface WikiGraphStats {
   explicitEdges: number;
   inferredEdges: number;
   unresolvedLinks: number;
+  inboundOrphanPages?: number;
+  avgPageLinkDegree?: number;
+  connectedComponents?: number;
+  largestComponentShare?: number;
+  staleConceptPages?: number;
+  stubPages?: number;
 }
 
 export interface WikiGraph {

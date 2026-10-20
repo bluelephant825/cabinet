@@ -48,12 +48,17 @@ title: Page Title
 type: source-summary | entity | concept | concept-table | comparison | synthesis | overview
 created: YYYY-MM-DD
 updated: YYYY-MM-DD
+aliases: [optional-acronym, alternative-name]
 sources: [source-slug-1, source-slug-2]
 tags: [tag1, tag2]
 ---
 \`\`\`
 
 Entity pages also carry \`subtype: person | organization | place | product | event | software | other\`.
+
+Add \`aliases: [...]\` when an entity or concept is known by acronyms, alternate spellings, or former names (for example, \`title: Retrieval Augmented Generation\` with \`aliases: [RAG]\`). Aliases prevent duplicate pages and allow \`[[RAG]]\` wikilinks to resolve to the canonical page.
+
+Optional explicit typed relationships in frontmatter (\`builds_on\`, \`contradicts\`, \`part_of\`, \`related\`, \`exemplifies\`) or inline typed wikilinks (\`supports:: [[Target]]\`, \`contradicts:: [[Target]]\`, \`extends:: [[Target]]\`) record deterministic edges in \`wiki/graph.json\`.
 
 In \`sources:\` list source-summary slugs (e.g. \`[anthropic-calls-for-global-freeze-in-ai-development]\`), not raw paths.
 
@@ -62,7 +67,8 @@ Body conventions:
 - Use \`[[wikilink]]\` syntax for internal cross-references
 - Cite sources inline: \`[Source Title](../sources/{slug}.md)\`
 - Flag contradictions explicitly: \`> ⚠️ CONTRADICTION: Source A claims X, Source B claims Y.\`
-- Mark confidence levels where relevant: \`(high confidence)\`, \`(tentative)\`, \`(single-source)\`
+- Record temporal supersession instead of silently overwriting older claims: \`~~Old claim ([Source A](../sources/a.md), 2024)~~ Superseded YYYY-MM-DD: updated claim ([Source B](../sources/b.md)).\`
+- Mark confidence and source authority levels where relevant: \`(high confidence)\`, \`(tentative)\`, \`(single-source)\`, \`(primary source)\`, \`(reported)\`, \`(self-reported)\`
 
 ## Operations
 

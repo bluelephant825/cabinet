@@ -23,6 +23,7 @@ export interface WikiFrontmatter {
   updated?: string;
   sources?: string[];
   tags?: string[];
+  aliases?: string[];
   subtype?: string;
   category?: string;
   [key: string]: unknown;

@@ -153,3 +153,30 @@ test("scan degrees and output are deterministic", () => {
   const ids = first.nodes.map((node) => node.id);
   assert.deepEqual(ids, [...ids].sort());
 });
+
+test("scan resolves frontmatter aliases, titles, and explicit frontmatter/inline typed links", () => {
+  const pages: ScanPage[] = [
+    {
+      path: "wiki/concepts/retrieval-augmented-generation.md",
+      markdownHash: "h-rag",
+      markdown: fm("title: Retrieval Augmented Generation\ntype: concept\naliases: [RAG, retrieval-augmented]\nupdated: 2026-01-01") +
+        "# Retrieval Augmented Generation\n\nShort stub body.\n",
+    },
+    {
+      path: "wiki/concepts/long-context.md",
+      markdownHash: "h-lc",
+      markdown: fm("title: Long Context\ntype: concept\ncontradicts: [\"[[RAG]]\"]\nbuilds_on: [Retrieval Augmented Generation]\nupdated: 2026-09-10") +
+        "# Long Context\n\nThis result (supports:: [[RAG]]) is discussed alongside [[Retrieval Augmented Generation]].\n",
+    },
+  ];
+  const result = scanWikiGraph({ wikiRoot: "wiki", cabinetId: "cab-1", pages, sources: [], now: "2026-09-20" });
+  assert.equal(result.unresolvedLinks, 0);
+  assert.equal(result.staleConceptPages, 1);
+  assert.equal(result.stubPages, 2);
+  const rag = result.nodes.find((n) => n.id === "page:concepts/retrieval-augmented-generation")!;
+  assert.deepEqual(rag.aliases, ["RAG", "retrieval-augmented"]);
+  const edgeKeys = new Set(result.edges.map((e) => `${e.source}|${e.target}|${e.type}|${e.extractor}`));
+  assert.ok(edgeKeys.has("page:concepts/long-context|page:concepts/retrieval-augmented-generation|links_to|wikilink"));
+  assert.ok(edgeKeys.has("page:concepts/long-context|page:concepts/retrieval-augmented-generation|contradicts|frontmatter"));
+  assert.ok(edgeKeys.has("page:concepts/long-context|page:concepts/retrieval-augmented-generation|builds_on|wikilink"));
+});

@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   applyLayout, buildGraph, communityLegend, communityPalette, defaultFilters, edgeVisible, initialPosition,
-  layerMemberSet, layoutIterations, legendKey, nodeColor, nodeMatches, nodeVisible, typeLegend,
-  COMMUNITY_PALETTE, TYPE_COLORS,
+  layerMemberSet, layoutIterations, legendKey, nodeColor, nodeMatches, nodeVisible, pathHighlightSets,
+  queryShortestPath, typeLegend, COMMUNITY_PALETTE, TYPE_COLORS,
 } from "./knowledge-graph-model";
 import type { GraphEdge, GraphNode, WikiGraph } from "../../lib/llm-wiki/graph/types";
 
@@ -141,4 +141,20 @@ test("initial positions and layout are deterministic", () => {
   applyLayout(first);
   applyLayout(second);
   assert.deepEqual(first.getNodeAttributes("page:a").x, second.getNodeAttributes("page:a").x);
+});
+
+test("nodeMatches checks aliases and pathHighlightSets builds symmetric highlight sets", () => {
+  const aliased = node("page:rag", "page", { name: "Retrieval Augmented Generation", aliases: ["RAG"] });
+  assert.equal(nodeMatches(aliased, "rag"), true);
+  assert.equal(nodeMatches(aliased, "retrieval"), true);
+  assert.equal(nodeMatches(aliased, "missing"), false);
+
+  const data = fixture();
+  const path = queryShortestPath(data, "page:a", "page:b");
+  const sets = pathHighlightSets(path);
+  assert.ok(sets);
+  assert.ok(sets.nodes.has("page:a"));
+  assert.ok(sets.nodes.has("page:b"));
+  assert.ok(sets.pairs.has("page:a\tpage:b"));
+  assert.ok(sets.pairs.has("page:b\tpage:a"));
 });

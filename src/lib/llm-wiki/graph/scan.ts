@@ -8,12 +8,58 @@ import { pageKinds } from "./types";
 
 export interface ScanPage { path: string; markdown: string; markdownHash: string; provenance?: WikiProvenance | null }
 export interface ScanSource { id: string; title: string; rawPath: string; status: string; currentVersionId: string | null }
-export interface ScanInput { wikiRoot: string; cabinetId: string; pages: ScanPage[]; sources: ScanSource[] }
-export interface ScanResult { nodes: GraphNode[]; edges: GraphEdge[]; warnings: string[]; unresolvedLinks: number }
+export interface ScanInput { wikiRoot: string; cabinetId: string; pages: ScanPage[]; sources: ScanSource[]; now?: string }
+export interface ScanResult {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  warnings: string[];
+  unresolvedLinks: number;
+  staleConceptPages?: number;
+  stubPages?: number;
+}
 
 const SKIPPED_ROOT_FILES = new Set(["index.md", "log.md", "SCHEMA.md", "graph.json"]);
 const CLAIM_KINDS = new Set(["claim", "relationship", "qualification"]);
 const areaKind: Record<string, PageKind> = { sources: "source-summary", entities: "entity", concepts: "concept", comparisons: "comparison", synthesis: "synthesis" };
+const FRONTMATTER_TYPED_EDGES: readonly [string, GraphEdge["type"]][] = [
+  ["contradicts", "contradicts"],
+  ["builds_on", "builds_on"],
+  ["extends", "builds_on"],
+  ["supports", "builds_on"],
+  ["part_of", "part_of"],
+  ["related", "related"],
+  ["exemplifies", "exemplifies"],
+];
+const INLINE_TYPED_LINK_RE = /(?:^|[\s(])(supports|contradicts|extends|builds_on|builds-on|part_of|part-of|exemplifies|cites|related)::\s*$/i;
+const INLINE_EDGE_TYPE: Record<string, GraphEdge["type"]> = {
+  supports: "builds_on",
+  extends: "builds_on",
+  builds_on: "builds_on",
+  "builds-on": "builds_on",
+  contradicts: "contradicts",
+  part_of: "part_of",
+  "part-of": "part_of",
+  exemplifies: "exemplifies",
+  cites: "cites",
+  related: "related",
+};
+const STUB_WORD_THRESHOLD = 40;
+const STALE_CONCEPT_DAYS = 90;
+
+function stripFrontmatter(markdown: string): string {
+  const normalized = markdown.replace(/\r\n/g, "\n");
+  if (!normalized.startsWith("---\n")) return normalized;
+  const end = normalized.indexOf("\n---", 4);
+  if (end < 0) return normalized;
+  const after = normalized.indexOf("\n", end + 1);
+  return after < 0 ? "" : normalized.slice(after + 1);
+}
+
+function wordCount(markdown: string): number {
+  const body = stripFrontmatter(markdown).trim();
+  if (!body) return 0;
+  return body.split(/\s+/).filter(Boolean).length;
+}
 
 /** First plain paragraph after the H1: skip headings, tables, lists, quotes. */
 function firstParagraph(markdown: string): string {
@@ -64,16 +110,35 @@ export function scanWikiGraph(input: ScanInput): ScanResult {
     .sort((a, b) => a.path.localeCompare(b.path));
 
   // Resolution indexes for [[wikilinks]]: exact relative stem, stem basename,
-  // and slugified stem (all case-insensitive for the last two).
+  // slugified stem, and frontmatter title/aliases (all case-insensitive).
   const byStem = new Map<string, string[]>();      // full "dir/name" -> page paths
   const byBase = new Map<string, string[]>();      // basename stem -> page paths
   const bySlug = new Map<string, string[]>();      // slugifyPageName(basename) -> page paths
+  const byAlias = new Map<string, string[]>();     // lowercased or slugified title/alias -> page paths
   const stemOf = (page: ScanPage) => page.path.slice(prefix.length, -".md".length);
+  const addIndex = (map: Map<string, string[]>, key: string, pagePath: string) => {
+    if (!key) return;
+    const list = map.get(key) ?? [];
+    if (!list.includes(pagePath)) map.set(key, [...list, pagePath]);
+  };
+  const pageMeta = new Map<string, ReturnType<typeof readWikiFrontmatter>>();
+  const pageAliases = new Map<string, string[]>();
   for (const page of pages) {
     const stem = stemOf(page);
     const base = path.posix.basename(stem);
+    const meta = readWikiFrontmatter(page.markdown);
+    pageMeta.set(page.path, meta);
+    const aliases = Array.isArray(meta?.aliases)
+      ? meta.aliases.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim()).slice(0, 32)
+      : [];
+    pageAliases.set(page.path, aliases);
     for (const [map, key] of [[byStem, stem.toLowerCase()], [byBase, base.toLowerCase()], [bySlug, slugifyPageName(base)]] as const) {
-      map.set(key, [...(map.get(key) ?? []), page.path]);
+      addIndex(map, key, page.path);
+    }
+    const title = typeof meta?.title === "string" && meta.title.trim() ? meta.title.trim() : null;
+    for (const label of [...(title ? [title] : []), ...aliases]) {
+      addIndex(byAlias, label.toLowerCase(), page.path);
+      addIndex(byAlias, slugifyPageName(label), page.path);
     }
   }
 
@@ -96,7 +161,9 @@ export function scanWikiGraph(input: ScanInput): ScanResult {
   }
 
   const resolveWikiLink = (target: string): string | null | "ambiguous" => {
-    const cleaned = target.replace(/\.md$/i, "").replace(/^\.\//, "").replace(/^\//, "");
+    const cleaned = target.replace(/^\[\[|\]\]$/g, "").split("|")[0].split("#")[0].trim()
+      .replace(/\.md$/i, "").replace(/^\.\//, "").replace(/^\//, "");
+    if (!cleaned) return null;
     const lower = cleaned.toLowerCase();
     const exact = byStem.get(lower);
     if (exact?.length) return exact[0];
@@ -107,6 +174,9 @@ export function scanWikiGraph(input: ScanInput): ScanResult {
     const slugged = bySlug.get(slugifyPageName(base));
     if (slugged?.length === 1) return slugged[0];
     if (slugged && slugged.length > 1) return "ambiguous";
+    const aliased = byAlias.get(lower) ?? byAlias.get(slugifyPageName(cleaned));
+    if (aliased?.length === 1) return aliased[0];
+    if (aliased && aliased.length > 1) return "ambiguous";
     return null;
   };
 
@@ -116,20 +186,25 @@ export function scanWikiGraph(input: ScanInput): ScanResult {
   const pageName = (page: ScanPage, meta: ReturnType<typeof readWikiFrontmatter>, stem: string) =>
     (typeof meta?.title === "string" && meta.title.trim()) || firstHeading(page.markdown) || path.posix.basename(stem);
 
-  // Page names and file stems by slug: a tag or classification label that is
-  // really a page (e.g. tag "global-overshoot" on a wiki with a "Global
-  // Overshoot" page) categorizes under that page instead of a duplicate topic.
+  // Page names, aliases, and file stems by slug: a tag or classification label
+  // that is really a page categorizes under that page instead of a duplicate topic.
   const pageNameSlugs = new Map<string, string>();
   for (const page of pages) {
     const stem = stemOf(page);
-    const meta = readWikiFrontmatter(page.markdown);
-    for (const key of [slugify(pageName(page, meta, stem)), slugify(path.posix.basename(stem))]) {
+    const meta = pageMeta.get(page.path) ?? null;
+    const aliases = pageAliases.get(page.path) ?? [];
+    for (const key of [slugify(pageName(page, meta, stem)), slugify(path.posix.basename(stem)), ...aliases.map(slugify)]) {
       if (key && !pageNameSlugs.has(key)) pageNameSlugs.set(key, pageId(page));
     }
   }
 
+  const nowMs = Date.parse(`${input.now ?? new Date().toISOString().slice(0, 10)}T00:00:00Z`);
+  let staleConceptPages = 0;
+  let stubPages = 0;
+
   for (const page of pages) {
-    const meta = readWikiFrontmatter(page.markdown) ?? {};
+    const meta = pageMeta.get(page.path) ?? {};
+    const aliases = pageAliases.get(page.path) ?? [];
     const stem = stemOf(page);
     const rest = stem.split("/");
     const id = pageId(page);
@@ -138,10 +213,24 @@ export function scanWikiGraph(input: ScanInput): ScanResult {
     const tags = Array.isArray(meta.tags) ? meta.tags.filter((item): item is string => typeof item === "string").slice(0, 32) : [];
     nodes.set(id, {
       id, type: "page", name: pageName(page, meta, stem),
-      summary: firstParagraph(page.markdown), tags, pagePath: page.path, pageKind: kind,
+      summary: firstParagraph(page.markdown), tags,
+      ...(aliases.length ? { aliases } : {}),
+      pagePath: page.path, pageKind: kind,
       ...(typeof meta.category === "string" && meta.category ? { category: meta.category }
         : typeof meta.subtype === "string" && meta.subtype ? { category: meta.subtype } : {}),
     });
+
+    if (kind !== "overview" && kind !== "concept-table" && wordCount(page.markdown) < STUB_WORD_THRESHOLD) {
+      stubPages++;
+    }
+    if (kind === "concept") {
+      const stamp = typeof meta.updated === "string" && meta.updated.trim() ? meta.updated.trim()
+        : typeof meta.created === "string" && meta.created.trim() ? meta.created.trim() : null;
+      const updatedMs = stamp ? Date.parse(`${stamp.slice(0, 10)}T00:00:00Z`) : Number.NaN;
+      if (!Number.isNaN(nowMs) && !Number.isNaN(updatedMs) && (nowMs - updatedMs) > STALE_CONCEPT_DAYS * 86_400_000) {
+        staleConceptPages++;
+      }
+    }
 
     // [[wikilinks]] and relative markdown links to pages inside the wiki.
     const linkTargets = new Set<string>();
@@ -155,6 +244,19 @@ export function scanWikiGraph(input: ScanInput): ScanResult {
       const found = resolveWikiLink(target);
       if (found === "ambiguous" || found === null) { unresolved(target); continue; }
       linkTargets.add(found);
+      if (found !== page.path) {
+        const prefixSlice = page.markdown.slice(Math.max(0, occurrence.start - 24), occurrence.start);
+        const inlineMatch = INLINE_TYPED_LINK_RE.exec(prefixSlice);
+        if (inlineMatch) {
+          const inlineType = INLINE_EDGE_TYPE[inlineMatch[1].toLowerCase()];
+          if (inlineType) {
+            addEdge({
+              source: id, target: pageId(pageByPath.get(found)!), type: inlineType,
+              direction: "forward", provenance: "explicit", extractor: "wikilink", confidence: 1,
+            });
+          }
+        }
+      }
     }
     const dir = path.posix.dirname(page.path);
     for (const match of page.markdown.matchAll(/\[[^\]]*\]\(([^)\s]+\.md)\)/g)) {
@@ -170,6 +272,26 @@ export function scanWikiGraph(input: ScanInput): ScanResult {
       if (target === page.path) continue;
       addEdge({ source: id, target: pageId(pageByPath.get(target)!), type: "links_to",
         direction: "forward", provenance: "explicit", extractor: "wikilink", confidence: 1 });
+    }
+
+    // Explicit typed links in frontmatter (contradicts, builds_on, extends, supports, part_of, related, exemplifies).
+    for (const [field, edgeType] of FRONTMATTER_TYPED_EDGES) {
+      const rawItems = Array.isArray(meta[field]) ? meta[field].filter((item): item is string => typeof item === "string") : [];
+      for (const rawTarget of rawItems.slice(0, 64)) {
+        const trimmed = rawTarget.trim();
+        if (!trimmed) continue;
+        const resolved = resolveWikiLink(trimmed);
+        if (resolved === "ambiguous" || resolved === null) {
+          unresolvedLinks++;
+          warnings.push(`Unresolved frontmatter ${field} "${trimmed}" in ${page.path}`);
+          continue;
+        }
+        if (resolved === page.path) continue;
+        addEdge({
+          source: id, target: pageId(pageByPath.get(resolved)!), type: edgeType,
+          direction: "forward", provenance: "explicit", extractor: "frontmatter", confidence: 1,
+        });
+      }
     }
 
     // Frontmatter citations.
@@ -275,6 +397,6 @@ export function scanWikiGraph(input: ScanInput): ScanResult {
   return {
     nodes: [...nodes.values()].sort((a, b) => a.id.localeCompare(b.id)),
     edges: edges.sort((a, b) => a.source.localeCompare(b.source) || a.target.localeCompare(b.target) || a.type.localeCompare(b.type)),
-    warnings, unresolvedLinks,
+    warnings, unresolvedLinks, staleConceptPages, stubPages,
   };
 }

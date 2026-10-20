@@ -113,3 +113,15 @@ test("listSkills sorts by key for stable ordering", async () => {
     assert.deepEqual(fromHome, ["alpha", "mike", "zulu"]);
   });
 });
+
+test("bundled wiki-query skill is discovered as a read-only markdown_only system skill", async () => {
+  await withTempHome(async () => {
+    const bundle = await readSkill("wiki-query");
+    assert.ok(bundle);
+    assert.equal(bundle.origin, "system");
+    assert.equal(bundle.editable, false);
+    assert.equal(bundle.trustLevel, "markdown_only");
+    assert.match(bundle.body, /wiki\/index\.md/);
+    assert.match(bundle.body, /Not covered:/);
+  });
+});

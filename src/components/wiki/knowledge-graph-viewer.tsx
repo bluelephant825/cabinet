@@ -9,8 +9,9 @@ import { Switch } from "@/components/ui/switch";
 import type { GraphEdge, GraphNode, WikiGraph } from "../../lib/llm-wiki/graph/types";
 import { dedupFetch } from "@/lib/api/dedup-fetch";
 import {
-  applyLayout, buildGraph, communityLegend, communityPalette, defaultFilters, edgeVisible,
-  layerMemberSet, legendKey, nodeColor, nodeMatches, nodeVisible, typeLegend,
+  applyLayout, buildGraph, communityLegend, communityPalette, computeWikiHealthDiagnostics,
+  defaultFilters, edgeVisible, layerMemberSet, legendKey, nodeColor, nodeMatches, nodeVisible,
+  pathHighlightSets, queryShortestPath, typeLegend,
   EXPLICIT_EDGE_TYPES, INFERRED_EDGE_TYPES, NODE_TYPES, type ColorMode, type GraphFilters,
 } from "./knowledge-graph-model";
 
@@ -33,6 +34,7 @@ export default function KnowledgeGraphViewer({ path, onNotGraph }: { path: strin
   const [filters, setFilters] = useState<GraphFilters>(defaultFilters);
   const [selected, setSelected] = useState<string | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
+  const [connectTarget, setConnectTarget] = useState<string>("");
   const [webgl] = useState(() => {
     if (typeof document === "undefined") return true;
     const canvas = document.createElement("canvas");
@@ -40,12 +42,24 @@ export default function KnowledgeGraphViewer({ path, onNotGraph }: { path: strin
   });
   const containerRef = useRef<HTMLDivElement>(null);
   const sigmaRef = useRef<Sigma | null>(null);
-  const stateRef = useRef({ filters, selected, hovered, palette: new Map<number, string>() });
-  useEffect(() => { stateRef.current = { ...stateRef.current, filters, selected, hovered }; });
-  const onNotGraphRef = useRef(onNotGraph);
-  useEffect(() => { onNotGraphRef.current = onNotGraph; });
 
   const data = phase.kind === "ready" ? phase.data : null;
+  const diagnostics = useMemo(() => (data ? computeWikiHealthDiagnostics(data) : null), [data]);
+  const activePath = useMemo(
+    () => (data && selected && connectTarget.trim() ? queryShortestPath(data, selected, connectTarget.trim()) : null),
+    [data, selected, connectTarget],
+  );
+  const pathSets = useMemo(() => pathHighlightSets(activePath), [activePath]);
+  const stateRef = useRef({
+    filters,
+    selected,
+    hovered,
+    pathSets: null as ReturnType<typeof pathHighlightSets>,
+    palette: new Map<number, string>(),
+  });
+  useEffect(() => { stateRef.current = { ...stateRef.current, filters, selected, hovered, pathSets }; });
+  const onNotGraphRef = useRef(onNotGraph);
+  useEffect(() => { onNotGraphRef.current = onNotGraph; });
   const built = useMemo(() => {
     if (!data) return null;
     const graph = buildGraph(data);
@@ -102,14 +116,18 @@ export default function KnowledgeGraphViewer({ path, onNotGraph }: { path: strin
     let neighborCache: { focus: string | null | undefined; set: Set<string> | null } = { focus: undefined, set: null };
     const reducers = {
       node: (id: string, attrs: Record<string, unknown>) => {
-        const { filters, selected, hovered, palette } = stateRef.current;
+        const { filters, selected, hovered, pathSets, palette } = stateRef.current;
         if (memberCache.layer !== filters.layer) memberCache = { layer: filters.layer, set: layerMemberSet(data!, filters.layer) };
-        const focus = hovered ?? selected;
-        if (neighborCache.focus !== focus) neighborCache = { focus, set: focus ? new Set(built.neighbors(focus)) : null };
-        const neighbors = neighborCache.set;
         const record = attrs.record as GraphNode;
         if (!nodeVisible(record, filters, memberCache.set)) return { ...attrs, hidden: true };
         const color = nodeColor(record, filters.colorMode, palette);
+        if (!hovered && pathSets) {
+          if (pathSets.nodes.has(id)) return { ...attrs, color, highlighted: true };
+          return { ...attrs, color: "#9ca3af", label: "" };
+        }
+        const focus = hovered ?? selected;
+        if (neighborCache.focus !== focus) neighborCache = { focus, set: focus ? new Set(built.neighbors(focus)) : null };
+        const neighbors = neighborCache.set;
         const dimmed = neighbors
           ? id !== focus && !neighbors.has(id)
           : (!!filters.search && !nodeMatches(record, filters.search))
@@ -119,10 +137,15 @@ export default function KnowledgeGraphViewer({ path, onNotGraph }: { path: strin
         return { ...attrs, color };
       },
       edge: (id: string, attrs: Record<string, unknown>) => {
-        const { filters, selected, hovered } = stateRef.current;
-        const focus = hovered ?? selected;
+        const { filters, selected, hovered, pathSets } = stateRef.current;
         const records = attrs.records as GraphEdge[];
         if (!records.some((edge) => edgeVisible(edge, filters))) return { ...attrs, hidden: true };
+        if (!hovered && pathSets) {
+          const edge = built.extremities(id);
+          if (pathSets.pairs.has(`${edge[0]}\t${edge[1]}`)) return { ...attrs, color: "#f59e0b", size: 2.5 };
+          return { ...attrs, color: "#e5e5e5", hidden: false };
+        }
+        const focus = hovered ?? selected;
         if (focus) {
           const edge = built.extremities(id);
           if (edge[0] !== focus && edge[1] !== focus) return { ...attrs, color: "#e5e5e5", hidden: false };
@@ -152,7 +175,7 @@ export default function KnowledgeGraphViewer({ path, onNotGraph }: { path: strin
   }, [built, webgl, data]);
 
   // Re-apply reducers when interaction state changes.
-  useEffect(() => { sigmaRef.current?.refresh(); }, [filters, selected, hovered]);
+  useEffect(() => { sigmaRef.current?.refresh(); }, [filters, selected, hovered, pathSets]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setSelected(null); };
@@ -245,6 +268,31 @@ export default function KnowledgeGraphViewer({ path, onNotGraph }: { path: strin
           </li>
         </ul>
       </fieldset>
+      {diagnostics && (
+        <fieldset className="space-y-1 border-t border-border pt-2">
+          <legend className="text-xs font-medium text-muted-foreground">Vault health</legend>
+          <dl className="space-y-0.5 text-xs">
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">Orphan rate</dt>
+              <dd>{diagnostics.orphanRatePercent}% ({diagnostics.inboundOrphanCount})</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">Avg link degree</dt>
+              <dd>{diagnostics.avgPageLinkDegree}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">Main component</dt>
+              <dd>{diagnostics.largestComponentShare}% ({diagnostics.connectedComponents})</dd>
+            </div>
+            {(diagnostics.staleConceptCount > 0 || diagnostics.stubCount > 0) && (
+              <div className="flex justify-between gap-2">
+                <dt className="text-muted-foreground">Stale / stubs</dt>
+                <dd>{diagnostics.staleConceptCount} / {diagnostics.stubCount}</dd>
+              </div>
+            )}
+          </dl>
+        </fieldset>
+      )}
     </div>
   );
 
@@ -262,19 +310,110 @@ export default function KnowledgeGraphViewer({ path, onNotGraph }: { path: strin
   }, [data, selected, nodesById]);
 
   const renderDetail = () => {
-    if (!selectedNode) return <p className="p-4 text-xs text-muted-foreground">Select a node to see its details and edges.</p>;
+    if (!selectedNode) {
+      return (
+        <div className="space-y-4 p-4 text-xs">
+          <p className="text-muted-foreground">Select a node to see its details, shortest paths, and edges.</p>
+          {diagnostics && !!diagnostics.hubs.length && (
+            <div>
+              <h3 className="mb-1 font-medium uppercase text-muted-foreground">Top hubs</h3>
+              <ul className="space-y-1">
+                {diagnostics.hubs.slice(0, 5).map((hub) => (
+                  <li key={hub.id} className="flex items-center justify-between gap-2">
+                    <button type="button" className="text-left underline wrap-break-word" onClick={() => setSelected(hub.id)}>
+                      {hub.name}
+                    </button>
+                    <span className="shrink-0 text-muted-foreground">{hub.pageDegree} links</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {diagnostics && !!diagnostics.inboundOrphans.length && (
+            <div>
+              <h3 className="mb-1 font-medium uppercase text-muted-foreground">Inbound orphans ({diagnostics.inboundOrphans.length})</h3>
+              <ul className="space-y-1">
+                {diagnostics.inboundOrphans.slice(0, 8).map((orphan) => (
+                  <li key={orphan.id}>
+                    <button type="button" className="text-left underline wrap-break-word" onClick={() => setSelected(orphan.id)}>
+                      {orphan.name}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {diagnostics && !!diagnostics.missingBridges.length && (
+            <div>
+              <h3 className="mb-1 font-medium uppercase text-muted-foreground">Unbridged clusters</h3>
+              <ul className="space-y-1.5">
+                {diagnostics.missingBridges.map((bridge, index) => (
+                  <li key={index} className="text-muted-foreground">
+                    <button type="button" className="underline" onClick={() => { setSelected(bridge.suggestedNodes[0].id); setConnectTarget(bridge.suggestedNodes[1].name); }}>
+                      {bridge.suggestedNodes[0].name} ↔ {bridge.suggestedNodes[1].name}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      );
+    }
     const node = selectedNode;
     return (
       <div className="space-y-4 p-4 text-sm">
         <div>
           <h2 className="font-semibold wrap-break-word">{node.name}</h2>
           <p className="text-xs text-muted-foreground">{node.type}{node.pageKind ? ` · ${node.pageKind}` : ""}{node.category ? ` · ${node.category}` : ""}</p>
+          {!!node.aliases?.length && <p className="mt-0.5 text-xs text-muted-foreground">Aliases: {node.aliases.join(", ")}</p>}
         </div>
         {node.summary && <p className="text-xs text-muted-foreground">{node.summary}</p>}
         {!!node.tags.length && <div className="flex flex-wrap gap-1">{node.tags.map((tag) => <span key={tag} className="rounded-full bg-muted px-2 py-0.5 text-xs">{tag}</span>)}</div>}
         {node.pagePath && node.type === "page" && node.pagePath.endsWith(".md") &&
           <a className="block text-xs underline" href={roomHref(node.pagePath)}>Open page</a>}
         {node.type === "source" && node.pagePath && <a className="block text-xs underline" href={roomHref(node.pagePath)}>Open source</a>}
+        <div className="space-y-2 rounded-md border border-border p-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="graph-connects-input" className="text-xs font-medium uppercase text-muted-foreground">What connects to</label>
+            {connectTarget && (
+              <button type="button" className="text-xs text-muted-foreground underline" onClick={() => setConnectTarget("")}>
+                Clear
+              </button>
+            )}
+          </div>
+          <Input
+            id="graph-connects-input"
+            aria-label="Connects to node"
+            placeholder="Target node or alias..."
+            value={connectTarget}
+            onChange={(event) => setConnectTarget(event.target.value)}
+          />
+          {connectTarget.trim() && (
+            activePath && activePath.hops.length > 0 ? (
+              <ol className="space-y-1.5 pt-1 text-xs" aria-label="Shortest path">
+                {activePath.hops.map((hop, index) => (
+                  <li key={index} className="rounded bg-muted/50 p-1.5">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <button type="button" className="underline" onClick={() => setSelected(hop.from.id)}>{hop.from.name}</button>
+                      <span className="text-muted-foreground">{hop.direction === "forward" ? `-[${hop.edge.type}]→` : `←[${hop.edge.type}]-`}</span>
+                      <button type="button" className="underline" onClick={() => setSelected(hop.to.id)}>{hop.to.name}</button>
+                    </div>
+                    {hop.edge.evidence?.[0]?.quote && (
+                      <blockquote className="mt-1 border-l-2 border-border pl-1.5 text-[11px] text-muted-foreground">
+                        {hop.edge.evidence[0].quote.length > 140 ? `${hop.edge.evidence[0].quote.slice(0, 140)}...` : hop.edge.evidence[0].quote}
+                      </blockquote>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            ) : activePath && activePath.hops.length === 0 ? (
+              <p className="text-xs text-muted-foreground">Same node selected.</p>
+            ) : (
+              <p className="text-xs text-muted-foreground">No connecting path found.</p>
+            )
+          )}
+        </div>
         {[...selectedEdges.entries()].map(([type, entries]) => (
           <div key={type}>
             <h3 className="mb-1 text-xs font-medium uppercase text-muted-foreground">{type.replace(/_/g, " ")}</h3>
