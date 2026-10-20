@@ -1,5 +1,5 @@
 import { slugifyPageName } from "../../markdown/wiki-links";
-import { readWikiFrontmatter, slugify } from "../wiki-index";
+import { readWikiFrontmatter, slugify } from "../wiki-frontmatter";
 import type { GraphEdge, GraphNode, WikiGraph } from "./types";
 
 export interface NeighborhoodEntry {

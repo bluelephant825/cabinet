@@ -1,46 +1,15 @@
 import path from "node:path";
-import yaml from "js-yaml";
-import { record, relativePath } from "./filesystem";
+import { relativePath } from "./filesystem";
+import { slugify } from "./wiki-frontmatter";
+import type { WikiFrontmatter } from "./wiki-frontmatter";
 
-/** Readable lowercase-hyphen slugs; deterministic and filesystem friendly. */
-export function slugify(title: string): string {
-  const slug = title.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/-{2,}/g, "-")
-    .slice(0, 80).replace(/-+$/g, "");
-  return slug;
-}
+export { readWikiFrontmatter, slugify } from "./wiki-frontmatter";
+export type { WikiFrontmatter } from "./wiki-frontmatter";
 
 /** Source summary pages are always `sources/<slug>.md`; unreadable titles fall
  * back to a short identity suffix, as do collisions with foreign pages. */
 export function sourcePageSlug(title: string, sourceId: string): string {
   return slugify(title) || `source-${sourceId.slice(0, 8)}`;
-}
-
-export interface WikiFrontmatter {
-  title?: string;
-  type?: string;
-  created?: string;
-  updated?: string;
-  sources?: string[];
-  tags?: string[];
-  aliases?: string[];
-  subtype?: string;
-  category?: string;
-  [key: string]: unknown;
-}
-
-/** Tolerant reader: returns null when frontmatter is absent or unparsable. */
-export function readWikiFrontmatter(markdown: string): WikiFrontmatter | null {
-  const normalized = markdown.replace(/\r\n/g, "\n");
-  if (!normalized.startsWith("---\n")) return null;
-  const end = normalized.indexOf("\n---", 4);
-  if (end < 0 || end > 16_384) return null;
-  try {
-    const data = record(yaml.load(normalized.slice(4, end), { schema: yaml.JSON_SCHEMA }));
-    return data as WikiFrontmatter;
-  } catch {
-    return null;
-  }
 }
 
 const cell = (value: unknown): string => {
