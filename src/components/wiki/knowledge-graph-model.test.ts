@@ -183,3 +183,14 @@ test("entity categories have independent filters, colors and legend rows for pag
   ]);
   assert.equal(new Set(categories.map((type) => TYPE_COLORS[type === "other" ? "entity" : type])).size, 5);
 });
+
+test("a manual correction updates type filters, color and legend without changing node identity", () => {
+  const corrected = node("entity:california", "entity", { entityType: "other", entityTypeOverride: "place" });
+  const filters = defaultFilters();
+  assert.equal(nodeVisible(corrected, { ...filters, nodeTypes: new Set(["place"]) }, null), true);
+  assert.equal(nodeVisible(corrected, { ...filters, nodeTypes: new Set(["entity"]) }, null), false);
+  assert.equal(nodeColor(corrected, "type", new Map()), TYPE_COLORS.place);
+  assert.equal(legendKey(corrected, "type", new Map()), "type:place");
+  assert.deepEqual(typeLegend(graphData([corrected], [])).map(({ label, size }) => [label, size]), [["Places", 1]]);
+  assert.equal(corrected.id, "entity:california");
+});

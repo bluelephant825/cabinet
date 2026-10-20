@@ -80,4 +80,11 @@ test("validator accepts legacy entities and classified entity pages, rejecting i
   ]) {
     assert.match(validateWikiGraph(graph([invalid], [])).issues.join("\n"), /Invalid entityType/);
   }
+  assert.deepEqual(validateWikiGraph(graph([{ ...typed, entityTypeOverride: "place" }], [])).issues, []);
+  assert.match(validateWikiGraph(graph([
+    { ...node("topic:x", "topic"), entityTypeOverride: "person" },
+  ], [])).issues.join("\n"), /Invalid entityTypeOverride/);
+  assert.match(validateWikiGraph(graph([
+    { ...typed, entityTypeOverride: "invalid" } as unknown as GraphNode,
+  ], [])).issues.join("\n"), /Invalid entityTypeOverride/);
 });

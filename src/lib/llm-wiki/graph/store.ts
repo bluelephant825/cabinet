@@ -3,6 +3,7 @@ import { ownedPath, statOrNull } from "../filesystem";
 import { durableText } from "../wiki-publication";
 import { parseWikiGraph } from "./schema";
 import { WIKI_GRAPH_FILE, type WikiGraph } from "./types";
+import { applyEntityOverrides, readEntityOverrides } from "./entity-overrides";
 
 const MAX_GRAPH_BYTES = 64 * 1024 * 1024;
 
@@ -19,7 +20,8 @@ export async function readWikiGraph(root: string, wikiRoot: string): Promise<Wik
   if (!await statOrNull(target)) return null;
   const text = await fs.readFile(target, "utf8");
   if (Buffer.byteLength(text) > MAX_GRAPH_BYTES) throw new Error("Wiki graph exceeds size limit");
-  return parseWikiGraph(JSON.parse(text));
+  const graph = parseWikiGraph(JSON.parse(text));
+  return applyEntityOverrides(graph, await readEntityOverrides(root, graph.cabinetId));
 }
 
 const headerCache = new Map<string, Pick<WikiGraph, "generatedAt" | "jobId" | "stats" | "warnings">>();

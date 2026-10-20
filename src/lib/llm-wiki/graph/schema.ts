@@ -80,6 +80,10 @@ export function validateWikiGraph(graph: WikiGraph): { issues: string[]; warning
         (node.type !== "entity" && !(node.type === "page" && node.pageKind === "entity")))) {
       issues.push(`Invalid entityType: ${node.id}`);
     }
+    if (node.entityTypeOverride !== undefined && (!entityTypes.includes(node.entityTypeOverride) ||
+        (node.type !== "entity" && !(node.type === "page" && node.pageKind === "entity")))) {
+      issues.push(`Invalid entityTypeOverride: ${node.id}`);
+    }
     degree.set(node.id, node.degree ?? 0);
     byNodeType[node.type] = (byNodeType[node.type] ?? 0) + 1;
   }

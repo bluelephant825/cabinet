@@ -4,8 +4,63 @@ import { normalizeVirtualPath } from "@/lib/virtual-paths";
 import { readWikiCabinet } from "@/lib/llm-wiki/config";
 import { readWikiGraph } from "@/lib/llm-wiki/graph/store";
 import { computeWikiHealthDiagnostics, queryNeighborhood, queryShortestPath } from "@/lib/llm-wiki/graph/query";
+import { requireApiAuth } from "@/lib/auth/request-gate";
+import { assertWritablePath, ReadOnlySourceError } from "@/lib/knowledge-sources/store";
+import { staleProcessResponse } from "@/lib/api/stale-process-response";
+import { ENTITY_OVERRIDES_PATH, saveEntityOverride } from "@/lib/llm-wiki/graph/entity-overrides";
+import { entityTypes, isEntityNode } from "@/lib/llm-wiki/graph/entity-types";
+import type { GraphEntityType } from "@/lib/llm-wiki/graph/types";
 
 export const dynamic = "force-dynamic";
+
+export async function PATCH(req: NextRequest) {
+  const denied = await requireApiAuth(req);
+  if (denied) return denied;
+  try {
+    resolveContentPath("");
+    const requested = normalizeVirtualPath(req.nextUrl.searchParams.get("path") ?? "");
+    const cabinet = await readWikiCabinet(DATA_DIR);
+    const graphPath = cabinet ? `${cabinet.config.paths.wiki}/graph.json` : "";
+    if (!cabinet?.config.enabled || requested !== graphPath) {
+      return NextResponse.json({ error: "Not a Wiki graph" }, { status: 404 });
+    }
+    await assertWritablePath(graphPath);
+    await assertWritablePath(ENTITY_OVERRIDES_PATH);
+    const reader = req.body?.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    if (reader) for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 4096) {
+        await reader.cancel();
+        return NextResponse.json({ error: "Request too large" }, { status: 413 });
+      }
+      chunks.push(value);
+    }
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (!body || typeof body.nodeId !== "string" || body.nodeId.length > 1000 ||
+        (body.entityType !== null && !entityTypes.includes(body.entityType))) {
+      return NextResponse.json({ error: "Choose a valid entity type or automatic classification" }, { status: 400 });
+    }
+    const graph = await readWikiGraph(DATA_DIR, cabinet.config.paths.wiki);
+    if (graph && graph.cabinetId !== cabinet.cabinetId) {
+      return NextResponse.json({ error: "The graph belongs to a different Cabinet. Rebuild it before correcting entities." }, { status: 409 });
+    }
+    const node = graph?.nodes.find((item) => item.id === body.nodeId);
+    if (!graph || !node) return NextResponse.json({ error: "Graph node no longer exists. Reload the graph." }, { status: 404 });
+    if (!isEntityNode(node)) return NextResponse.json({ error: "Only entity nodes can be classified" }, { status: 400 });
+    const updated = await saveEntityOverride(DATA_DIR, graph, node.id, body.entityType as GraphEntityType | null);
+    return NextResponse.json({ node: updated.nodes.find((item) => item.id === node.id) }, { headers: { "Cache-Control": "no-store" } });
+  } catch (error) {
+    const stale = staleProcessResponse(error);
+    if (stale) return stale;
+    if (error instanceof ReadOnlySourceError) return NextResponse.json({ error: error.message }, { status: 403 });
+    const message = error instanceof Error ? error.message : "Unable to save entity type";
+    return NextResponse.json({ error: message }, { status: message.includes("locked") ? 409 : 400 });
+  }
+}
 
 export async function GET(req: NextRequest) {
   try {

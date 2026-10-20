@@ -34,6 +34,8 @@ export interface GraphNode {
   pageKind?: PageKind;
   /** Semantic classification, independent of page identity and evidence links. */
   entityType?: GraphEntityType;
+  /** User correction, stored separately from generated classifications. */
+  entityTypeOverride?: GraphEntityType;
   category?: string;
   community?: number;
   degree?: number;

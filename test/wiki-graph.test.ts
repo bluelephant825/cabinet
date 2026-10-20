@@ -8,6 +8,7 @@ import { WIKI_STATE_PATH } from "../src/lib/llm-wiki/config";
 import { WikiGraphBuilder } from "../server/ingestion/wiki-graph";
 import { readWikiGraph, readWikiGraphHeader } from "../src/lib/llm-wiki/graph/store";
 import type { GraphAnalysisModel } from "../src/lib/llm-wiki/graph/analyze";
+import { saveEntityOverride } from "../src/lib/llm-wiki/graph/entity-overrides";
 
 const page = (title: string, type: string, body: string, extra = "") =>
   `---\ntitle: ${title}\ntype: ${type}\n${extra}---\n\n# ${title}\n\n${body}\n`;
@@ -36,6 +37,25 @@ test("refresh writes a valid graph.json with page nodes and edges", async (t) =>
   assert.ok(graph.stats.nodes >= 2);
   assert.ok(graph.edges.some((edge) => edge.source === "page:concepts/alpha" && edge.target === "page:entities/beta" && edge.type === "links_to"));
   assert.ok(graph.layers.length >= 2);
+});
+
+test("entity corrections appear immediately on read and survive rebuilds and reset", async (t) => {
+  const { root } = await fixture(t);
+  const builder = new WikiGraphBuilder(root);
+  await builder.refresh("initial");
+  const graph = (await readWikiGraph(root, "wiki"))!;
+  const target = "page:entities/beta";
+  await saveEntityOverride(root, graph, target, "organization");
+  assert.equal((await readWikiGraph(root, "wiki"))!.nodes.find((node) => node.id === target)!.entityTypeOverride, "organization");
+  const result = await builder.refresh("rebuilt");
+  assert.equal(result.path, "wiki/graph.json");
+  const rebuilt = (await readWikiGraph(root, "wiki"))!;
+  assert.equal(rebuilt.nodes.find((node) => node.id === target)!.entityTypeOverride, "organization");
+  const published = JSON.parse(await fs.readFile(path.join(root, "wiki/graph.json"), "utf8"));
+  assert.equal(published.nodes.find((node: { id: string }) => node.id === target).entityTypeOverride, "organization");
+  await saveEntityOverride(root, rebuilt, target, null);
+  assert.equal((await readWikiGraph(root, "wiki"))!.nodes.find((node) => node.id === target)!.entityTypeOverride, undefined);
+  assert.equal(await fs.readFile(path.join(root, "wiki/entities/beta.md"), "utf8"), page("Beta", "entity", "Beta body."));
 });
 
 test("a second refresh after a page is removed rewrites graph.json", async (t) => {

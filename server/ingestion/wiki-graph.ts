@@ -11,6 +11,7 @@ import { graphPath, writeWikiGraph } from "../../src/lib/llm-wiki/graph/store";
 import type { WikiGraphStats } from "../../src/lib/llm-wiki/graph/types";
 import { analyzeWikiBatch, GRAPH_PROMPT_VERSION, type AnalysisRecord, type GraphAnalysisModel } from "../../src/lib/llm-wiki/graph/analyze";
 import { walkWikiFiles } from "./wiki-files";
+import { applyEntityOverrides, readEntityOverrides } from "../../src/lib/llm-wiki/graph/entity-overrides";
 
 const MAX_PAGE_BYTES = 1024 * 1024;
 const BATCH_SIZE = 10;
@@ -154,10 +155,11 @@ export class WikiGraphBuilder {
         edges: records.flatMap((record) => record.edges),
         warnings: [], unresolvedLinks: 0,
       };
-      const graph = mergeWikiGraph({
+      const merged = mergeWikiGraph({
         explicit, inferred: records.length ? [inferred] : [], wikiRoot, cabinetId: cabinet.cabinetId,
         jobId, inventoryFingerprint,
       });
+      const graph = applyEntityOverrides(merged, await readEntityOverrides(this.root, cabinet.cabinetId));
       await writeWikiGraph(this.root, wikiRoot, graph);
       await commitWikiPublication(this.root, wikiRoot, [graphPath(wikiRoot)], jobId);
       return { path: graphPath(wikiRoot), warnings: [...warnings, ...graph.warnings], stats: graph.stats,

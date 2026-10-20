@@ -22,4 +22,6 @@ test("entity classification normalizes known subtypes without guessing from name
   assert.equal(graphDisplayType(node({ entityType: "other", category: "person" })), "entity");
   assert.equal(graphDisplayType(node({ type: "page", pageKind: "entity", category: "event" })), "event");
   assert.equal(graphDisplayType(node({ type: "page", pageKind: "concept", category: "person" })), "page");
+  assert.equal(graphDisplayType(node({ entityType: "other", entityTypeOverride: "place" })), "place");
+  assert.equal(graphDisplayType(node({ entityType: "person", entityTypeOverride: "other" })), "entity");
 });

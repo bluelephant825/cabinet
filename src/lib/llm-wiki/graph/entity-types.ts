@@ -20,9 +20,14 @@ export function normalizeEntityType(value: unknown): GraphEntityType | null {
 
 export type GraphDisplayType = GraphNodeType | Exclude<GraphEntityType, "other">;
 
+export function isEntityNode(node: GraphNode): boolean {
+  return node.type === "entity" || (node.type === "page" && node.pageKind === "entity");
+}
+
 /** Entity pages retain their page IDs and still participate in page diagnostics. */
 export function graphDisplayType(node: GraphNode): GraphDisplayType {
-  if (node.type !== "entity" && !(node.type === "page" && node.pageKind === "entity")) return node.type;
-  const subtype = normalizeEntityType(node.entityType) ?? normalizeEntityType(node.category);
+  if (!isEntityNode(node)) return node.type;
+  const subtype = normalizeEntityType(node.entityTypeOverride) ??
+    normalizeEntityType(node.entityType) ?? normalizeEntityType(node.category);
   return subtype && subtype !== "other" ? subtype : "entity";
 }
