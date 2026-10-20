@@ -6,8 +6,10 @@ import { ViewerToolbar } from "@/components/layout/viewer-toolbar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import type { GraphEdge, GraphNode, WikiGraph } from "../../lib/llm-wiki/graph/types";
-import { dedupFetch } from "@/lib/api/dedup-fetch";
+import type { GraphEdge, GraphNode } from "../../lib/llm-wiki/graph/types";
+import { startGraphLoad, type GraphLoadResult } from "./knowledge-graph-loader";
+import { GraphEntityTypeControl } from "./graph-entity-type-control";
+import { isEntityNode } from "../../lib/llm-wiki/graph/entity-types";
 import {
   applyLayout, buildGraph, communityLegend, communityPalette, computeWikiHealthDiagnostics,
   defaultFilters, edgeVisible, layerMemberSet, legendKey, nodeColor, nodeMatches, nodeVisible,
@@ -17,11 +19,7 @@ import {
 
 const roomHref = (path: string) => `/room/${path.split("/").map(encodeURIComponent).join("/")}`;
 
-type Phase =
-  | { kind: "loading" }
-  | { kind: "empty" }
-  | { kind: "error"; message: string }
-  | { kind: "ready"; data: WikiGraph };
+type Phase = { kind: "loading" } | GraphLoadResult;
 
 function Checkbox({ label, checked, onChange }: { label: string; checked: boolean; onChange: (value: boolean) => void }) {
   return <label className="flex items-center gap-1.5 text-xs"><input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} />{label}</label>;
@@ -83,27 +81,9 @@ export default function KnowledgeGraphViewer({ path, onNotGraph }: { path: strin
   }, [data, filters, layerMembers]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    const setPhase = (phase: Phase) => setResult({ path, attempt, phase });
-    // No signal on the shared request: a StrictMode remount must not abort the
-    // in-flight fetch the second mount joins.
-    dedupFetch(`/api/llm-wiki/graph?path=${encodeURIComponent(path)}`, { cache: "no-store" })
-      .then(async (response) => {
-        const body = await response.json().catch(() => ({}));
-        if (controller.signal.aborted) return;
-        if (!response.ok) {
-          if (body.error === "Not a Wiki graph") { onNotGraphRef.current(); return; }
-          if (body.error === "No knowledge graph yet") { setPhase({ kind: "empty" }); return; }
-          throw new Error(body.error ?? `Request failed (${response.status})`);
-        }
-        if (body.kind !== "cabinet-wiki-graph") { onNotGraphRef.current(); return; }
-        setPhase({ kind: "ready", data: body as WikiGraph });
-      })
-      .catch((error) => {
-        if (controller.signal.aborted) return;
-        setPhase({ kind: "error", message: error instanceof Error ? error.message : String(error) });
-      });
-    return () => controller.abort();
+    return startGraphLoad(path,
+      (phase) => setResult({ path, attempt, phase }),
+      () => onNotGraphRef.current());
   }, [path, attempt]);
 
   // Sigma lifecycle: created once per graph; filters/hover flow through reducers.
@@ -365,11 +345,22 @@ export default function KnowledgeGraphViewer({ path, onNotGraph }: { path: strin
       <div className="space-y-4 p-4 text-sm">
         <div>
           <h2 className="font-semibold wrap-break-word">{node.name}</h2>
-          <p className="text-xs text-muted-foreground">{NODE_TYPE_LABELS[graphDisplayType(node)]}{node.pageKind ? ` · ${node.pageKind}` : ""}{node.category ? ` · ${node.category}` : ""}</p>
+          <p className="text-xs text-muted-foreground">{NODE_TYPE_LABELS[graphDisplayType(node)]}{node.pageKind ? ` · ${node.pageKind}` : ""}{node.category && !node.entityTypeOverride ? ` · ${node.category}` : ""}</p>
           {!!node.aliases?.length && <p className="mt-0.5 text-xs text-muted-foreground">Aliases: {node.aliases.join(", ")}</p>}
         </div>
         {node.summary && <p className="text-xs text-muted-foreground">{node.summary}</p>}
         {!!node.tags.length && <div className="flex flex-wrap gap-1">{node.tags.map((tag) => <span key={tag} className="rounded-full bg-muted px-2 py-0.5 text-xs">{tag}</span>)}</div>}
+        {isEntityNode(node) && <GraphEntityTypeControl key={`${path}:${node.id}`} path={path} node={node} onSaved={(updated) => {
+          setResult((current) => {
+            if (current?.path !== path || current.attempt !== attempt || current.phase.kind !== "ready") return current;
+            return { ...current, phase: { kind: "ready", data: { ...current.phase.data,
+              nodes: current.phase.data.nodes.map((item) => item.id === updated.id ? updated : item),
+            } } };
+          });
+          setFilters((current) => ({ ...current,
+            nodeTypes: new Set([...current.nodeTypes, graphDisplayType(updated)]), legendFocus: null,
+          }));
+        }} />}
         {node.pagePath && node.type === "page" && node.pagePath.endsWith(".md") &&
           <a className="block text-xs underline" href={roomHref(node.pagePath)}>Open page</a>}
         {node.type === "source" && node.pagePath && <a className="block text-xs underline" href={roomHref(node.pagePath)}>Open source</a>}
