@@ -158,3 +158,28 @@ test("nodeMatches checks aliases and pathHighlightSets builds symmetric highligh
   assert.ok(sets.pairs.has("page:a\tpage:b"));
   assert.ok(sets.pairs.has("page:b\tpage:a"));
 });
+
+test("entity categories have independent filters, colors and legend rows for pages and inferred entities", () => {
+  const categories = ["person", "place", "event", "organization", "other"] as const;
+  const nodes = categories.flatMap((entityType) => [
+    node(`entity:${entityType}`, "entity", { entityType }),
+    node(`page:entities/${entityType}`, "page", { pageKind: "entity", entityType }),
+  ]);
+  nodes.push(node("entity:legacy", "entity"));
+  nodes.push(node("page:entities/legacy", "page", { pageKind: "entity", category: "person" }));
+  const data = graphData(nodes, []);
+  const filters = defaultFilters();
+  for (const item of nodes) {
+    const type = item.entityType === "other" || item.id === "entity:legacy" ? "entity"
+      : item.entityType ?? "person";
+    assert.equal(nodeVisible(item, filters, null), true);
+    assert.equal(nodeVisible(item, { ...filters, nodeTypes: new Set([type]) }, null), true);
+    assert.equal(nodeVisible(item, { ...filters, nodeTypes: new Set(["page"]) }, null), false);
+    assert.equal(nodeColor(item, "type", new Map()), TYPE_COLORS[type]);
+    assert.equal(legendKey(item, "type", new Map()), `type:${type}`);
+  }
+  assert.deepEqual(typeLegend(data).map(({ label, size }) => [label, size]), [
+    ["People", 3], ["Places", 2], ["Events", 2], ["Organizations", 2], ["Other entities", 3],
+  ]);
+  assert.equal(new Set(categories.map((type) => TYPE_COLORS[type === "other" ? "entity" : type])).size, 5);
+});

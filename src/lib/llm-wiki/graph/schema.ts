@@ -1,4 +1,5 @@
 import { record } from "../filesystem";
+import { entityTypes } from "./entity-types";
 import {
   WIKI_GRAPH_KIND, graphEdgeTypes, graphNodeTypes, pageKinds,
   type GraphEdgeType, type GraphNodeType, type WikiGraph, type WikiGraphStats,
@@ -75,6 +76,10 @@ export function validateWikiGraph(graph: WikiGraph): { issues: string[]; warning
     ids.add(node.id);
     if (!node.id.startsWith(NODE_PREFIX[node.type])) issues.push(`Node id prefix does not match type: ${node.id}`);
     if (node.pageKind !== undefined && !(pageKinds as string[]).includes(node.pageKind)) issues.push(`Invalid pageKind: ${node.id}`);
+    if (node.entityType !== undefined && (!entityTypes.includes(node.entityType) ||
+        (node.type !== "entity" && !(node.type === "page" && node.pageKind === "entity")))) {
+      issues.push(`Invalid entityType: ${node.id}`);
+    }
     degree.set(node.id, node.degree ?? 0);
     byNodeType[node.type] = (byNodeType[node.type] ?? 0) + 1;
   }

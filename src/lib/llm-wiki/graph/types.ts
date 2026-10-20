@@ -4,6 +4,7 @@
  * the LLM analysis pass. No runtime imports.
  */
 export type GraphNodeType = "page" | "source" | "topic" | "entity" | "claim";
+export type GraphEntityType = "person" | "place" | "event" | "organization" | "other";
 export type PageKind = "source-summary" | "entity" | "concept" | "comparison" | "synthesis" | "overview" | "concept-table";
 export type GraphEdgeType =
   | "links_to" | "cites" | "categorized_under" | "part_of" | "asserts" | "supported_by"
@@ -31,6 +32,8 @@ export interface GraphNode {
   aliases?: string[];
   pagePath?: string;
   pageKind?: PageKind;
+  /** Semantic classification, independent of page identity and evidence links. */
+  entityType?: GraphEntityType;
   category?: string;
   community?: number;
   degree?: number;

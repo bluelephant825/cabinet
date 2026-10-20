@@ -67,3 +67,17 @@ test("parseWikiGraph rejects wrong kind and bad schema versions", () => {
   assert.throws(() => parseWikiGraph({ ...value, schemaVersion: 2 }), /Not a Cabinet Wiki graph/);
   assert.throws(() => parseWikiGraph({ ...value, nodes: {} }), /Invalid Wiki graph structure/);
 });
+
+test("validator accepts legacy entities and classified entity pages, rejecting invalid entity metadata", () => {
+  const legacy = node("entity:legacy", "entity");
+  const typed = { ...node("entity:ada", "entity"), entityType: "person" as const };
+  const page = { ...node("page:entities/london"), pageKind: "entity" as const, entityType: "place" as const };
+  assert.deepEqual(validateWikiGraph(graph([legacy, typed, page], [])).issues, []);
+  for (const invalid of [
+    { ...typed, entityType: "animal" } as unknown as GraphNode,
+    { ...node("topic:person", "topic"), entityType: "person" as const },
+    { ...page, pageKind: "concept" as const },
+  ]) {
+    assert.match(validateWikiGraph(graph([invalid], [])).issues.join("\n"), /Invalid entityType/);
+  }
+});

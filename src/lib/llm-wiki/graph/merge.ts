@@ -5,6 +5,7 @@ import { normalizeEdgeType, normalizeNodeType, validateWikiGraph } from "./schem
 import type { ScanResult } from "./scan";
 import type { GraphEdge, GraphLayer, GraphNode, WikiGraph } from "./types";
 import { WIKI_GRAPH_KIND } from "./types";
+import { normalizeEntityType } from "./entity-types";
 
 export interface MergeInput {
   explicit: ScanResult;
@@ -38,6 +39,15 @@ export function mergeWikiGraph(input: MergeInput): WikiGraph {
   const warnings: string[] = [...input.explicit.warnings];
   const nodes = new Map<string, GraphNode>();
   const remap = new Map<string, string>();
+  const remapEntity = (node: GraphNode, targetId: string) => {
+    remap.set(node.id, targetId);
+    const target = nodes.get(targetId)!;
+    if ((target.type === "entity" || (target.type === "page" && target.pageKind === "entity")) &&
+        !target.entityType && !normalizeEntityType(target.category)) {
+      const entityType = normalizeEntityType(node.entityType) ?? normalizeEntityType(node.type);
+      if (entityType) target.entityType = entityType;
+    }
+  };
 
   for (const node of input.explicit.nodes) nodes.set(node.id, { ...node });
   // Slug-keyed identity index: case-, hyphen- and accent-insensitive, so an
@@ -67,13 +77,15 @@ export function mergeWikiGraph(input: MergeInput): WikiGraph {
       const key = slugify(node.name);
       if (!id.startsWith(expected)) {
         const match = key ? nameIndex.get(key) : undefined;
-        if (match) { remap.set(id, match); continue; }
+        if (match) { remapEntity(node, match); continue; }
         id = `${expected}${id.replace(/^[a-z-]+:/i, "")}`;
       }
-      if (nodes.has(id)) { remap.set(node.id, id); continue; }
+      if (nodes.has(id)) { remapEntity(node, id); continue; }
       const match = key ? nameIndex.get(key) : undefined;
-      if (match && type !== "claim") { remap.set(node.id, match); continue; }
-      const copy = { ...node, id, type };
+      if (match && type !== "claim") { remapEntity(node, match); continue; }
+      const entityType = type === "entity"
+        ? normalizeEntityType(node.entityType) ?? normalizeEntityType(node.type) : null;
+      const copy = { ...node, id, type, ...(entityType ? { entityType } : {}) };
       nodes.set(id, copy);
       indexNode(copy);
     }

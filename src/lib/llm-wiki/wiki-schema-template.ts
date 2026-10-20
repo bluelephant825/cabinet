@@ -55,6 +55,7 @@ tags: [tag1, tag2]
 \`\`\`
 
 Entity pages also carry \`subtype: person | organization | place | product | event | software | other\`.
+The graph groups these into People, Places, Events, Organizations, and Other entities. Choose a subtype from source evidence, not just a name; products, software, and unclassified entities appear under Other entities.
 
 Add \`aliases: [...]\` when an entity or concept is known by acronyms, alternate spellings, or former names (for example, \`title: Retrieval Augmented Generation\` with \`aliases: [RAG]\`). Aliases prevent duplicate pages and allow \`[[RAG]]\` wikilinks to resolve to the canonical page.
 

@@ -12,7 +12,7 @@ import {
   applyLayout, buildGraph, communityLegend, communityPalette, computeWikiHealthDiagnostics,
   defaultFilters, edgeVisible, layerMemberSet, legendKey, nodeColor, nodeMatches, nodeVisible,
   pathHighlightSets, queryShortestPath, typeLegend,
-  EXPLICIT_EDGE_TYPES, INFERRED_EDGE_TYPES, NODE_TYPES, type ColorMode, type GraphFilters,
+  EXPLICIT_EDGE_TYPES, INFERRED_EDGE_TYPES, NODE_TYPES, NODE_TYPE_LABELS, graphDisplayType, type ColorMode, type GraphFilters,
 } from "./knowledge-graph-model";
 
 const roomHref = (path: string) => `/room/${path.split("/").map(encodeURIComponent).join("/")}`;
@@ -209,7 +209,7 @@ export default function KnowledgeGraphViewer({ path, onNotGraph }: { path: strin
         onKeyDown={(event) => { if (event.key === "Enter") focusFirstMatch(); }} />
       <fieldset className="space-y-1">
         <legend className="text-xs font-medium text-muted-foreground">Node types</legend>
-        {NODE_TYPES.map((type) => <Checkbox key={type} label={type} checked={filters.nodeTypes.has(type)}
+        {NODE_TYPES.map((type) => <Checkbox key={type} label={NODE_TYPE_LABELS[type]} checked={filters.nodeTypes.has(type)}
           onChange={(value) => setFilters((f) => ({ ...f, nodeTypes: toggle(f.nodeTypes, type, value) }))} />)}
       </fieldset>
       <fieldset className="space-y-1">
@@ -365,7 +365,7 @@ export default function KnowledgeGraphViewer({ path, onNotGraph }: { path: strin
       <div className="space-y-4 p-4 text-sm">
         <div>
           <h2 className="font-semibold wrap-break-word">{node.name}</h2>
-          <p className="text-xs text-muted-foreground">{node.type}{node.pageKind ? ` · ${node.pageKind}` : ""}{node.category ? ` · ${node.category}` : ""}</p>
+          <p className="text-xs text-muted-foreground">{NODE_TYPE_LABELS[graphDisplayType(node)]}{node.pageKind ? ` · ${node.pageKind}` : ""}{node.category ? ` · ${node.category}` : ""}</p>
           {!!node.aliases?.length && <p className="mt-0.5 text-xs text-muted-foreground">Aliases: {node.aliases.join(", ")}</p>}
         </div>
         {node.summary && <p className="text-xs text-muted-foreground">{node.summary}</p>}

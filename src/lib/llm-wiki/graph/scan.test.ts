@@ -74,6 +74,7 @@ test("scan builds page, source, topic and claim nodes", () => {
   assert.equal(ada.summary, "First programmer.");
   assert.equal(ada.pageKind, "entity");
   assert.equal(ada.category, "person");
+  assert.equal(ada.entityType, "person");
   assert.deepEqual(ada.tags, ["history"]);
   const table = nodes.find((node) => node.id === "page:concept-table")!;
   assert.equal(table.pageKind, "concept-table");
@@ -83,6 +84,30 @@ test("scan builds page, source, topic and claim nodes", () => {
   assert.equal(claim.summary, "The Analytical Engine was never built.");
   const source = nodes.find((node) => node.id === `source:${SRC}`)!;
   assert.equal(source.summary, "Raw source (active)");
+});
+
+test("scan classifies entity pages from subtype before category, leaving other page kinds alone", () => {
+  const specs = [
+    ["person", "category: computing\nsubtype: person", "person"],
+    ["place", "subtype: place", "place"],
+    ["event", "subtype: event", "event"],
+    ["org", "category: organisation", "organization"],
+    ["software", "subtype: software", "other"],
+    ["unknown", "subtype: unknown", undefined],
+  ];
+  const pages = specs.map(([name, fields]) => ({
+    path: `wiki/entities/${name}.md`, markdownHash: name!,
+    markdown: fm(`title: ${name}\ntype: entity\n${fields}`) + `# ${name}\n`,
+  }));
+  pages.push({
+    path: "wiki/concepts/a.md", markdownHash: "a",
+    markdown: fm("title: A\ntype: concept\ncategory: person") + "# A\n",
+  });
+  const result = scanWikiGraph({ ...input(), pages });
+  for (const [name, , expected] of specs) {
+    assert.equal(result.nodes.find((node) => node.id === `page:entities/${name}`)?.entityType, expected);
+  }
+  assert.equal(result.nodes.find((node) => node.id === "page:concepts/a")?.entityType, undefined);
 });
 
 test("scan resolves wikilinks, markdown links and reports unresolved targets", () => {

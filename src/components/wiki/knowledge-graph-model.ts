@@ -1,6 +1,7 @@
 import Graph from "graphology";
 import forceAtlas2 from "graphology-layout-forceatlas2";
 import type { GraphEdge, GraphNode, WikiGraph } from "../../lib/llm-wiki/graph/types";
+import { graphDisplayType } from "../../lib/llm-wiki/graph/entity-types";
 import {
   computeWikiHealthDiagnostics,
   queryShortestPath,
@@ -9,17 +10,23 @@ import {
 } from "../../lib/llm-wiki/graph/query";
 
 export { computeWikiHealthDiagnostics, queryShortestPath, type ShortestPathResult, type WikiHealthDiagnostics };
+export { graphDisplayType };
 
 export const COMMUNITY_PALETTE = [
   "#4f79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948",
   "#b07aa1", "#ff9da7", "#9c755f", "#bab0ac", "#86bcb6", "#8cd17d",
 ];
 export const TYPE_COLORS: Record<string, string> = {
-  page: "#4f79a7", source: "#9c755f", topic: "#59a14f", entity: "#b07aa1", claim: "#edc948",
+  page: "#4f79a7", source: "#9c755f", topic: "#59a14f", entity: "#8b9099", claim: "#edc948",
+  person: "#e15759", place: "#76b7b2", event: "#f28e2b", organization: "#af7aa1",
 };
 export const EXPLICIT_EDGE_TYPES = ["links_to", "cites", "categorized_under", "part_of", "asserts", "supported_by"];
 export const INFERRED_EDGE_TYPES = ["related", "similar_to", "builds_on", "contradicts", "exemplifies", "authored_by"];
-export const NODE_TYPES = ["page", "source", "topic", "entity", "claim"];
+export const NODE_TYPES = ["page", "source", "topic", "person", "place", "event", "organization", "entity", "claim"];
+export const NODE_TYPE_LABELS: Record<string, string> = {
+  page: "Pages", source: "Sources", topic: "Topics", person: "People", place: "Places",
+  event: "Events", organization: "Organizations", entity: "Other entities", claim: "Claims",
+};
 export const OTHER_COMMUNITY_COLOR = "#bab0ac";
 
 export type ColorMode = "community" | "type";
@@ -45,7 +52,7 @@ export const defaultFilters = (): GraphFilters => ({
 });
 
 export function nodeVisible(node: GraphNode, filters: GraphFilters, layerMembers: ReadonlySet<string> | null): boolean {
-  if (!filters.nodeTypes.has(node.type)) return false;
+  if (!filters.nodeTypes.has(graphDisplayType(node))) return false;
   if (layerMembers && !layerMembers.has(node.id)) return false;
   return true;
 }
@@ -90,14 +97,14 @@ export function layoutIterations(count: number): number {
 }
 
 export function nodeColor(node: GraphNode, mode: ColorMode, palette: ReadonlyMap<number, string>): string {
-  if (mode === "type") return TYPE_COLORS[node.type] ?? OTHER_COMMUNITY_COLOR;
+  if (mode === "type") return TYPE_COLORS[graphDisplayType(node)] ?? OTHER_COMMUNITY_COLOR;
   return (typeof node.community === "number" ? palette.get(node.community) : undefined) ?? OTHER_COMMUNITY_COLOR;
 }
 
 /** Legend key used by legendFocus: "community:<rank>" (or -1 for the gray
  * bucket / uncommunitied nodes) in community mode, "type:<type>" in type mode. */
 export function legendKey(node: GraphNode, mode: ColorMode, palette: ReadonlyMap<number, string>): string {
-  if (mode === "type") return `type:${node.type}`;
+  if (mode === "type") return `type:${graphDisplayType(node)}`;
   return `community:${typeof node.community === "number" && palette.has(node.community) ? node.community : -1}`;
 }
 
@@ -147,9 +154,9 @@ export function communityPalette(graph: WikiGraph, max = 11): Map<number, string
 /** Type-mode legend rows: one per node type present in the graph. */
 export function typeLegend(graph: WikiGraph): { key: string; color: string; label: string; size: number }[] {
   return NODE_TYPES
-    .map((type) => ({ type, size: graph.nodes.filter((node) => node.type === type).length }))
+    .map((type) => ({ type, size: graph.nodes.filter((node) => graphDisplayType(node) === type).length }))
     .filter((entry) => entry.size > 0)
-    .map((entry) => ({ key: `type:${entry.type}`, color: TYPE_COLORS[entry.type], label: entry.type, size: entry.size }));
+    .map((entry) => ({ key: `type:${entry.type}`, color: TYPE_COLORS[entry.type], label: NODE_TYPE_LABELS[entry.type], size: entry.size }));
 }
 
 export function nodeSize(node: GraphNode): number {

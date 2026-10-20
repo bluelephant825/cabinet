@@ -5,6 +5,7 @@ import type { WikiProvenance } from "../wiki-provenance";
 import { slugify } from "../wiki-index";
 import type { GraphEdge, GraphEvidence, GraphNode, PageKind } from "./types";
 import { pageKinds } from "./types";
+import { normalizeEntityType } from "./entity-types";
 
 export interface ScanPage { path: string; markdown: string; markdownHash: string; provenance?: WikiProvenance | null }
 export interface ScanSource { id: string; title: string; rawPath: string; status: string; currentVersionId: string | null }
@@ -211,11 +212,14 @@ export function scanWikiGraph(input: ScanInput): ScanResult {
     const kind = (pageKinds as string[]).includes(meta.type as string) ? meta.type as PageKind
       : areaKind[rest[0]] ?? "concept";
     const tags = Array.isArray(meta.tags) ? meta.tags.filter((item): item is string => typeof item === "string").slice(0, 32) : [];
+    const entityType = kind === "entity"
+      ? normalizeEntityType(meta.subtype) ?? normalizeEntityType(meta.category) : null;
     nodes.set(id, {
       id, type: "page", name: pageName(page, meta, stem),
       summary: firstParagraph(page.markdown), tags,
       ...(aliases.length ? { aliases } : {}),
       pagePath: page.path, pageKind: kind,
+      ...(entityType ? { entityType } : {}),
       ...(typeof meta.category === "string" && meta.category ? { category: meta.category }
         : typeof meta.subtype === "string" && meta.subtype ? { category: meta.subtype } : {}),
     });

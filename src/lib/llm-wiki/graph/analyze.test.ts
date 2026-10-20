@@ -103,3 +103,31 @@ test("analysisBody strips frontmatter and caps at 6000 chars", () => {
   assert.ok(long.length < 6100);
   assert.ok(long.endsWith("[truncated]"));
 });
+
+test("analysis preserves the five entity classifications with stable IDs and exact quote checks", async () => {
+  for (const entityType of ["person", "place", "event", "organization", "other"]) {
+    const model = fake((input) => {
+      assert.match(input.instructions, /person, place, event, organization, or other/);
+      return { nodes: [{ ...goodOutput.nodes[0], entityType }], edges: [goodOutput.edges[0]] };
+    });
+    const { records } = await analyzeWikiBatch(batch([p1, n1]), [n1.id], model, "test", signal());
+    assert.equal(records[0].nodes[0].entityType, entityType);
+    assert.equal(records[0].nodes[0].id, "entity:ada-lovelace");
+    assert.equal(records[0].edges[0].source, "entity:ada-lovelace");
+  }
+  const legacy = fake(() => ({ nodes: [goodOutput.nodes[0]], edges: [] }));
+  const { records } = await analyzeWikiBatch(batch([p1, n1]), [], legacy, "test", signal());
+  assert.equal(records[0].nodes[0].entityType, "other");
+});
+
+test("analysis rejects invalid classifications and classifications on claims", async () => {
+  for (const node of [
+    { ...goodOutput.nodes[0], entityType: "animal" },
+    { ...goodOutput.nodes[0], entityType: 7 },
+    { ...goodOutput.nodes[1], entityType: "person" },
+  ]) {
+    await assert.rejects(analyzeWikiBatch(
+      batch([p1, n1], [p2, n2]), [], fake(() => ({ nodes: [node], edges: [] })), "test", signal(),
+    ), /entityType/);
+  }
+});

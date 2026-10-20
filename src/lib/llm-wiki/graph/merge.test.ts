@@ -13,6 +13,27 @@ const scan = (nodes: GraphNode[], edges: GraphEdge[], warnings: string[] = []): 
 const base = (explicit: ScanResult, inferred: ScanResult[] = []): MergeInput =>
   ({ explicit, inferred, wikiRoot: "wiki", cabinetId: "cab-1", jobId: "job-1", inventoryFingerprint: "fp" });
 
+test("merge retains entity classification across alias remapping without overwriting explicit subtypes", () => {
+  const explicit = scan([
+    node("page:entities/ada", "Ada", "page", { pageKind: "entity", aliases: ["Ada Lovelace"] }),
+    node("page:entities/engine", "Engine", "page", { pageKind: "entity", entityType: "other" }),
+    node("page:concepts/computing", "Computing", "page", { pageKind: "concept" }),
+  ], []);
+  const inferred = scan([
+    node("entity:ada-lovelace", "Ada Lovelace", "entity", { entityType: "person" }),
+    node("entity:engine", "Engine", "entity", { entityType: "organization" }),
+    node("entity:computing", "Computing", "entity", { entityType: "event" }),
+    node("entity:london", "London", "entity", { entityType: "place" }),
+  ], [edge("entity:ada-lovelace", "entity:london", "related")]);
+  const graph = mergeWikiGraph(base(explicit, [inferred]));
+  assert.equal(graph.nodes.find((n) => n.id === "page:entities/ada")?.entityType, "person");
+  assert.equal(graph.nodes.find((n) => n.id === "page:entities/engine")?.entityType, "other");
+  assert.equal(graph.nodes.find((n) => n.id === "page:concepts/computing")?.entityType, undefined);
+  assert.equal(graph.nodes.find((n) => n.id === "entity:london")?.entityType, "place");
+  assert.equal(graph.edges[0].source, "page:entities/ada");
+  assert.equal(graph.nodes.filter((n) => n.type === "page").length, 3);
+});
+
 test("explicit edges win dedup over inferred ones", () => {
   const explicit = scan(
     [node("page:concepts/a", "A"), node("page:concepts/b", "B")],
