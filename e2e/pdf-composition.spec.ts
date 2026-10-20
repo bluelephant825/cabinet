@@ -59,7 +59,7 @@ test("pdf composer: component margins and alignment persist with undo and defaul
   test.setTimeout(180_000);
   await setup(page);
   await page.setViewportSize({ width: 1600, height: 1000 });
-  const source = newComposition("blank");
+  const source = newComposition();
   source.body = [
     { type: "heading", id: "layout-heading", props: { text: "Layout controls" } },
     { type: "stack", id: "layout-stack", children: [
@@ -125,7 +125,7 @@ test("pdf composer: blank page and gutter clicks clear selection without changin
   test.setTimeout(120_000);
   await setup(page);
   await page.setViewportSize({ width: 1600, height: 1000 });
-  const source = newComposition("blank");
+  const source = newComposition();
   source.body = [
     { type: "heading", id: "deselect-heading", props: { text: "Selectable heading" } },
     { type: "stack", id: "deselect-stack", children: [
@@ -191,7 +191,7 @@ test("pdf composer: delete page selections and inspector selections without dele
   test.setTimeout(180_000);
   await setup(page);
   await page.setViewportSize({ width: 1440, height: 900 });
-  const source = newComposition("blank");
+  const source = newComposition();
   source.body = [
     { type: "heading", id: "delete-heading", props: { text: "Delete this heading" } },
     { type: "stack", id: "delete-stack", children: [
@@ -445,7 +445,7 @@ test("PDF panels and thumbnails toggle independently, reclaim space, and remembe
   test.setTimeout(180_000);
   await setup(page);
   await page.setViewportSize({ width: 1920, height: 1000 });
-  const source = newComposition("blank");
+  const source = newComposition();
   source.body = [
     { type: "heading", id: "panels-first", props: { text: "First page" } },
     { type: "page-break", id: "panels-break" },

@@ -210,6 +210,14 @@ test("migrate: v1 passthrough returns the input", () => {
   assert.equal(migrateComposition(c), c);
 });
 
+test("factory: no options creates a valid blank composition", () => {
+  const composition = newComposition();
+  assert.deepEqual(composition.body, []);
+  assert.equal(composition.page.size, "A4");
+  assert.equal(composition.theme, "professional");
+  assert.equal(validateComposition(composition).ok, true);
+});
+
 // ── tree ops ──────────────────────────────────────────────────────────────
 
 function tree(): PdfComposition {
