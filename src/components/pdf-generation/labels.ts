@@ -28,7 +28,7 @@ export function componentLabel(
     "keep-together": t("pdfComposer:components.keep-together"),
     "page-break": t("pdfComposer:components.page-break"),
     table: t("pdfComposer:components.table"),
-    graph: t("pdfBuilder:graph"),
+    chart: t("pdfComposer:components.chart"),
     image: t("pdfBuilder:pdfImage"),
     "qr-code": t("pdfComposer:components.qr-code"),
     badge: t("pdfComposer:components.badge"),

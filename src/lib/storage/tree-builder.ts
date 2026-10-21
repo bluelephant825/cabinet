@@ -8,7 +8,7 @@ import { ROOT_CABINET_PATH } from "@/lib/cabinets/paths";
 import type { TreeNode, GoogleFrontmatter } from "@/types";
 import { getInlineSourceMap, type InlineMark } from "@/lib/knowledge-sources/store";
 import { googleNativeKind, parseGoogleNative } from "@/lib/google-drive/native-docs";
-import { DATA_DIR, virtualPathFromFs, isHiddenEntry } from "./path-utils";
+import { DATA_DIR, virtualPathFromFs, isHiddenEntry, isMarkdownFile } from "./path-utils";
 import { listDirectory, readFileContent, fileExists } from "./fs-operations";
 import { ORDER_SIDECAR } from "./order-store";
 import { readWikiCabinet } from "@/lib/llm-wiki/config";
@@ -16,7 +16,7 @@ import { contains } from "@/lib/llm-wiki/filesystem";
 
 const CODE_EXTENSIONS = new Set([
   // Notes and plain text
-  ".txt", ".text", ".log", ".mdx", ".rst",
+  ".txt", ".text", ".log", ".rst",
   // Web and app code
   ".js", ".cjs", ".mjs", ".ts", ".tsx", ".jsx", ".css", ".scss", ".html",
   // Mobile and native code
@@ -201,10 +201,10 @@ async function buildTreeRecursive(
         (e) =>
           !e.isDirectory &&
           (!isHiddenEntry(e.name) || showHidden) &&
-          e.name.endsWith(".md") &&
-          e.name !== "index.md"
+          isMarkdownFile(e.name) &&
+          !/^index\.mdx?$/.test(e.name)
       )
-      .map((e) => e.name.replace(/\.md$/, ""))
+      .map((e) => e.name.replace(/\.mdx?$/, ""))
   );
 
   // Read order sidecar for non-frontmatter files.
@@ -408,11 +408,11 @@ async function buildTreeRecursive(
         }
       }
 
-      if (entry.name.endsWith(".md") && entry.name !== "index.md") {
+      if (isMarkdownFile(entry.name) && !/^index\.mdx?$/.test(entry.name)) {
         // Sibling Pattern: `<name>.md` is the page; if a `<name>/` folder exists
         // alongside it, merge the folder's entries in as this node's children so
         // the page renders as one expandable item (content + sub-pages).
-        const baseName = entry.name.replace(/\.md$/, "");
+        const baseName = entry.name.replace(/\.mdx?$/, "");
         const hasSiblingDir = dirNames.has(baseName);
 
         const fm = await readFrontmatter(fullPath);
@@ -428,7 +428,7 @@ async function buildTreeRecursive(
         }
         nodes.push({
           name: entry.name,
-          path: vPath.replace(/\.md$/, ""),
+          path: vPath.replace(/\.mdx?$/, ""),
           type: nodeType,
           knowledgePolicy: inheritedPolicy,
           frontmatter: {

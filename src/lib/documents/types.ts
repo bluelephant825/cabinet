@@ -391,6 +391,22 @@ export interface JobResult {
   previewKey?: string;
   /** True when a preview result was served from the render cache. */
   cached?: boolean;
+  /** Chart render artifact: cache key for GET /documents/charts/artifacts/:key. */
+  chartArtifactKey?: string;
+  /** Document export artifact: cache key for GET /documents/exports/:key. */
+  exportArtifactKey?: string;
+  /** Document export snapshots: cache key for GET /documents/exports/:key/snapshots. */
+  exportSnapshotKey?: string;
+  filename?: string;
+  contentType?: string;
+  /** Snapshot ids captured for charts embedded in a document export. */
+  snapshotIds?: string[];
+  /** Snapshot ids captured for chart nodes in a composition render. */
+  chartSnapshotIds?: string[];
+  snapshotId?: string;
+  format?: string;
+  width?: number;
+  height?: number;
 }
 
 export interface JobInfo {

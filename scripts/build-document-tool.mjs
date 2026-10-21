@@ -14,6 +14,7 @@
 import { build as bundle } from "esbuild";
 import fs from "node:fs";
 import path from "node:path";
+import { CHART_WORKER_EXTERNALS, stageChartRuntimeAssets } from "./chart-runtime-assets.mjs";
 
 const projectRoot = process.cwd();
 const distDir = path.join(projectRoot, "dist");
@@ -25,6 +26,7 @@ const WORKER_EXTERNALS = [
   "@takumi-rs/helpers",
   "@embedpdf/pdfium",
   "harfbuzzjs",
+  ...CHART_WORKER_EXTERNALS,
 ];
 
 const atAlias = {
@@ -84,3 +86,20 @@ await bundle({
   },
 });
 console.log(`[document-worker] bundled → ${process.env.DOCUMENT_WORKER_OUT || path.join(distDir, "document-worker.mjs")}`);
+
+// Trusted chart hydration runtime for offline HTML exports — one browser
+// IIFE per document, hashed into the exported CSP meta.
+await bundle({
+  ...common,
+  platform: "browser",
+  format: "iife",
+  target: "es2020",
+  entryPoints: [path.join(projectRoot, "src", "lib", "charts", "html-runtime.ts")],
+  outfile: process.env.CHART_RUNTIME_OUT || path.join(distDir, "chart-runtime.js"),
+});
+console.log(`[chart-runtime] bundled → ${process.env.CHART_RUNTIME_OUT || path.join(distDir, "chart-runtime.js")}`);
+
+const standaloneDir = path.join(projectRoot, ".next", "standalone");
+if (!process.env.CHART_RUNTIME_OUT && fs.existsSync(path.join(standaloneDir, "server.js"))) {
+  await stageChartRuntimeAssets(projectRoot, standaloneDir);
+}

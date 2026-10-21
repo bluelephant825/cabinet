@@ -162,6 +162,7 @@ Agents → `cabinet-documents` CLI (scripts/document-tool.ts → shim in <data-p
 - Markdown conversions extract images into a sibling `<stem>-assets/` folder referenced as `./<stem>-assets/<file>`; the folder is picked collision-free together with the document name (`<stem>-1`, …).
 - `.mdx` output is CommonMark/GFM plus exactly one Cabinet component: `<Callout>…</Callout>` for textboxes/card regions (`.md` uses blockquotes instead).
 - Generated pages carry a `source:` frontmatter key pointing at the source document's virtual path; `createdPaths`/`assetsVirtualPath` in the job result list every file written.
+- Charts are portable version-1 chart JSON (`src/lib/charts/`), resolved and rendered by `server/documents/charts/` (ECharts SSR in the worker only). Reusable assets are `.chart.json` files; ```` ```echarts ```` fences (`.md`) and `<Chart/>` tags (`.mdx`) embed them; insertion goes through `charts/inspect` + `charts/insert` with revision-checked placements. See `docs/CHARTS.md`.
 
 ### Runtime asset inventory
 
@@ -170,6 +171,9 @@ Agents → `cabinet-documents` CLI (scripts/document-tool.ts → shim in <data-p
 | PDFium wasm | `node_modules/@embedpdf/pdfium/pdfium.wasm` | `<standalone>/node_modules/@embedpdf/pdfium/` | `wasm-path.ts` (createRequire → `process.resourcesPath`/`CABINET_WASM_DIR` fallback) |
 | HarfBuzz subset wasm | `node_modules/harfbuzzjs/hb-subset.wasm` | `<standalone>/node_modules/harfbuzzjs/` | same |
 | Takumi wasm | `node_modules/takumi-pdf/pkg/` | `<standalone>/node_modules/takumi-pdf/` | package `bundlers/node.mjs` (fs read) |
+| Chart rasterizer | `node_modules/@resvg/resvg-wasm/` | `<standalone>/node_modules/@resvg/resvg-wasm/` | package resolution from the document worker |
+| Offline chart runtime | `dist/chart-runtime.js` | `<standalone>/documents/charts/chart-runtime.js` | `docResourceDir("charts")` |
+| MyST and npm CLI | installed `mystmd` and Node's npm package | `<standalone>/node_modules/{mystmd,npm}/`, `bin/npm` | local CLI with controlled offline PATH; no runtime install |
 | PDF.js worker/cmaps/fonts/wasm | `public/document-editor/pdfjs/` (postinstall copy) | `<standalone>/public/...` | static assets, served by Next |
 | DOCX editor fonts | `public/document-editor/fonts/` | `<standalone>/public/...` | static assets |
 | PDF generation fonts | `resources/documents/pdf-fonts/` | `<standalone>/documents/pdf-fonts/` | `server/documents/resource-paths.ts` |
@@ -184,9 +188,10 @@ Agents → `cabinet-documents` CLI (scripts/document-tool.ts → shim in <data-p
 
 ### Verification
 
-- Unit: `test/documents-*.test.ts`, `test/pdf-composition.test.ts`, `test/pdf-generation.test.ts`, `test/pdf-composer-store.test.ts`, `test/document-tool.test.ts`, gates `test/documents-gate.test.ts` + `test/pdf-generation-gate.test.ts`.
+- Unit: `test/documents-*.test.ts`, `test/pdf-composition.test.ts`, `test/pdf-generation.test.ts`, `test/pdf-composer-store.test.ts`, `test/document-tool.test.ts`, `test/charts-*.test.ts` (charts, insertion, bundle, export), gates `test/documents-gate.test.ts` + `test/pdf-generation-gate.test.ts`.
 - E2E: `e2e/documents{,-xlsx,-pdf,-convert,-agent}.spec.ts`, `e2e/pdf-composition.spec.ts` (Playwright, `next start` — needs a production build).
 - `npm run test:bundle` — boots the standalone bundle, then re-boots an isolated copy with no repo `node_modules` and drives inspect/patch/convert/pdf-render/ocr through `document-tool.mjs`.
+- Chart browser smoke: `tsx scripts/test-charts-browser.ts` uses the daemon-owned Chromium/AlohaJet APIs, with installed binaries supplied through `CABINET_CHROMIUM_PATH` and `CABINET_ALOHAJET_PATH`. It creates isolated Cabinet data and a browser profile; do not substitute a second browser or expose a debug port.
 - `node scripts/vendor-provenance.mjs --check` — both vendor trees.
 - `npm run ocr:build` — rebuilds platform OCR helpers into `resources/documents/ocr/`.
 - `npm run electron:package` + `npm run test:electron:macos` — packaged-app smoke incl. document assets.

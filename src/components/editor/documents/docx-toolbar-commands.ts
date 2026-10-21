@@ -374,6 +374,44 @@ export function setLink(editor: Editor, href: string | null): boolean {
 const MAX_TABLE_ROWS = 200;
 const MAX_TABLE_COLS = 63;
 
+export function chartDataTablePmNodes(rows: {
+  header: string[];
+  body: string[][];
+}): Record<string, unknown>[] {
+  const cols = rows.header.length;
+  if (cols < 1 || cols > MAX_TABLE_COLS) {
+    throw new Error(`Chart data table has ${cols} columns (supported: 1-${MAX_TABLE_COLS})`);
+  }
+  if (rows.body.some((row) => row.length !== cols)) {
+    throw new Error("Chart data table row does not match the header width");
+  }
+  const line = { style: "single", szEighths: 4, color: "auto" };
+  const nodes: Record<string, unknown>[] = [];
+  const headerRow = rows.header.map((text) => ({ paras: [text], bold: true }));
+  for (let start = 0; start === 0 || start < rows.body.length; start += MAX_TABLE_ROWS - 1) {
+    const body = rows.body
+      .slice(start, start + MAX_TABLE_ROWS - 1)
+      .map((row) => row.map((text) => ({ paras: [text] })));
+    const table = {
+      rows: [headerRow, ...body],
+      colWidthsPct: Array.from({ length: cols }, () => 100 / cols),
+      widthPct: 100,
+      autoFit: "window" as const,
+      borders: {
+        top: line,
+        bottom: line,
+        left: line,
+        right: line,
+        insideH: line,
+        insideV: line,
+      },
+    };
+    nodes.push(tableModelToPmNode(table as unknown as TableModel) as unknown as Record<string, unknown>);
+    nodes.push({ type: "docParagraph" });
+  }
+  return nodes;
+}
+
 /** Insert a table (port of upstream insertTableAt, incl. the nested-in-cell branch). */
 export function insertTable(editor: Editor, rows: number, cols: number): boolean {
   const r = Math.min(MAX_TABLE_ROWS, Math.max(1, Math.round(rows)));

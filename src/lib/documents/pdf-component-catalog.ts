@@ -8,7 +8,7 @@
 
 import { PDF_THEME_IDS } from "./pdf-theme-catalog";
 
-export const PDFCN_CATALOG_VERSION = "1.1.0";
+export const PDFCN_CATALOG_VERSION = "1.2.0";
 
 /** Renderer identity reported in render results + cache keys. Worker-side
     pdf-generation.tsx re-exports this as PDF_RENDERER (service code must not
@@ -56,7 +56,7 @@ export interface PdfComponentSpec {
   props: Record<string, PdfPropSpec>;
   defaults?: Record<string, unknown>;
   /** Free-form per-node payload checked shape-only (chart data, table rows). */
-  data?: { kind: "rows" | "chart" | "kv" };
+  data?: { kind: "rows" | "cabinet-chart" | "kv" };
 }
 
 const ROOTS = ["body", "header", "footer"] as const;
@@ -212,24 +212,17 @@ export const PDF_COMPONENTS: readonly PdfComponentSpec[] = [
     data: { kind: "rows" },
   },
   {
-    type: "graph",
+    type: "chart",
     category: "Data",
-    label: "Graph",
+    label: "Chart",
     icon: "bar-chart-3",
     allowedParents: ANYWHERE,
     props: {
-      variant: { type: "string", enum: ["bar", "horizontal-bar", "line", "area", "pie", "donut"] },
-      title: { type: "string" },
-      subtitle: { type: "string" },
-      xLabel: { type: "string" },
-      yLabel: { type: "string" },
       height: { type: "length-pt", min: 60, max: 600 },
-      showValues: { type: "boolean" },
-      showGrid: { type: "boolean" },
-      legend: { type: "string", enum: ["bottom", "right", "none"] },
+      showDataTable: { type: "boolean" },
     },
-    defaults: { variant: "bar", height: 260 },
-    data: { kind: "chart" },
+    defaults: { height: 240, showDataTable: false },
+    data: { kind: "cabinet-chart" },
   },
   // ── Media ────────────────────────────────────────────────────────────
   {

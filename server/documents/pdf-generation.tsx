@@ -43,8 +43,6 @@ import {
 } from "@/vendor/pdfcn/registry/bases/takumi/components/table/table";
 import { KeyValue } from "@/vendor/pdfcn/registry/bases/takumi/components/key-value/key-value";
 import { PdfImage } from "@/vendor/pdfcn/registry/bases/takumi/components/pdf-image/pdf-image";
-import { PdfGraph } from "@/vendor/pdfcn/registry/bases/takumi/components/graph/graph";
-import type { GraphDataPoint, GraphSeries } from "@/vendor/pdfcn/registry/bases/takumi/components/graph/graph.types";
 import { Badge } from "@/vendor/pdfcn/registry/bases/takumi/components/badge/badge";
 import { PdfAlert } from "@/vendor/pdfcn/registry/bases/takumi/components/alert/alert";
 import { PdfCard } from "@/vendor/pdfcn/registry/bases/takumi/components/card/card";
@@ -59,6 +57,11 @@ import { PdfSignatureBlock } from "@/vendor/pdfcn/registry/bases/takumi/componen
 import { PageHeader } from "@/vendor/pdfcn/registry/bases/takumi/components/page-header/page-header";
 import { PageFooter } from "@/vendor/pdfcn/registry/bases/takumi/components/page-footer/page-footer";
 import { effectivePdfTheme, PDF_FONT_ALIASES } from "@/lib/documents/pdf-theme-catalog";
+import { validateChart } from "@/lib/charts/schema";
+import { chartTableRows } from "@/lib/charts/table";
+import type { ChartSnapshot, ResolvedChart } from "@/lib/charts/types";
+import { renderChartSvg } from "./charts/svg";
+import { DocumentError } from "@/lib/documents/errors";
 import type { PdfPreviewLayout } from "@/lib/documents/pdf-preview-layout";
 import { completePdfLayout, extractPdfLayout, instrumentPdfTree } from "./pdf-preview-layout";
 
@@ -115,6 +118,8 @@ export interface RenderCompositionInput {
   assetsDir: string;
   outputPath?: string;
   mode: "preview" | "publish";
+  /** Resolved chart snapshots keyed by node id, captured daemon-side. */
+  chartSnapshots?: Record<string, ChartSnapshot>;
 }
 
 export interface RenderCompositionResult {
@@ -155,13 +160,74 @@ function assetUri(
   return `asset://${key}`;
 }
 
+interface PreparedChart {
+  chart: ResolvedChart;
+  widthPt: number;
+  heightPt: number;
+  showDataTable: boolean;
+  uri?: string;
+  error?: string;
+}
+
+interface RenderCtx {
+  composition: PdfComposition;
+  warnings: CompositionWarning[];
+  charts: Map<string, PreparedChart>;
+  widthPt: number;
+  mode: "preview" | "publish";
+}
+
+function nodeWidthPt(node: PdfNode, widthPt: number): number {
+  const explicit = num(node.layout?.width);
+  return explicit !== undefined ? Math.min(explicit, widthPt) : widthPt;
+}
+
+function innerWidthPt(node: PdfNode, widthPt: number): number {
+  const pad = num(node.layout?.padding) ?? 0;
+  const padLeft = num(node.layout?.paddingLeft) ?? pad;
+  const padRight = num(node.layout?.paddingRight) ?? pad;
+  const marginLeft = num(node.layout?.marginLeft) ?? 0;
+  const marginRight = num(node.layout?.marginRight) ?? 0;
+  return Math.max(0, widthPt - padLeft - padRight - marginLeft - marginRight);
+}
+
+function columnWidths(node: PdfNode, widthPt: number): number[] {
+  const children = node.children ?? [];
+  const weights = Array.isArray(node.props?.weights)
+    ? node.props.weights.map((w) => Number(w) || 1)
+    : [];
+  const total = children.reduce((sum, _c, i) => sum + (weights[i] ?? 1), 0) || 1;
+  const gap = num(node.props?.gap) ?? 12;
+  const usable = Math.max(0, widthPt - gap * Math.max(0, children.length - 1));
+  return children.map((_c, i) => usable * ((weights[i] ?? 1) / total));
+}
+
+function collectChartPlacements(
+  nodes: PdfNode[] | undefined,
+  widthPt: number,
+  out: Map<string, { node: PdfNode; widthPt: number }>,
+): void {
+  for (const node of nodes ?? []) {
+    if (node.hidden) continue;
+    const w = nodeWidthPt(node, widthPt);
+    if (node.type === "chart") out.set(node.id, { node, widthPt: w });
+    const inner = innerWidthPt(node, w);
+    if (node.type === "columns") {
+      const widths = columnWidths(node, inner);
+      (node.children ?? []).forEach((c, i) => collectChartPlacements([c], widths[i] ?? 0, out));
+      continue;
+    }
+    if (node.children) collectChartPlacements(node.children, inner, out);
+  }
+}
+
 function renderComponent(
   node: PdfNode,
-  ctx: { composition: PdfComposition; warnings: CompositionWarning[] },
+  ctx: RenderCtx,
 ): ReactNode {
   if (node.hidden) return null;
   const p = node.props ?? {};
-  const kids = () => (node.children ?? []).map((c) => renderNode(c, ctx));
+  const kids = () => (node.children ?? []).map((c) => renderNode(c, { ...ctx, widthPt: innerWidthPt(node, ctx.widthPt) }));
   switch (node.type) {
     case "heading":
       return (
@@ -226,11 +292,12 @@ function renderComponent(
       );
     case "columns": {
       const weights = Array.isArray(p.weights) ? (p.weights as JsonValue[]).map((w) => Number(w) || 1) : [];
+      const widths = columnWidths(node, innerWidthPt(node, ctx.widthPt));
       return (
         <View style={{ display: "flex", flexDirection: "row", gap: num(p.gap) ?? 12 }}>
           {(node.children ?? []).map((c, i) => (
             <View key={c.id} style={{ flex: weights[i] ?? 1, flexDirection: "column" }}>
-              {renderNode(c, ctx)}
+              {renderNode(c, { ...ctx, widthPt: widths[i] ?? 0 })}
             </View>
           ))}
         </View>
@@ -288,21 +355,43 @@ function renderComponent(
       return <PageHeader title={str(p.title) ?? ""} subtitle={str(p.subtitle)} rightText={str(p.rightText)} variant={str(p.variant) as never} marginBottom={0} />;
     case "page-footer":
       return <PageFooter leftText={str(p.leftText)} centerText={str(p.centerText)} rightText={str(p.rightText)} variant={str(p.variant) as never} marginTop={0} />;
-    case "graph": {
-      const d = (node.data ?? {}) as { data?: GraphDataPoint[] | GraphSeries[] };
+    case "chart": {
+      const prepared = ctx.charts.get(node.id);
+      if (!prepared || !prepared.uri) {
+        ctx.warnings.push({
+          nodeId: node.id,
+          code: "missing-chart-data",
+          message: prepared?.error ?? "chart has no resolved source data",
+        });
+        return null;
+      }
+      const rows = prepared.showDataTable ? chartTableRows(prepared.chart) : null;
       return (
-        <PdfGraph
-          variant={str(p.variant) as never}
-          data={d.data ?? []}
-          title={str(p.title)}
-          subtitle={str(p.subtitle)}
-          xLabel={str(p.xLabel)}
-          yLabel={str(p.yLabel)}
-          height={num(p.height)}
-          showValues={bool(p.showValues)}
-          showGrid={bool(p.showGrid)}
-          legend={str(p.legend) as never}
-        />
+        <View style={{ display: "flex", flexDirection: "column", width: prepared.widthPt }}>
+          <PdfImage
+            src={{ uri: prepared.uri }}
+            width={prepared.widthPt}
+            height={prepared.heightPt}
+            fit="contain"
+            caption={prepared.chart.caption}
+          />
+          {rows ? (
+            <Table variant="line">
+              <TableHeader>
+                <TableRow header>
+                  {rows.header.map((c, i) => <TableCell key={i} header>{c}</TableCell>)}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.body.map((row, ri) => (
+                  <TableRow key={ri}>
+                    {row.map((cell, ci) => <TableCell key={ci}>{cell}</TableCell>)}
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          ) : null}
+        </View>
       );
     }
     case "image": {
@@ -380,11 +469,12 @@ function NodeRoot({ element, node }: { element: ReactNode; node: PdfNode }): Rea
     style,
   });
 }
-function renderNode(node: PdfNode, ctx: { composition: PdfComposition; warnings: CompositionWarning[] }): ReactNode {
-  return node.hidden ? null : <NodeRoot key={node.id} element={renderComponent(node, ctx)} node={node} />;
+function renderNode(node: PdfNode, ctx: RenderCtx): ReactNode {
+  if (node.hidden) return null;
+  return <NodeRoot key={node.id} element={renderComponent(node, { ...ctx, widthPt: nodeWidthPt(node, ctx.widthPt) })} node={node} />;
 }
 
-function band(nodes: PdfNode[] | undefined, ctx: { composition: PdfComposition; warnings: CompositionWarning[] }, region: "header" | "footer"): ReactNode {
+function band(nodes: PdfNode[] | undefined, ctx: RenderCtx, region: "header" | "footer"): ReactNode {
   if (!nodes || nodes.length === 0) return undefined;
   return (
     <View style={{ display: "flex", flexDirection: "column", width: "100%", paddingLeft: ctx.composition.page.margins.left, paddingRight: ctx.composition.page.margins.right,
@@ -403,7 +493,8 @@ export async function renderComposition(input: RenderCompositionInput): Promise<
     spacing: { ...effective.spacing, page: { marginTop: composition.page.margins.top, marginRight: composition.page.margins.right, marginBottom: composition.page.margins.bottom, marginLeft: composition.page.margins.left } },
   };
   const warnings: CompositionWarning[] = [];
-  const ctx = { composition, warnings };
+  const charts = new Map<string, PreparedChart>();
+  const ctx: RenderCtx = { composition, warnings, charts, widthPt: 0, mode: input.mode };
 
   // Resolve declared assets server-side: asset://<key> → bytes from the
   // authorized assets directory. No remote URLs, no fs access in the tree.
@@ -426,13 +517,64 @@ export async function renderComposition(input: RenderCompositionInput): Promise<
     }
   }
 
-  const size = typeof composition.page.size === "string"
+  const nominal = typeof composition.page.size === "string"
     ? PAGE_SIZES[composition.page.size]
     : { width: composition.page.size.widthPt, height: composition.page.size.heightPt };
+  const landscape = composition.page.orientation === "landscape";
+  const physical = landscape ? { width: nominal.height, height: nominal.width } : nominal;
   const cssSize = {
-    width: pointToCssPixel(size.width),
-    height: pointToCssPixel(size.height),
+    width: pointToCssPixel(nominal.width),
+    height: pointToCssPixel(nominal.height),
   };
+  const contentWidthPt = physical.width - composition.page.margins.left - composition.page.margins.right;
+  const contentHeightPt = physical.height - composition.page.margins.top - composition.page.margins.bottom;
+  ctx.widthPt = Math.max(0, contentWidthPt);
+
+  const placements = new Map<string, { node: PdfNode; widthPt: number }>();
+  collectChartPlacements(composition.body, ctx.widthPt, placements);
+  collectChartPlacements(composition.header, ctx.widthPt, placements);
+  collectChartPlacements(composition.footer, ctx.widthPt, placements);
+  const chartFailures: string[] = [];
+  for (const [id, { node, widthPt }] of placements) {
+    let chart: ResolvedChart | null = null;
+    const snap = input.chartSnapshots?.[id];
+    if (snap && snap.version === 1) {
+      chart = snap.chart;
+    } else if (!snap) {
+      const result = validateChart(node.data);
+      if (result.ok && "data" in result.value && result.value.data !== undefined) {
+        chart = result.value as unknown as ResolvedChart;
+      }
+    }
+    if (!chart) {
+      chartFailures.push(`chart "${id}" has no resolved source data`);
+      continue;
+    }
+    const captionReserve = chart.caption ? 18 : 0;
+    const heightPt = Math.min(num(node.props?.height) ?? 240, Math.max(24, contentHeightPt - captionReserve));
+    const prepared: PreparedChart = {
+      chart,
+      widthPt,
+      heightPt,
+      showDataTable: bool(node.props?.showDataTable) === true,
+    };
+    charts.set(id, prepared);
+    try {
+      const svg = await renderChartSvg(chart, {
+        width: pointToCssPixel(widthPt),
+        height: pointToCssPixel(heightPt),
+        theme: "light",
+      });
+      prepared.uri = `asset://chart-${id}`;
+      images.push({ src: prepared.uri, data: new TextEncoder().encode(svg) });
+    } catch (err) {
+      prepared.error = `chart render failed: ${err instanceof Error ? err.message : String(err)}`;
+      chartFailures.push(prepared.error);
+    }
+  }
+  if (chartFailures.length > 0 && input.mode === "publish") {
+    throw new DocumentError("invalid", `Chart render failed: ${chartFailures.join("; ")}`);
+  }
 
   const Body = () => (
     <Document title={composition.title}>

@@ -4,6 +4,8 @@ import { execFileSync } from "node:child_process";
 import { createRequire, isBuiltin } from "node:module";
 import fs from "fs/promises";
 import path from "path";
+import { CHART_WORKER_EXTERNALS, stageChartRuntimeAssets } from "./chart-runtime-assets.mjs";
+import { relocateStandaloneLinks } from "./relocate-standalone-links.mjs";
 
 const projectRoot = process.cwd();
 const outDir = path.join(projectRoot, "out");
@@ -30,7 +32,6 @@ const targetPlatform =
 const bundledNodeBinaryName = targetPlatform === "win32" ? "node.exe" : "node";
 const bundledNodeBinaryPath = path.join(standaloneBinDir, bundledNodeBinaryName);
 const rootNodePtyDir = path.join(projectRoot, "node_modules", "node-pty");
-const dataDir = path.join(projectRoot, "data");
 const resourcesDir = path.join(projectRoot, "resources");
 const agentLibraryDir = path.join(projectRoot, "src", "lib", "agents", "library");
 
@@ -142,7 +143,7 @@ async function copyDirectory(fromPath, toPath) {
 
   await removePath(toPath);
   await fs.mkdir(path.dirname(toPath), { recursive: true });
-  await fs.cp(fromPath, toPath, { recursive: true, force: true });
+  await fs.cp(fromPath, toPath, { recursive: true, force: true, dereference: true });
 }
 
 async function copyFileIfExists(fromPath, toPath) {
@@ -159,7 +160,7 @@ async function copyFile(fromPath, toPath) {
 }
 
 async function stageJsdomDependencies() {
-  const sourceModules = path.join(projectRoot, "node_modules");
+  const sourceModules = await fs.realpath(path.join(projectRoot, "node_modules"));
   const visited = new Set();
   async function stage(packageDir) {
     if (visited.has(packageDir)) return;
@@ -204,7 +205,7 @@ async function bundleDaemon() {
     // The wasm packages stay external: the lazy worker-ops import pulls them
     // into the module graph, but their JS is only ever require()d inside the
     // worker process — and bundling them breaks their on-disk wasm loading.
-    external: ["better-sqlite3", "node-pty", "takumi-pdf", "@takumi-rs/helpers", "@embedpdf/pdfium", "harfbuzzjs"],
+    external: ["better-sqlite3", "node-pty", "takumi-pdf", "@takumi-rs/helpers", "@embedpdf/pdfium", "harfbuzzjs", ...CHART_WORKER_EXTERNALS],
     // CJS bundles emit `var import_meta = {}; import_meta.url` which is
     // undefined at runtime. createRequire(undefined) and fileURLToPath(undefined)
     // both crash the daemon at startup (v0.4.0/v0.4.1 Electron bug). Polyfill
@@ -280,7 +281,7 @@ async function stageDaemonRuntime() {
     target: "node20",
     outfile: workerBundlePath,
     jsx: "automatic",
-    external: ["takumi-pdf", "@takumi-rs/helpers", "@embedpdf/pdfium", "harfbuzzjs"],
+    external: ["takumi-pdf", "@takumi-rs/helpers", "@embedpdf/pdfium", "harfbuzzjs", ...CHART_WORKER_EXTERNALS],
     banner: {
       js: "import { createRequire as __cabinet_cr } from 'node:module';\nconst require = __cabinet_cr(import.meta.url);",
     },
@@ -315,6 +316,7 @@ async function stageDaemonRuntime() {
   // Document resources: PDFCN fonts + built OCR helpers. The worker resolves
   // this as <standalone>/documents/<subdir> (see server/documents/resource-paths.ts).
   await copyDirectory(path.join(resourcesDir, "documents"), stagedDocsDir);
+  await stageChartRuntimeAssets(projectRoot, standaloneDir);
 
   await copyDirectory(
     path.join(projectRoot, "src", "vendor", "genoffice", "skills", "genoffice"),
@@ -462,6 +464,7 @@ async function main() {
   await stageJsdomDependencies();
   await stageBundledNodeRuntime();
   await stageSeedContent();
+  await relocateStandaloneLinks(standaloneDir);
 }
 
 await main();

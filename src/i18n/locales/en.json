@@ -2319,6 +2319,11 @@
     "tbImageTooLarge": "That image is larger than 5 MB.",
     "tbImageUnsupported": "Only PNG, JPEG and GIF images can be inserted.",
     "tbIndent": "Increase indent",
+    "tbChartDocChanged": "The document changed while the chart rendered. Adjust the caret and apply again.",
+    "tbChartInsertFailed": "Chart insert failed",
+    "tbChartAssetSaved": "Chart asset saved at {{path}}.",
+    "tbChartIncludeDataTable": "Include data table",
+    "tbInsertChart": "Insert chart",
     "tbInsertImage": "Insert image",
     "tbInsertTable": "Insert 3×3 table",
     "tbInstalledFonts": "Installed fonts",
@@ -2526,6 +2531,7 @@
     "tableData": "Rows",
     "kvData": "Entries",
     "chartData": "Data points",
+    "editChart": "Edit chart",
     "addRow": "Add row",
     "addColumn": "Add column",
     "removeRow": "Remove row",
@@ -2612,5 +2618,33 @@
         }
       }
     }
+  },
+  "chartEditor": {
+    "heading": "Chart", "type": "Chart type", "title": "Title", "caption": "Caption", "description": "Description", "altText": "Alt text",
+    "height": "Height (px)", "sourceMode": "Source",
+    "mode": { "inline": "Inline data", "ref": "Chart file", "dataSource": "Data source" },
+    "tab": { "design": "Design", "json": "JSON", "source": "Source", "preview": "Preview", "edit": "Edit" },
+    "refPath": "Chart file path", "selectChart": "Select chart", "editChart": "Edit chart", "doneEditing": "Done editing",
+    "previewSource": "Preview source", "hidePreview": "Hide preview", "sourcePreviewNote": "Resolved from the current document content.",
+    "resolving": "Resolving…", "resolvePending": "Resolving chart source…", "resolveTimeout": "Chart source resolution timed out", "refresh": "Refresh",
+    "invalidJson": "Invalid JSON", "invalidSource": "Invalid chart source",
+    "specJson": "Chart spec (JSON)", "dataSourceJson": "Data source (JSON)", "geometryJson": "Geometry (JSON)",
+    "data": "Data", "category": "Category", "indicator": "Indicator", "max": "Max",
+    "xCategories": "X categories", "yCategories": "Y categories",
+    "addRow": "Add row", "removeRow": "Remove row", "addSeries": "Add series", "removeSeries": "Remove series", "addChild": "Add child",
+    "orientation": "Orientation", "horizontal": "Horizontal", "vertical": "Vertical",
+    "stacked": "Stacked", "labels": "Labels", "legend": "Legend", "legendRight": "Right", "legendBottom": "Bottom", "legendNone": "None",
+    "grid": "Grid", "zoom": "Zoom", "currency": "Currency", "dataTable": "Data table", "none": "None",
+    "confirmReplaceData": "Replace the current data with a template for this chart type?",
+    "assetActions": "Reusable chart asset",
+    "assetName": "Asset file name",
+    "assetSave": "Save as reusable asset",
+    "assetEdit": "Edit referenced asset",
+    "assetSaved": "Saved {{path}} and applied the reference.",
+    "assetConflict": "The asset changed since it was opened.",
+    "assetReload": "Reload asset",
+    "assetInvalidName": "Enter a <name>.chart.json file name (no folders)",
+    "assetBusy": "Working…",
+    "apply": "Apply", "cancel": "Cancel"
   }
 }

@@ -10,14 +10,16 @@
  */
 import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import {
   parseDocx,
   saveDocx,
   readSections,
   patchChartPartXml,
+  generateTableModelXml,
   type SaveBlock,
   type Block,
 } from "../../src/vendor/genoffice/packages/docx-engine/src/index";
@@ -58,6 +60,10 @@ import type {
 } from "../../src/vendor/genoffice/apps/pdf/shared/ipc";
 import { DocumentError } from "../../src/lib/documents/errors";
 import { summarizeHeaderFooter } from "../../src/lib/documents/docx-header-footer";
+import { sectionContentWidthPx } from "../../src/lib/documents/chart-layout";
+import { chartPresentation } from "../../src/lib/charts/presentation";
+import { chartTableRows } from "../../src/lib/charts/table";
+import type { ChartSnapshot } from "../../src/lib/charts/types";
 import { inspectXlsx, loadXlsx, prewarmXlsxSidecar, readXlsx, saveXlsx } from "./xlsx-worker";
 import { inspectPptx, loadPptx, readPptx, savePptxPlan } from "./pptx-worker";
 import type {
@@ -664,6 +670,126 @@ async function searchOp(args: {
 
 // ── applyPatch ──────────────────────────────────────────────────────────────
 
+// ── chart insert ──────────────────────────────────────────────────────────
+
+const CHART_SNAPSHOT_MAX_BYTES = 4 * 1024 * 1024;
+const DOCX_TABLE_CHUNK_ROWS = 199;
+
+async function chartDocxInsertOp(
+  args: {
+    inputPath: string;
+    outputPath: string;
+    snapshotPath: string;
+    placement: { id: string; side: "before" | "after" };
+    includeDataTable?: boolean;
+  },
+  renderChartPng: (chart: ChartSnapshot["chart"], ctx?: { width: number; height: number; theme: "light" }) => Promise<Uint8Array>,
+  injectSnapshots: (buffer: Buffer, snapshots: Record<string, ChartSnapshot>) => Promise<Buffer>,
+): Promise<{ inserted: true }> {
+  const snapshotStat = await stat(args.snapshotPath).catch(() => null);
+  if (!snapshotStat || snapshotStat.size > CHART_SNAPSHOT_MAX_BYTES) {
+    throw new DocumentError("invalid", "Chart snapshot input is missing or too large");
+  }
+  let snapshot: ChartSnapshot;
+  try {
+    snapshot = JSON.parse(await readFile(args.snapshotPath, "utf8")) as ChartSnapshot;
+  } catch {
+    throw new DocumentError("invalid", "Chart snapshot is not valid JSON");
+  }
+  if (snapshot?.version !== 1 || !snapshot.chart) {
+    throw new DocumentError("invalid", "Chart snapshot is malformed");
+  }
+
+  const doc = await parseDocx(new Uint8Array(await readFile(args.inputPath)));
+  const anchorIndex = Number.parseInt(args.placement.id.replace(/^p/, ""), 10);
+  const anchors = doc.blocks.filter(
+    (b) =>
+      !b.hidden &&
+      b.docxIndex === anchorIndex &&
+      (b.type === "paragraph" || b.type === "heading" || b.type === "listItem"),
+  );
+  if (anchors.length !== 1) {
+    throw new DocumentError(
+      "invalid",
+      anchors.length === 0
+        ? `Block '${args.placement.id}' not found or not a text block`
+        : `Block '${args.placement.id}' is ambiguous`,
+    );
+  }
+  const anchor = anchors[0]!;
+
+  const section = readSections(doc).find(
+    (s) => anchor.docxIndex! >= s.firstBlockIndex && anchor.docxIndex! <= s.lastBlockIndex,
+  );
+  const widthPx = sectionContentWidthPx(section?.settings);
+  const chart = snapshot.chart;
+  const heightPx = chart.options?.height ?? Math.round(widthPx * 0.55);
+  const png = await renderChartPng(chart, { width: widthPx, height: heightPx, theme: "light" });
+  const presentation = chartPresentation(chart);
+
+  const inserted: SaveBlock[] = [
+    {
+      kind: "image",
+      image: {
+        base64: Buffer.from(png).toString("base64"),
+        mime: "image/png",
+        widthPx,
+        heightPx,
+        altText: presentation.altText,
+      },
+    },
+  ];
+  if (presentation.caption) {
+    inserted.push({
+      kind: "generated",
+      block: { type: "paragraph", runs: [{ text: presentation.caption }] },
+    });
+  }
+  if (args.includeDataTable) {
+    const rows = chartTableRows(chart);
+    const tableXml = (chunk: string[][]): SaveBlock => ({
+      kind: "xml",
+      xml: generateTableModelXml({
+        rows: chunk.map((row, i) =>
+          row.map((text) => ({ paras: [text], ...(i === 0 ? { bold: true } : {}) })),
+        ),
+        widthPct: 100,
+        autoFit: "window",
+      }),
+    });
+    inserted.push(tableXml([rows.header, ...rows.body.slice(0, DOCX_TABLE_CHUNK_ROWS)]));
+    for (let offset = DOCX_TABLE_CHUNK_ROWS; offset < rows.body.length; offset += DOCX_TABLE_CHUNK_ROWS) {
+      inserted.push(tableXml([rows.header, ...rows.body.slice(offset, offset + DOCX_TABLE_CHUNK_ROWS)]));
+    }
+  }
+
+  const visible = doc.blocks.filter((b) => !b.hidden);
+  const saveBlocks: SaveBlock[] = [];
+  let at = -1;
+  for (const b of visible) {
+    if (b.docxIndex === null) {
+      throw new DocumentError("invalid", "Document contains a block that cannot be re-anchored");
+    }
+    saveBlocks.push({ kind: "original", docxIndex: b.docxIndex });
+    if (b === anchor) at = saveBlocks.length - 1;
+  }
+  if (at < 0) throw new DocumentError("invalid", `Block '${args.placement.id}' could not be anchored`);
+  saveBlocks.splice(args.placement.side === "before" ? at : at + 1, 0, ...inserted);
+
+  const bytes = await saveDocx(doc, saveBlocks);
+  const verify = await parseDocx(bytes);
+  const imageBlocks = verify.blocks.filter((b) => !b.hidden && b.type === "image");
+  if (imageBlocks.length <= doc.blocks.filter((b) => !b.hidden && b.type === "image").length) {
+    throw new DocumentError("verification-failed", "Inserted chart image did not verify after save");
+  }
+  const withSnapshot = await injectSnapshots(
+    Buffer.from(bytes),
+    { [snapshot.id]: snapshot },
+  );
+  await writeFile(args.outputPath, withSnapshot);
+  return { inserted: true };
+}
+
 async function patchDocx(
   inputPath: string,
   outputPath: string,
@@ -1246,6 +1372,20 @@ export async function runOp(
       return listFontsOp();
     case "pdfCompositionRender": {
       const { renderComposition } = await import("./pdf-generation");
+      if (typeof args.chartSnapshotsPath === "string") {
+        const parsed: unknown = JSON.parse(await readFile(args.chartSnapshotsPath, "utf8"));
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          throw new DocumentError("invalid", "Chart snapshots payload is malformed");
+        }
+        const snapshots: Record<string, unknown> = parsed as Record<string, unknown>;
+        for (const value of Object.values(snapshots)) {
+          const snap = value as { version?: unknown; id?: unknown; chart?: unknown };
+          if (!snap || snap.version !== 1 || typeof snap.id !== "string" || snap.chart === undefined) {
+            throw new DocumentError("invalid", "Chart snapshots payload is malformed");
+          }
+        }
+        args = { ...args, chartSnapshots: snapshots };
+      }
       const { bytes, ...result } = await renderComposition(args as never);
       if (bytes && typeof args.thumbnailOutputPath === "string") {
         const { renderPageByIndexPng } = await import("../../src/vendor/genoffice/packages/pdf2docx/src/extract");
@@ -1262,12 +1402,38 @@ export async function runOp(
       const { validateComposition } = await import("@/lib/documents/pdf-composition");
       return validateComposition(args.composition);
     }
+    case "chartRender": {
+      const { chartRenderOp } = await import("./charts/render-op");
+      return chartRenderOp(args as never);
+    }
+    case "chartDocxInsert": {
+      const { renderChartPng } = await import("./charts/png");
+      const { injectDocxChartSnapshots } = await import("./charts/docx-snapshot");
+      return chartDocxInsertOp(args as never, renderChartPng, injectDocxChartSnapshots);
+    }
+    case "documentExport": {
+      const { documentExportOp } = await import("./charts/document-export-op");
+      return documentExportOp(args as never);
+    }
     case "__crash":
       if (process.env.CABINET_DOC_TEST_OPS !== "1") {
         throw new DocumentError("invalid", "Unknown op '__crash'");
       }
       process.exit(1);
       return undefined;
+    case "__grandchild": {
+      if (process.env.CABINET_DOC_TEST_OPS !== "1") {
+        throw new DocumentError("invalid", "Unknown op '__grandchild'");
+      }
+      const child = spawn(
+        process.execPath,
+        ["-e", "setInterval(() => {}, 1000)"],
+        { detached: false, stdio: "ignore" },
+      );
+      progress?.({ phase: "markdown", page: child.pid ?? 0, pageCount: 0 });
+      await new Promise<never>(() => {});
+      return undefined;
+    }
     default:
       throw new DocumentError("invalid", `Unknown op '${op}'`);
   }

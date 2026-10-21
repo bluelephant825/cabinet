@@ -123,6 +123,17 @@ export const MDX_COMPONENT_REGISTRY: Record<string, MdxComponentSpec> = {
       { name: "traceback", description: "Traceback string (newline-separated)." },
     ],
   },
+  Chart: {
+    name: "Chart",
+    description:
+      "An ECharts-based chart rendered from a validated spec object or a chart file reference. Parsed by the dedicated chart scanner, never by the generic MDX attribute parser.",
+    selfClosing: true,
+    props: [
+      { name: "spec", description: "Inline chart specification object (version 1)." },
+      { name: "src", description: "Relative path to a .chart.json file." },
+      { name: "height", description: "Pixel height override for the rendered chart." },
+    ],
+  },
 };
 
 /** True if `name` is a registered (verified) MDX component. */
@@ -155,29 +166,21 @@ export function mdxRegistryPromptText(): string {
     return `- \`${tag}\` — ${spec.description}`;
   });
 
-  // Append live code block instructions for charts / dashboards.
+  // Append chart instructions — validated ECharts specs, never executable JSX.
   lines.push(
     "",
-    "## Live Code Blocks (Charts & Dashboards)",
+    "## Charts",
     "",
-    "Use fenced code blocks with ` ```jsx live ` for interactive charts.",
-    "The following components are available (no imports needed):",
-    "",
-    "**shadcn/ui chart wrappers:** ChartContainer, ChartTooltip, ChartTooltipContent, ChartLegend, ChartLegendContent",
-    "**Recharts primitives:** BarChart, LineChart, AreaChart, PieChart, RadarChart, RadialBarChart, ScatterChart, " +
-      "XAxis, YAxis, CartesianGrid, Line, Bar, Area, Pie, Scatter, Radar, ResponsiveContainer, Tooltip, Legend, Cell",
+    "Use fenced code blocks with ` ```echarts ` containing a JSON chart spec (version 1),",
+    "or an MDX `<Chart spec={…} />` tag for an inline chart, or `<Chart src=\"path.chart.json\" />`",
+    "for a file-backed chart. The spec is data only — no code, no expressions.",
     "",
     "Example:",
-    "```jsx live",
-    '<ChartContainer config={{ sales: { label: "Sales", color: "var(--chart-1)" } }} className="h-75">',
-    "  <BarChart data={data}>",
-    '    <XAxis dataKey="month" />',
-    '    <Bar dataKey="sales" fill="var(--chart-1)" radius={4} />',
-    "  </BarChart>",
-    "</ChartContainer>",
+    "```echarts",
+    '{ "version": 1, "type": "bar", "title": "Revenue", "data": { "categories": ["Q1", "Q2"], "series": [{ "name": "2026", "values": [120, 155] }] } }',
     "```",
     "",
-    "Use CSS variables var(--chart-1) through var(--chart-5) for themed colors.",
+    "Chart types: bar, line, area, pie, donut, scatter, radar, heatmap, treemap, map.",
   );
 
   return lines.join("\n");

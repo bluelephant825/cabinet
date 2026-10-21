@@ -3,6 +3,12 @@ import type {
   PageOrientation,
   PaperSize,
 } from "@/lib/ui/export-settings";
+import { renderChartStatic, resolveChartBatch } from "@/lib/charts/client";
+import { findChartMdx } from "@/lib/charts/mdx";
+import { parseChartSource } from "@/lib/charts/parse";
+import { chartTableRows } from "@/lib/charts/table";
+import { DEFAULT_CHART_HEIGHT } from "@/lib/charts/themes";
+import type { ChartInput } from "@/lib/charts/types";
 
 export const PRINT_ROOT_ID = "cabinet-pdf-print-root";
 export const PRINT_STYLE_ID = "cabinet-pdf-page-style";
@@ -17,6 +23,11 @@ export interface PreparedPrintExport {
   paperSize: PaperSize;
   orientation: Exclude<PageOrientation, "auto">;
   cleanup: () => void;
+}
+
+export interface PrintExportContext {
+  documentPath: string;
+  documentContent?: string;
 }
 
 export function printableWidthMm(paperSize: PaperSize): number {
@@ -94,9 +105,116 @@ async function waitForPrintAssets(root: HTMLElement): Promise<void> {
   ]);
 }
 
+async function replaceChartNodes(
+  clone: HTMLElement,
+  context: PrintExportContext | undefined,
+  printableWidthPx: number,
+  printableHeightPx: number,
+  blobUrls: string[],
+): Promise<void> {
+  const hosts = Array.from(clone.querySelectorAll<HTMLElement>("[data-cabinet-chart-source]"));
+  if (hosts.length === 0) return;
+  if (!context?.documentPath) {
+    throw new Error("Chart print export requires the document path");
+  }
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), 120_000);
+  try {
+    const entries = hosts.map((host) => {
+      const source = host.getAttribute("data-cabinet-chart-source") ?? "";
+      const format = host.getAttribute("data-cabinet-chart-format") ?? "fence";
+      let input: ChartInput | undefined;
+      let mdxHeight: number | undefined;
+      if (format === "mdx") {
+        const match = findChartMdx(source)[0];
+        if (match?.input && !match.error) {
+          input = match.input;
+          mdxHeight = match.height;
+        }
+      } else {
+        const parsed = parseChartSource(source);
+        if (parsed.ok) input = parsed.value;
+      }
+      if (!input) {
+        throw new Error(`Chart source is invalid: ${source.slice(0, 120)}`);
+      }
+      return { host, input, mdxHeight };
+    });
+    const snapshots = await resolveChartBatch(
+      context.documentPath,
+      entries.map((entry) => entry.input),
+      controller.signal,
+      context.documentContent,
+    );
+    const widthPx = Math.max(1, Math.floor(printableWidthPx));
+    for (const [index, entry] of entries.entries()) {
+      const chart = snapshots[index].chart;
+      const requestedHeight = entry.mdxHeight ?? chart.options?.height ?? DEFAULT_CHART_HEIGHT;
+      const heightPx = Math.max(60, Math.min(requestedHeight, Math.floor(printableHeightPx)));
+      const { bytes } = await renderChartStatic(
+        {
+          input: chart as ChartInput,
+          documentPath: context.documentPath,
+          format: "svg",
+          width: widthPx,
+          height: heightPx,
+          theme: "light",
+        },
+        controller.signal,
+      );
+      const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "image/svg+xml" }));
+      blobUrls.push(url);
+      const image = document.createElement("img");
+      image.src = url;
+      image.alt = chart.altText ?? chart.title ?? "chart";
+      image.style.width = "100%";
+      image.style.height = "auto";
+      image.style.display = "block";
+      const figure = document.createElement("figure");
+      figure.style.cssText =
+        "margin:0 0 12px;background:#ffffff;padding:8px;border-radius:4px;break-inside:avoid;page-break-inside:avoid";
+      figure.appendChild(image);
+      if (chart.caption) {
+        const caption = document.createElement("figcaption");
+        caption.textContent = chart.caption;
+        caption.style.cssText = "font-size:10pt;color:#6b7280;text-align:center;margin-top:4px";
+        figure.appendChild(caption);
+      }
+      const nodes: Node[] = [figure];
+      if (entry.host.querySelector("table")) {
+        const rows = chartTableRows(chart);
+        const table = document.createElement("table");
+        table.style.cssText = "border-collapse:collapse;font-size:9pt;margin:0 0 12px;width:100%";
+        const thead = table.createTHead();
+        const headRow = thead.insertRow();
+        for (const label of rows.header) {
+          const cell = document.createElement("th");
+          cell.textContent = label;
+          cell.style.cssText = "border:1px solid #e5e7eb;padding:2px 8px;text-align:left";
+          headRow.appendChild(cell);
+        }
+        const tbody = table.createTBody();
+        for (const row of rows.body) {
+          const tr = tbody.insertRow();
+          for (const value of row) {
+            const cell = tr.insertCell();
+            cell.textContent = value;
+            cell.style.cssText = "border:1px solid #e5e7eb;padding:2px 8px;text-align:left";
+          }
+        }
+        nodes.push(table);
+      }
+      entry.host.replaceChildren(...nodes);
+    }
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+
 export async function preparePrintExport(
   editor: HTMLElement,
-  settings: ExportSettings
+  settings: ExportSettings,
+  context?: PrintExportContext
 ): Promise<PreparedPrintExport> {
   document.getElementById(PRINT_ROOT_ID)?.remove();
   document.getElementById(PRINT_STYLE_ID)?.remove();
@@ -131,16 +249,25 @@ export async function preparePrintExport(
   document.body.appendChild(root);
   document.body.setAttribute("data-cabinet-pdf-export", "true");
 
+  const blobUrls: string[] = [];
   let cleaned = false;
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
+    for (const url of blobUrls) URL.revokeObjectURL(url);
     root.remove();
     style.remove();
     document.body.removeAttribute("data-cabinet-pdf-export");
   };
 
   try {
+    const paper = PAPER_DIMENSIONS_MM[settings.paperSize];
+    const printableWidthPx =
+      (((orientation === "landscape" ? paper.height : paper.width) - PRINT_MARGIN_MM * 2) / 25.4) * 96;
+    const printableHeightPx = (printableHeightMm(settings.paperSize, orientation) / 25.4) * 96;
+    if (clone.querySelector("[data-cabinet-chart-source]")) {
+      await replaceChartNodes(clone, context, printableWidthPx, printableHeightPx, blobUrls);
+    }
     await waitForPrintAssets(root);
     return { paperSize: settings.paperSize, orientation, cleanup };
   } catch (error) {

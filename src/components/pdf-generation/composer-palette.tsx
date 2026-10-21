@@ -78,7 +78,7 @@ export function ComposerPalette() {
     return CATEGORY_ORDER.map((cat) => ({
       cat,
       items: PDF_COMPONENTS.filter(
-        (c) => c.category === cat && (!q || c.label.toLowerCase().includes(q) || c.type.includes(q) || ({ callout: "alert", graph: "chart", image: "pdf image" }[c.type] ?? "").includes(q)),
+        (c) => c.category === cat && (!q || c.label.toLowerCase().includes(q) || c.type.includes(q) || ({ callout: "alert", image: "pdf image" }[c.type] ?? "").includes(q)),
       ),
     })).filter((g) => g.items.length > 0);
   }, [query]);

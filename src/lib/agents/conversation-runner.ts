@@ -300,6 +300,11 @@ function buildDocumentToolInstructions(): string[] {
     "Use `browser_download` or `browser_import_pdf` for public document URLs instead of relying on a clicked browser download. Authenticated, POST, blob, and click-only downloads are not supported. Report every saved path and any partial result.",
     "Browser tabs are shared with the user. Do not close tabs you did not open, use explicit tab ids, and confirm the user's intent before consequential submissions, purchases, messages, or account changes.",
     "Do not narrate browser commands or paste raw page observations, element references, JSON, or command output into the chat response. Use the tools internally, then answer only with the verified result, created paths, and any blocker.",
+    "For charts, use Cabinet version-1 chart JSON, not raw ECharts options or executable JavaScript. Supported types are bar, line, area, pie, donut, scatter, radar, heatmap, treemap and map. Local CSV, JSON and Markdown-table sources must stay in the document's authorized Cabinet room.",
+    "Use `cabinet-documents chart-create`, `chart-update`, `chart-data`, `chart-preview`, `chart-insert` and `chart-export` for chart workflows. Run `cabinet-documents --help` for JSON shapes and placement examples; do not guess unsupported fields or source bindings.",
+    "Before inserting a chart, run `cabinet-documents chart-inspect --path <document>` and use its revision and an explicit placement selector. Before updating a reusable chart, inspect its current revision. Never bypass a conflict or silently insert at a different location.",
+    "Preview the validated chart and inspect its resolved data before finalizing. Use `caption` for the visible caption and `altText` for accessibility. Markdown/MDX references can stay live; DOCX and PDF contain frozen chart images and data snapshots, not executing chart code.",
+    "Verify the requested document export, not just the standalone preview. Use `cabinet-documents export-markdown` for Markdown/MDX exports and the existing PDF-composition publish workflow for composition sources. Report every created or changed path, any export warnings, and checks blocked by unavailable tools.",
   ];
 }
 

@@ -67,6 +67,8 @@ const nextConfig: NextConfig = {
     // PDFCN/Takumi renderer — wasm-based, worker-only (server/documents).
     "takumi-pdf",
     "@takumi-rs/helpers",
+    "@resvg/resvg-wasm",
+    "mystmd",
   ],
   outputFileTracingIncludes: {
     "/*": [

@@ -40,7 +40,9 @@ import * as XLSX from "xlsx";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const CABINETAI_DIR = path.join(ROOT, "cabinetai");
-const STANDALONE = path.join(ROOT, ".next", "standalone");
+const STANDALONE = process.env.CABINET_TEST_STANDALONE_DIR?.trim()
+  ? path.resolve(process.env.CABINET_TEST_STANDALONE_DIR.trim())
+  : path.join(ROOT, ".next", "standalone");
 
 const TEST_VERSION = "0.0.0-bundletest";
 const APP_DIR = path.join(os.homedir(), ".cabinet", "app", `v${TEST_VERSION}`);
@@ -299,7 +301,7 @@ isoDir = fs.mkdtempSync(path.join(os.tmpdir(), "cabinet-doc-iso-"));
 const ISO_DIR = isoDir;
 const ISO_APP = path.join(ISO_DIR, "app");
 const ISO_DATA = path.join(ISO_DIR, "data");
-fs.cpSync(STANDALONE, ISO_APP, { recursive: true });
+fs.cpSync(STANDALONE, ISO_APP, { recursive: true, verbatimSymlinks: true });
 fs.mkdirSync(path.join(ISO_DATA, "Cabinet"), { recursive: true });
 
 const DOC_REQUIRED = [
@@ -317,6 +319,9 @@ const DOC_REQUIRED = [
   path.join("node_modules", "takumi-pdf", "pkg", "takumi_pdf_wasm_bg.wasm"),
   path.join("node_modules", "@embedpdf", "pdfium", "dist", "pdfium.wasm"),
   path.join("node_modules", "harfbuzzjs", "hb-subset.wasm"),
+  path.join("node_modules", "@resvg", "resvg-wasm", "index_bg.wasm"),
+  path.join("node_modules", "mystmd", "dist", "myst.cjs"),
+  path.join("documents", "charts", "chart-runtime.js"),
   "THIRD_PARTY_NOTICES.md",
 ];
 const docMissing = DOC_REQUIRED.filter((f) => !fs.existsSync(path.join(ISO_APP, f)));
@@ -670,6 +675,60 @@ if (status?.output?.stale !== false) {
   fail(`pdf-status not clean after publish: ${JSON.stringify(status).slice(0, 300)}`);
 }
 ok("pdf-new → pdf-render --publish --wait → pdf-status (stale:false)");
+
+step("charts: create, inspect, preview, insert and export from the isolated runtime...");
+const chartSpec = {
+  version: 1, type: "line", title: "Packaged revenue",
+  caption: "Captured quarterly revenue", altText: "Quarterly revenue in CHF",
+  data: { categories: ["Q1", "Q2"], series: [{ name: "CHF", values: [0, 155] }] },
+};
+docTool(["chart-create", "--path", "smoke.chart.json", "--spec", JSON.stringify(chartSpec)], "chart-create");
+const chartInspection = docTool(["chart-inspect", "--path", "smoke.chart.json"], "chart-inspect");
+const chartData = docTool(["chart-data", "--path", "smoke.chart.json"], "chart-data");
+if (!chartInspection.revision || chartData.table?.body?.[0]?.[1] !== "0") {
+  fail("isolated chart inspect/data did not preserve the zero value");
+}
+const preview = docTool(["chart-preview", "--path", "smoke.chart.json", "--format", "png", "--wait"], "chart-preview");
+if (!preview.chartArtifactKey) fail("isolated chart preview produced no artifact");
+fs.writeFileSync(path.join(ISO_CABINET, "chart-report.md"), "# Chart Report\n\n## Financial Summary\n\nSource data.\n");
+const reportInspection = docTool(["chart-inspect", "--path", "chart-report.md"], "chart report inspect");
+docTool([
+  "chart-insert", "--path", "chart-report.md", "--chart", "smoke.chart.json",
+  "--base-revision", reportInspection.revision, "--placement",
+  JSON.stringify({ kind: "heading", slug: "financial-summary" }),
+], "chart-insert");
+for (const format of ["svg", "png"]) {
+  docTool([
+    "chart-export", "--path", "smoke.chart.json", "--format", format,
+    "--dest", `chart-output.${format}`, "--wait",
+  ], `chart-export ${format}`);
+  const bytes = fs.readFileSync(path.join(ISO_CABINET, `chart-output.${format}`));
+  if (format === "svg" ? !bytes.toString("utf8").includes("<svg") : bytes.subarray(0, 4).toString("hex") !== "89504e47") {
+    fail(`isolated chart ${format} output is invalid`);
+  }
+}
+for (const format of ["html", "docx"]) {
+  const exported = docTool([
+    "export-markdown", "--path", "chart-report.md", "--format", format, "--data-tables", "--wait",
+  ], `chart document export ${format}`);
+  const response = await fetch(`http://127.0.0.1:${isoAppPort}/api/documents/exports/${exported.exportArtifactKey}`);
+  if (!response.ok) fail(`isolated chart ${format} download returned ${response.status}`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (format === "html") {
+    const html = bytes.toString("utf8");
+    if (!html.includes("data-cabinet-chart-payload") || !html.includes("data:image/svg+xml;base64,")) {
+      fail("isolated HTML export lacks chart runtime/data or static fallback");
+    }
+  } else {
+    const zip = await JSZip.loadAsync(bytes);
+    if (!zip.file("customXml/cabinetCharts.json")) fail("isolated DOCX export lacks snapshots");
+    const xml = await zip.file("word/document.xml").async("string");
+    if (!xml.includes("Quarterly revenue in CHF") || !xml.includes("Captured quarterly revenue")) {
+      fail("isolated DOCX export lost chart alt text or caption");
+    }
+  }
+}
+ok("isolated chart lifecycle, SVG/PNG artifacts and DOCX/offline HTML exports");
 
 step("documents: ocr capabilities...");
 const ocr = docTool(["ocr-capabilities"], "ocr-capabilities");

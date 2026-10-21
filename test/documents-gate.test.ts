@@ -19,6 +19,7 @@ import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
 import JSZip from 'jszip'
 import { PNG } from 'pngjs'
 import { PDFDocument, StandardFonts } from 'pdf-lib'
@@ -280,7 +281,8 @@ test('pdf2docx: digital-text pdf converts without ocr', async () => {
 
 test('assets: wasm and font metrics resolve outside the repo cwd', () => {
   const script = path.join(repoRoot, 'test/fixtures/documents/resolve-assets.ts')
-  const out = execFileSync('npx', ['tsx', script], {
+  const tsx = createRequire(import.meta.url).resolve('tsx/cli')
+  const out = execFileSync(process.execPath, [tsx, '--tsconfig', path.join(repoRoot, 'tsconfig.json'), script], {
     cwd: os.tmpdir(),
     encoding: 'utf8',
     timeout: 120_000,

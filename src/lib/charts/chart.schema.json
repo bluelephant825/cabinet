@@ -1,0 +1,1479 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://cabinet.local/schemas/chart.schema.json",
+  "title": "Cabinet chart specification (version 1)",
+  "description": "Portable, data-only chart definitions. This document captures the structural subset of the runtime validation in schema.ts that JSON Schema can express. Checks it cannot express remain runtime-only: series/category and indicator/value length agreement, per-indicator radar bounds, heatmap index bounds, ring closure, feature-name uniqueness, region-to-geometry membership, duplicate series names, total point counts, serialized byte caps, and dataSource query/binding names resolving against actual source columns.",
+  "oneOf": [
+    {
+      "$ref": "#/definitions/chartRef"
+    },
+    {
+      "$ref": "#/definitions/barChart"
+    },
+    {
+      "$ref": "#/definitions/lineChart"
+    },
+    {
+      "$ref": "#/definitions/areaChart"
+    },
+    {
+      "$ref": "#/definitions/pieChart"
+    },
+    {
+      "$ref": "#/definitions/donutChart"
+    },
+    {
+      "$ref": "#/definitions/scatterChart"
+    },
+    {
+      "$ref": "#/definitions/radarChart"
+    },
+    {
+      "$ref": "#/definitions/heatmapChart"
+    },
+    {
+      "$ref": "#/definitions/treemapChart"
+    },
+    {
+      "$ref": "#/definitions/mapChart"
+    }
+  ],
+  "definitions": {
+    "chartRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "src"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "src": {
+          "$ref": "#/definitions/relativePath"
+        }
+      }
+    },
+    "base": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "type": {
+          "enum": [
+            "bar",
+            "line",
+            "area",
+            "pie",
+            "donut",
+            "scatter",
+            "radar",
+            "heatmap",
+            "treemap",
+            "map"
+          ]
+        },
+        "data": {},
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "altText": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "options": {
+          "$ref": "#/definitions/options"
+        },
+        "advanced": {
+          "$ref": "#/definitions/advanced"
+        },
+        "dataSource": {
+          "$ref": "#/definitions/dataSource"
+        }
+      }
+    },
+    "relativePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000,
+      "pattern": "^(?!/|~|[a-zA-Z][a-zA-Z0-9+.-]*:)(?!.*//)(?!.*/$)[^\\\\\\u0000]+$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "point": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "nonNegativePoint": {
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "options": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "height": {
+          "type": "number",
+          "minimum": 120,
+          "maximum": 1600
+        },
+        "width": {
+          "type": "number",
+          "minimum": 160,
+          "maximum": 4096
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Za-z]{3}$"
+        },
+        "locale": {
+          "type": "string",
+          "maxLength": 35,
+          "pattern": "^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$"
+        },
+        "decimals": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "palette": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "pattern": "^#([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$"
+          }
+        },
+        "orientation": {
+          "enum": [
+            "vertical",
+            "horizontal"
+          ]
+        },
+        "stacked": {
+          "type": "boolean"
+        },
+        "legend": {
+          "enum": [
+            "bottom",
+            "right",
+            "none"
+          ]
+        },
+        "grid": {
+          "type": "boolean"
+        },
+        "labels": {
+          "type": "boolean"
+        },
+        "zoom": {
+          "type": "boolean"
+        },
+        "xTitle": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "yTitle": {
+          "type": "string",
+          "maxLength": 500
+        }
+      }
+    },
+    "advanced": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "grid": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "left": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 4096
+            },
+            "right": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 4096
+            },
+            "top": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 4096
+            },
+            "bottom": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 4096
+            },
+            "containLabel": {
+              "type": "boolean"
+            }
+          }
+        },
+        "xAxis": {
+          "$ref": "#/definitions/advancedAxis"
+        },
+        "yAxis": {
+          "$ref": "#/definitions/advancedAxis"
+        },
+        "legend": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "show": {
+              "type": "boolean"
+            },
+            "orient": {
+              "enum": [
+                "horizontal",
+                "vertical"
+              ]
+            }
+          }
+        },
+        "label": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "show": {
+              "type": "boolean"
+            },
+            "position": {
+              "enum": [
+                "top",
+                "bottom",
+                "left",
+                "right",
+                "inside"
+              ]
+            }
+          }
+        },
+        "dataZoom": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "start": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "end": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            }
+          }
+        },
+        "visualMap": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "min": {
+              "type": "number"
+            },
+            "max": {
+              "type": "number"
+            }
+          }
+        }
+      }
+    },
+    "advancedAxis": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "inverse": {
+          "type": "boolean"
+        }
+      }
+    },
+    "dataSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "path",
+        "bindings"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "csv",
+            "json",
+            "markdown-table"
+          ]
+        },
+        "path": {
+          "$ref": "#/definitions/relativePath"
+        },
+        "pointer": {
+          "type": "string",
+          "pattern": "^(?:$|/)"
+        },
+        "heading": {
+          "type": "string"
+        },
+        "tableIndex": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bindings": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 64,
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            ]
+          }
+        },
+        "query": {
+          "$ref": "#/definitions/chartQuery"
+        },
+        "geometry": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path"
+          ],
+          "properties": {
+            "path": {
+              "$ref": "#/definitions/relativePath"
+            },
+            "nameProperty": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            }
+          }
+        }
+      }
+    },
+    "chartQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "select": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/definitions/name"
+          }
+        },
+        "filter": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "column",
+              "op"
+            ],
+            "properties": {
+              "column": {
+                "$ref": "#/definitions/name"
+              },
+              "op": {
+                "enum": [
+                  "eq",
+                  "ne",
+                  "lt",
+                  "lte",
+                  "gt",
+                  "gte",
+                  "in",
+                  "isNull"
+                ]
+              },
+              "as": {
+                "enum": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              },
+              "value": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 20000
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "array",
+                    "maxItems": 1000,
+                    "items": {
+                      "type": [
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "groupBy": {
+          "type": "array",
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/definitions/name"
+          }
+        },
+        "aggregates": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "op",
+              "as"
+            ],
+            "properties": {
+              "op": {
+                "enum": [
+                  "sum",
+                  "count",
+                  "min",
+                  "max",
+                  "mean"
+                ]
+              },
+              "column": {
+                "$ref": "#/definitions/name"
+              },
+              "as": {
+                "$ref": "#/definitions/name"
+              }
+            }
+          }
+        },
+        "sort": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "column",
+              "direction"
+            ],
+            "properties": {
+              "column": {
+                "$ref": "#/definitions/name"
+              },
+              "direction": {
+                "enum": [
+                  "asc",
+                  "desc"
+                ]
+              },
+              "as": {
+                "enum": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              }
+            }
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50000
+        }
+      }
+    },
+    "categorySeries": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "values"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/point"
+          }
+        }
+      }
+    },
+    "categoryData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "categories",
+        "series"
+      ],
+      "properties": {
+        "categories": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/name"
+          },
+          "uniqueItems": true
+        },
+        "series": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/definitions/categorySeries"
+          }
+        }
+      }
+    },
+    "pieData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "categories",
+        "series"
+      ],
+      "properties": {
+        "categories": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/name"
+          },
+          "uniqueItems": true
+        },
+        "series": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "values"
+            ],
+            "properties": {
+              "name": {
+                "$ref": "#/definitions/name"
+              },
+              "values": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/definitions/nonNegativePoint"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "scatterData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "series"
+      ],
+      "properties": {
+        "series": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "points"
+            ],
+            "properties": {
+              "name": {
+                "$ref": "#/definitions/name"
+              },
+              "points": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "items": {
+                    "type": "number"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "radarData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "indicators",
+        "series"
+      ],
+      "properties": {
+        "indicators": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "max"
+            ],
+            "properties": {
+              "name": {
+                "$ref": "#/definitions/name"
+              },
+              "max": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            }
+          }
+        },
+        "series": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "values"
+            ],
+            "properties": {
+              "name": {
+                "$ref": "#/definitions/name"
+              },
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "heatmapData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "xCategories",
+        "yCategories",
+        "values"
+      ],
+      "properties": {
+        "xCategories": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/name"
+          },
+          "uniqueItems": true
+        },
+        "yCategories": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/name"
+          },
+          "uniqueItems": true
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "number"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "treeDatum": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "value"
+          ]
+        },
+        {
+          "required": [
+            "children"
+          ]
+        }
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "value": {
+          "type": "number",
+          "minimum": 0
+        },
+        "children": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/treeDatum"
+          }
+        }
+      }
+    },
+    "treemapData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "nodes"
+      ],
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/treeDatum"
+          }
+        }
+      }
+    },
+    "position": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "number"
+      }
+    },
+    "rings": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "array",
+        "minItems": 4,
+        "items": {
+          "$ref": "#/definitions/position"
+        }
+      }
+    },
+    "polygons": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/definitions/rings"
+      }
+    },
+    "mapData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "regions",
+        "geometry"
+      ],
+      "properties": {
+        "regions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "value"
+            ],
+            "properties": {
+              "name": {
+                "$ref": "#/definitions/name"
+              },
+              "value": {
+                "$ref": "#/definitions/point"
+              }
+            }
+          }
+        },
+        "geometry": {
+          "type": "object",
+          "required": [
+            "type",
+            "features"
+          ],
+          "properties": {
+            "type": {
+              "const": "FeatureCollection"
+            },
+            "features": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "type",
+                  "geometry",
+                  "properties"
+                ],
+                "properties": {
+                  "type": {
+                    "const": "Feature"
+                  },
+                  "properties": {
+                    "type": "object",
+                    "minProperties": 1
+                  },
+                  "geometry": {
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "coordinates"
+                    ],
+                    "properties": {
+                      "type": {
+                        "enum": [
+                          "Polygon",
+                          "MultiPolygon"
+                        ]
+                      }
+                    },
+                    "allOf": [
+                      {
+                        "if": {
+                          "properties": {
+                            "type": {
+                              "const": "Polygon"
+                            }
+                          }
+                        },
+                        "then": {
+                          "properties": {
+                            "coordinates": {
+                              "$ref": "#/definitions/rings"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "type": {
+                              "const": "MultiPolygon"
+                            }
+                          }
+                        },
+                        "then": {
+                          "properties": {
+                            "coordinates": {
+                              "$ref": "#/definitions/polygons"
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "nameProperty": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        }
+      }
+    },
+    "barChart": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/base"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "bar"
+            },
+            "data": {
+              "$ref": "#/definitions/categoryData"
+            },
+            "dataSource": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/dataSource"
+                },
+                {
+                  "not": {
+                    "required": [
+                      "geometry"
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "oneOf": [
+            {
+              "required": [
+                "data"
+              ]
+            },
+            {
+              "required": [
+                "dataSource"
+              ]
+            }
+          ],
+          "not": {
+            "required": [
+              "data",
+              "dataSource"
+            ]
+          }
+        }
+      ]
+    },
+    "lineChart": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/base"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "line"
+            },
+            "data": {
+              "$ref": "#/definitions/categoryData"
+            },
+            "dataSource": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/dataSource"
+                },
+                {
+                  "not": {
+                    "required": [
+                      "geometry"
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "oneOf": [
+            {
+              "required": [
+                "data"
+              ]
+            },
+            {
+              "required": [
+                "dataSource"
+              ]
+            }
+          ],
+          "not": {
+            "required": [
+              "data",
+              "dataSource"
+            ]
+          }
+        }
+      ]
+    },
+    "areaChart": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/base"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "area"
+            },
+            "data": {
+              "$ref": "#/definitions/categoryData"
+            },
+            "dataSource": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/dataSource"
+                },
+                {
+                  "not": {
+                    "required": [
+                      "geometry"
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "oneOf": [
+            {
+              "required": [
+                "data"
+              ]
+            },
+            {
+              "required": [
+                "dataSource"
+              ]
+            }
+          ],
+          "not": {
+            "required": [
+              "data",
+              "dataSource"
+            ]
+          }
+        }
+      ]
+    },
+    "pieChart": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/base"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "pie"
+            },
+            "data": {
+              "$ref": "#/definitions/pieData"
+            },
+            "dataSource": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/dataSource"
+                },
+                {
+                  "not": {
+                    "required": [
+                      "geometry"
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "oneOf": [
+            {
+              "required": [
+                "data"
+              ]
+            },
+            {
+              "required": [
+                "dataSource"
+              ]
+            }
+          ],
+          "not": {
+            "required": [
+              "data",
+              "dataSource"
+            ]
+          }
+        }
+      ]
+    },
+    "donutChart": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/base"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "donut"
+            },
+            "data": {
+              "$ref": "#/definitions/pieData"
+            },
+            "dataSource": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/dataSource"
+                },
+                {
+                  "not": {
+                    "required": [
+                      "geometry"
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "oneOf": [
+            {
+              "required": [
+                "data"
+              ]
+            },
+            {
+              "required": [
+                "dataSource"
+              ]
+            }
+          ],
+          "not": {
+            "required": [
+              "data",
+              "dataSource"
+            ]
+          }
+        }
+      ]
+    },
+    "scatterChart": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/base"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "scatter"
+            },
+            "data": {
+              "$ref": "#/definitions/scatterData"
+            },
+            "dataSource": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/dataSource"
+                },
+                {
+                  "not": {
+                    "required": [
+                      "geometry"
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "oneOf": [
+            {
+              "required": [
+                "data"
+              ]
+            },
+            {
+              "required": [
+                "dataSource"
+              ]
+            }
+          ],
+          "not": {
+            "required": [
+              "data",
+              "dataSource"
+            ]
+          }
+        }
+      ]
+    },
+    "radarChart": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/base"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "radar"
+            },
+            "data": {
+              "$ref": "#/definitions/radarData"
+            },
+            "dataSource": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/dataSource"
+                },
+                {
+                  "not": {
+                    "required": [
+                      "geometry"
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "oneOf": [
+            {
+              "required": [
+                "data"
+              ]
+            },
+            {
+              "required": [
+                "dataSource"
+              ]
+            }
+          ],
+          "not": {
+            "required": [
+              "data",
+              "dataSource"
+            ]
+          }
+        }
+      ]
+    },
+    "heatmapChart": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/base"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "heatmap"
+            },
+            "data": {
+              "$ref": "#/definitions/heatmapData"
+            },
+            "dataSource": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/dataSource"
+                },
+                {
+                  "not": {
+                    "required": [
+                      "geometry"
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "oneOf": [
+            {
+              "required": [
+                "data"
+              ]
+            },
+            {
+              "required": [
+                "dataSource"
+              ]
+            }
+          ],
+          "not": {
+            "required": [
+              "data",
+              "dataSource"
+            ]
+          }
+        }
+      ]
+    },
+    "treemapChart": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/base"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "treemap"
+            },
+            "data": {
+              "$ref": "#/definitions/treemapData"
+            },
+            "dataSource": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/dataSource"
+                },
+                {
+                  "not": {
+                    "required": [
+                      "geometry"
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "oneOf": [
+            {
+              "required": [
+                "data"
+              ]
+            },
+            {
+              "required": [
+                "dataSource"
+              ]
+            }
+          ],
+          "not": {
+            "required": [
+              "data",
+              "dataSource"
+            ]
+          }
+        }
+      ]
+    },
+    "mapChart": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/base"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "map"
+            },
+            "data": {
+              "$ref": "#/definitions/mapData"
+            },
+            "dataSource": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/dataSource"
+                },
+                {
+                  "required": [
+                    "geometry"
+                  ]
+                }
+              ]
+            }
+          },
+          "oneOf": [
+            {
+              "required": [
+                "data"
+              ]
+            },
+            {
+              "required": [
+                "dataSource"
+              ]
+            }
+          ],
+          "not": {
+            "required": [
+              "data",
+              "dataSource"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

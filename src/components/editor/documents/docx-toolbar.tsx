@@ -7,12 +7,14 @@
  * vendored.
  */
 import type { Editor } from "@tiptap/core";
-import { useRef } from "react";
+import type { Node as PmNode } from "@tiptap/pm/model";
+import { useEffect, useRef, useState } from "react";
 import {
   AlignCenter,
   AlignJustify,
   AlignLeft,
   AlignRight,
+  BarChart3,
   Bold,
   Image as ImageIcon,
   Italic,
@@ -50,8 +52,10 @@ import {
   applyParagraphAttrs,
   applyParagraphStyle,
   changeIndent,
+  chartDataTablePmNodes,
   insertBreak,
   insertHorizontalRule,
+  imageBlockJson,
   insertImageBlock,
   insertTable,
   lineSpacingPatch,
@@ -75,8 +79,38 @@ import {
   type StyleEntry,
 } from "./docx-toolbar-commands";
 import { readImageFile } from "./docx-image-file";
+import { ChartEditor } from "@/components/charts/chart-editor";
+import { createChartSpec } from "@/lib/charts/templates";
+import { chartPresentation } from "@/lib/charts/presentation";
+import { chartTableRows } from "@/lib/charts/table";
+import type { ChartInput } from "@/lib/charts/types";
+import {
+  DocxChartInsertError,
+  docxChartAvailableWidth,
+  nextDocxChartAttempt,
+  runDocxChartInsert,
+  type DocxChartAttempt,
+  type DocxChartSection,
+} from "./docx-chart-insert";
 
 const FONT_SIZES_PT = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72];
+
+function docxIndexAtAnchor(doc: PmNode, pos: number): number | null {
+  let containing: number | null = null;
+  let prior: number | null = null;
+  let next: number | null = null;
+  doc.forEach((node, offset) => {
+    const idx = typeof node.attrs?.docxIndex === "number" ? node.attrs.docxIndex as number : null;
+    if (offset + node.nodeSize <= pos) {
+      if (idx != null) prior = idx;
+    } else if (offset <= pos) {
+      if (idx != null) containing = idx;
+    } else if (next == null && idx != null) {
+      next = idx;
+    }
+  });
+  return containing ?? prior ?? next;
+}
 
 type UpstreamLang = Parameters<typeof fontFamiliesFor>[0];
 function upstreamLang(locale: string | undefined): UpstreamLang {
@@ -147,6 +181,8 @@ export function DocxToolbar({
   tableOpen,
   onToggleTable,
   styleEntries,
+  virtualPath,
+  sections,
 }: {
   editor: Editor | null;
   readOnly: boolean;
@@ -170,9 +206,25 @@ export function DocxToolbar({
   onToggleTable?: () => void;
   /** Gallery paragraph styles of the document (listParagraphStyles). */
   styleEntries?: readonly StyleEntry[];
+  virtualPath?: string;
+  sections?: readonly DocxChartSection[];
 }) {
   const { t, locale } = useLocale();
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const [chartDraft, setChartDraft] = useState<ChartInput | null>(null);
+  const [chartBusy, setChartBusy] = useState(false);
+  const [chartTable, setChartTable] = useState(false);
+  const chartAnchorRef = useRef<{ at: number; doc: unknown; docxIndex: number | null } | null>(null);
+  const chartAttemptRef = useRef<DocxChartAttempt | null>(null);
+  const chartAbortRef = useRef<AbortController | null>(null);
+  useEffect(
+    () => () => {
+      chartAbortRef.current?.abort();
+      chartAttemptRef.current = null;
+      chartAnchorRef.current = null;
+    },
+    [editor, virtualPath],
+  );
   const fs = formatState;
   const disabled = readOnly || !editor;
   const act = (fn: (e: Editor) => boolean | void) => () => {
@@ -220,6 +272,116 @@ export function DocxToolbar({
     if (next == null) return;
     const href = next.trim();
     setLink(editor, href === "" ? null : href);
+  };
+
+  const openChartInsert = () => {
+    if (!editor || !virtualPath) return;
+    const { doc, selection } = editor.state;
+    const at = selection.$from.depth >= 1 ? selection.$from.after(1) : doc.content.size;
+    chartAnchorRef.current = { at, doc, docxIndex: docxIndexAtAnchor(doc, at) };
+    setChartDraft((draft) => draft ?? (createChartSpec("bar") as ChartInput));
+  };
+
+  const applyChartInsert = async (input: ChartInput) => {
+    if (!editor || !virtualPath || chartBusy) return;
+    const ed = editor;
+    const docPath = virtualPath;
+    let anchor = chartAnchorRef.current;
+    if (!anchor || anchor.doc !== ed.state.doc) {
+      const { doc, selection } = ed.state;
+      const at = selection.$from.depth >= 1 ? selection.$from.after(1) : doc.content.size;
+      anchor = { at, doc, docxIndex: docxIndexAtAnchor(doc, at) };
+      chartAnchorRef.current = anchor;
+    }
+    const captured = anchor;
+    setChartBusy(true);
+    const controller = new AbortController();
+    chartAbortRef.current = controller;
+    const attempt = nextDocxChartAttempt(
+      chartAttemptRef.current,
+      input,
+      docPath,
+      docxChartAvailableWidth(sections, captured.docxIndex),
+    );
+    chartAttemptRef.current = attempt;
+    try {
+      const availableWidth = docxChartAvailableWidth(sections, captured.docxIndex);
+      await runDocxChartInsert({
+        input,
+        documentPath: docPath,
+        availableWidth,
+        signal: controller.signal,
+        attempt,
+        onLateAsset: (assetPath) => {
+          window.alert(t("docxEditor:tbChartAssetSaved", { path: assetPath }));
+        },
+        isCurrent: () =>
+          !controller.signal.aborted
+          && chartAbortRef.current === controller
+          && ed.state.doc === captured.doc,
+        buildNodes: (prepared) => {
+          const presentation = chartPresentation(prepared.snapshot.chart);
+          let binary = "";
+          for (let offset = 0; offset < prepared.bytes.length; offset += 0x8000) {
+            binary += String.fromCharCode(...prepared.bytes.subarray(offset, offset + 0x8000));
+          }
+          const node = imageBlockJson(
+            `data:image/png;base64,${btoa(binary)}`,
+            { widthPx: prepared.width, heightPx: prepared.height },
+            presentation.altText,
+          );
+          if (!node) {
+            throw new DocxChartInsertError("Could not build the chart image block", {
+              assetPath: prepared.assetPath,
+              createdPath: prepared.createdPath,
+            });
+          }
+          const content: Record<string, unknown>[] = [node];
+          if (presentation.caption) {
+            content.push({
+              type: "docParagraph",
+              content: [{ type: "text", text: presentation.caption }],
+            });
+          }
+          if (chartTable) {
+            content.push(...chartDataTablePmNodes(chartTableRows(prepared.snapshot.chart)));
+          }
+          if (captured.at >= ed.state.doc.content.size) content.push({ type: "docParagraph" });
+          return content;
+        },
+        apply: (_prepared, nodes) => {
+          const ok = ed.chain().focus().insertContentAt(captured.at, nodes).run();
+          if (!ok) {
+            throw new DocxChartInsertError("Chart insertion into the document failed");
+          }
+        },
+      });
+      if (!controller.signal.aborted && chartAbortRef.current === controller) {
+        setChartDraft(null);
+        chartAttemptRef.current = null;
+        chartAnchorRef.current = null;
+      }
+    } catch (err) {
+      const assetPath = (err instanceof DocxChartInsertError
+        ? err.assetPath ?? err.createdPath
+        : undefined) ?? attempt.assetPath;
+      const message = err instanceof Error ? err.message : t("docxEditor:tbChartInsertFailed");
+      if (controller.signal.aborted) {
+        if (assetPath) window.alert(t("docxEditor:tbChartAssetSaved", { path: assetPath }));
+      } else if (chartAbortRef.current === controller) {
+        setChartDraft(input);
+        window.alert(
+          assetPath
+            ? `${message}. ${t("docxEditor:tbChartAssetSaved", { path: assetPath })}`
+            : message,
+        );
+      }
+    } finally {
+      if (chartAbortRef.current === controller) {
+        setChartBusy(false);
+        chartAbortRef.current = null;
+      }
+    }
   };
 
   return (
@@ -634,6 +796,16 @@ export function DocxToolbar({
             e.target.value = "";
           }}
         />
+        {virtualPath ? (
+          <ToolButton
+            testId="docx-tb-chart"
+            title={t("docxEditor:tbInsertChart")}
+            disabled={disabled || chartBusy}
+            onClick={openChartInsert}
+          >
+            <BarChart3 size={14} />
+          </ToolButton>
+        ) : null}
         <ToolButton
           testId="docx-tb-table-insert"
           title={t("docxEditor:tbInsertTable")}
@@ -727,6 +899,30 @@ export function DocxToolbar({
           {dirty ? <span className="doc-frame-dirty" aria-hidden="true" /> : null}
         </button>
       </div>
+      {chartDraft ? (
+        <div className="doc-frame-chart-dialog" data-testid="docx-tb-chart-dialog">
+          <ChartEditor
+            value={chartDraft}
+            documentPath={virtualPath}
+            onApply={(value) => void applyChartInsert(value)}
+            onCancel={() => {
+              chartAbortRef.current?.abort();
+              setChartDraft(null);
+              chartAttemptRef.current = null;
+              chartAnchorRef.current = null;
+            }}
+          />
+          <label className="doc-frame-chart-table-option" data-testid="docx-tb-chart-table-option">
+            <input
+              type="checkbox"
+              checked={chartTable}
+              disabled={chartBusy}
+              onChange={(e) => setChartTable(e.target.checked)}
+            />
+            {t("docxEditor:tbChartIncludeDataTable")}
+          </label>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import { cleanupIsolatedDocumentData, isolatedDocumentDataRoot } from "./support/isolated-document-data";
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -32,8 +33,17 @@ test.before(async () => {
 });
 
 test.after(async () => {
-  await new Promise((r) => server.close(r));
-  await service.shutdown();
+  try {
+    await new Promise((r) => server.close(r));
+    await service.shutdown();
+  } finally {
+    await cleanupIsolatedDocumentData();
+  }
+});
+
+test("document HTTP fixtures use only the test-owned Cabinet root", () => {
+  const relative = path.relative(isolatedDocumentDataRoot, DATA_DIR);
+  assert.ok(relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 });
 
 const auth = (extra?: Record<string, string>) => ({
@@ -245,4 +255,122 @@ test("POST /documents/recovery/restore round-trip via HTTP", async () => {
   assert.equal(restoreRes.status, 200);
   const body = await restoreRes.json();
   assert.equal(body.revision, revisionOf(v0));
+});
+
+test("charts: POST resolve returns a snapshot; artifact + snapshot endpoints guard keys", async () => {
+  await writeFixture("http/chart-doc.mdx", Buffer.from("# Doc\n"));
+  const spec = {
+    version: 1,
+    type: "bar",
+    data: { categories: ["A"], series: [{ name: "s", values: [1] }] },
+  };
+  const res = await fetch(`${base}/documents/charts/resolve`, {
+    method: "POST",
+    headers: auth({ "content-type": "application/json" }),
+    body: JSON.stringify({ input: spec, documentPath: "http/chart-doc.mdx" }),
+  });
+  assert.equal(res.status, 200);
+  const snap = await res.json();
+  assert.equal(snap.version, 1);
+  assert.equal(snap.engine.id, "echarts");
+  assert.equal(snap.engine.version, "6.1.0");
+  assert.equal(snap.id.length, 64);
+  assert.deepEqual(snap.sources, []);
+
+  const missing = await fetch(`${base}/documents/charts/resolve`, {
+    method: "POST",
+    headers: auth({ "content-type": "application/json" }),
+    body: JSON.stringify({ input: spec, documentPath: "http/nope.mdx" }),
+  });
+  assert.equal(missing.status, 404);
+
+  const badKey = await fetch(`${base}/documents/charts/artifacts/zzz`, { headers: auth() });
+  assert.equal(badKey.status, 422);
+  const missKey = await fetch(`${base}/documents/charts/artifacts/${"a".repeat(64)}`, { headers: auth() });
+  assert.equal(missKey.status, 404);
+  const missSnap = await fetch(`${base}/documents/charts/artifacts/${"a".repeat(64)}/snapshot`, { headers: auth() });
+  assert.equal(missSnap.status, 404);
+  const noAuthArtifact = await fetch(`${base}/documents/charts/artifacts/${"a".repeat(64)}`);
+  assert.equal(noAuthArtifact.status, 401);
+});
+
+test("charts: trailing segments are 404 and oversized bodies are 413 without draining", async () => {
+  const extra = await fetch(`${base}/documents/charts/resolve/extra`, {
+    method: "POST",
+    headers: auth({ "content-type": "application/json" }),
+    body: "{}",
+  });
+  assert.equal(extra.status, 404);
+  const junk = await fetch(`${base}/documents/charts/artifacts/${"a".repeat(64)}/junk`, {
+    headers: auth(),
+  });
+  assert.equal(junk.status, 404);
+  const deep = await fetch(`${base}/documents/charts/artifacts/${"a".repeat(64)}/snapshot/x`, {
+    headers: auth(),
+  });
+  assert.equal(deep.status, 404);
+  const big = Buffer.alloc(8 * 1024 * 1024 + 16, 0x61);
+  const res = await fetch(`${base}/documents/charts/resolve`, {
+    method: "POST",
+    headers: auth({ "content-type": "application/json" }),
+    body: big,
+  });
+  assert.equal(res.status, 413);
+  const body = await res.json();
+  assert.equal(body.code, "too-large");
+});
+
+test("exports: GET /documents/exports/:key/snapshots returns the manifest and guards keys", async () => {
+  await writeFixture("http/exp-doc.md", Buffer.from([
+    "# Export",
+    "",
+    "```echarts",
+    '{"version":1,"type":"bar","title":"Http","data":{"categories":["A"],"series":[{"name":"s","values":[1]}]}}',
+    "```",
+  ].join("\n")));
+  const start = await fetch(`${base}/documents/export-markdown`, {
+    method: "POST",
+    headers: auth({ "content-type": "application/json" }),
+    body: JSON.stringify({
+      documentPath: "http/exp-doc.md",
+      format: "html",
+      paperSize: "a4",
+      orientation: "auto",
+    }),
+  });
+  assert.equal(start.status, 200);
+  const { jobId } = await start.json() as { jobId: string };
+  const deadline = Date.now() + 120_000;
+  let job: { status: string; result?: { exportArtifactKey?: string; exportSnapshotKey?: string } };
+  for (;;) {
+    const poll = await fetch(`${base}/documents/jobs/${jobId}`, { headers: auth() });
+    job = await poll.json() as typeof job;
+    if (["done", "failed", "cancelled"].includes(job.status)) break;
+    assert.ok(Date.now() < deadline, "export job timed out");
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  assert.equal(job.status, "done");
+  const key = job.result?.exportSnapshotKey;
+  assert.equal(typeof key, "string");
+  assert.equal(key, job.result?.exportArtifactKey);
+
+  const snapRes = await fetch(`${base}/documents/exports/${key}/snapshots`, { headers: auth() });
+  assert.equal(snapRes.status, 200);
+  const manifest = await snapRes.json() as {
+    version: number;
+    snapshots: Record<string, { chart: { title?: string } }>;
+  };
+  assert.equal(manifest.version, 1);
+  assert.equal(manifest.snapshots["chart-0"].chart.title, "Http");
+
+  const missing = await fetch(
+    `${base}/documents/exports/${"c".repeat(32)}/snapshots`, { headers: auth() },
+  );
+  assert.equal(missing.status, 404);
+  const badKey = await fetch(`${base}/documents/exports/zzz/snapshots`, { headers: auth() });
+  assert.equal(badKey.status, 404);
+  const extra = await fetch(`${base}/documents/exports/${key}/snapshots/x`, { headers: auth() });
+  assert.equal(extra.status, 405);
+  const noAuth = await fetch(`${base}/documents/exports/${key}/snapshots`);
+  assert.equal(noAuth.status, 401);
 });

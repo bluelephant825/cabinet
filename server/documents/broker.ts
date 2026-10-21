@@ -51,11 +51,14 @@ export interface DocumentJob {
   createdAt: Date;
   /** Set when a worker is actively running this job (cancel kills it). */
   worker?: WorkerHandle;
+  /** Set while the job performs its atomic commit: cancel is refused. */
+  committing?: boolean;
   outputPaths?: string[];
 }
 
 interface PendingRequest {
   id: number;
+  op: string;
   resolve: (v: unknown) => void;
   reject: (e: unknown) => void;
   job?: DocumentJob;
@@ -221,6 +224,9 @@ export class DocumentBroker {
     if (job.status === "done" || job.status === "failed" || job.status === "cancelled") {
       return this.jobInfo(jobId);
     }
+    if (job.committing) {
+      return this.jobInfo(jobId);
+    }
     job.status = "cancelled";
     job.error = { code: "cancelled", message: "Cancelled" };
     this.onJobChange?.(job);
@@ -286,6 +292,7 @@ export class DocumentBroker {
     const child = spawn(process.execPath, argv, {
       stdio: ["pipe", "pipe", "inherit"],
       env: { ...process.env, CABINET_DOC_WORKER: "1" },
+      detached: process.platform !== "win32",
     });
     const handle: WorkerHandle = {
       child,
@@ -317,6 +324,8 @@ export class DocumentBroker {
       if (!req) return;
       handle.pending.delete(msg.id);
       if (handle.pending.size === 0) handle.busy = false;
+      if (req.job) req.job.worker = undefined;
+      if (req.op === "documentExport") killWorker(handle, this.workers);
       if (msg.ok) req.resolve(msg.result);
       else req.reject(new DocumentError(msg.error?.code ?? "worker-failed", msg.error?.message ?? "Worker error", msg.error?.details));
       this.drainQueue();
@@ -332,6 +341,7 @@ export class DocumentBroker {
 
   private failWorkerPending(handle: WorkerHandle): void {
     for (const req of handle.pending.values()) {
+      if (req.job) req.job.worker = undefined;
       if (req.job && req.job.status !== "cancelled") {
         req.job.status = "failed";
         req.job.error = { code: "worker-failed", message: "Document worker exited unexpectedly" };
@@ -351,7 +361,7 @@ export class DocumentBroker {
     }
     worker.busy = true;
     const id = this.nextRequestId++;
-    worker.pending.set(id, { id, resolve: call.resolve, reject: call.reject, job: call.job });
+    worker.pending.set(id, { id, op: call.op, resolve: call.resolve, reject: call.reject, job: call.job });
     worker.child.stdin!.write(`${JSON.stringify({ id, op: call.op, args: call.args })}\n`);
   }
 
@@ -376,16 +386,77 @@ export class DocumentBroker {
         const exited = new Promise<void>((r) => w.child.once("exit", () => r()));
         w.child.kill("SIGTERM");
         await Promise.race([exited, new Promise<void>((r) => setTimeout(r, 3000))]);
-        if (w.child.exitCode === null) w.child.kill("SIGKILL");
+        killWorkerProcessGroup(w.child);
       }),
     );
     this.workers = [];
   }
 }
 
+function killWorkerProcessGroup(child: ChildProcess): void {
+  const pid = child.pid;
+  if (typeof pid !== "number" || pid <= 0) return;
+  if (process.platform === "win32") {
+    void killWindowsWorkerTree(child, pid);
+    return;
+  }
+  try {
+    process.kill(-pid, "SIGKILL");
+    return;
+  } catch {
+    /* group already gone — fall back to the worker pid */
+  }
+  try {
+    child.kill("SIGKILL");
+  } catch {
+    /* already exited */
+  }
+}
+
+async function killWindowsWorkerTree(child: ChildProcess, pid: number): Promise<void> {
+  const taskkill = path.join(
+    process.env.SystemRoot ?? "C:\\Windows",
+    "System32",
+    "taskkill.exe",
+  );
+  const killed = await new Promise<boolean>((resolve) => {
+    let proc: ChildProcess;
+    try {
+      proc = spawn(taskkill, ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
+    } catch {
+      resolve(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        /* taskkill may already be gone */
+      }
+      resolve(false);
+    }, 5_000);
+    timer.unref?.();
+    proc.once("error", () => {
+      clearTimeout(timer);
+      resolve(false);
+    });
+    proc.once("exit", (code) => {
+      clearTimeout(timer);
+      resolve(code === 0);
+    });
+  });
+  if (!killed) {
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      /* already exited */
+    }
+  }
+}
+
 function killWorker(handle: WorkerHandle, pool: WorkerHandle[]): void {
   handle.rl.close();
-  if (handle.child.exitCode === null && !handle.child.killed) handle.child.kill("SIGKILL");
+  killWorkerProcessGroup(handle.child);
   const i = pool.indexOf(handle);
   if (i >= 0) pool.splice(i, 1);
 }

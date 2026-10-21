@@ -10,7 +10,7 @@ if (typeof window !== "undefined") {
   loader.config({ paths: { vs: "/monaco/vs" } });
 }
 
-import { Asterisk, Sparkles, Loader2, FilePlus, Lock } from "lucide-react";
+import { Asterisk, Loader2, FilePlus, Lock } from "lucide-react";
 import { editorExtensions } from "./extensions";
 import { EditorToolbar } from "./editor-toolbar";
 import { SlashCommands } from "./slash-commands";
@@ -35,7 +35,6 @@ import {
 } from "@/lib/markdown/frontmatter-text";
 import { slugifyPageName } from "@/lib/markdown/wiki-links";
 import { detectEmbed } from "@/lib/embeds/detect";
-import { stripImportsAndWrappers } from "@/lib/mdx/live-code-strip";
 import { openUrlInAppropriateContext } from "@/lib/runtime/open-url";
 import { cellAround, isInTable } from "@tiptap/pm/tables";
 import type { TreeNode, FrontMatter } from "@/types";
@@ -59,17 +58,6 @@ async function uploadFile(pagePath: string, file: File): Promise<string | null> 
   } catch {
     return null;
   }
-}
-
-/**
- * Heuristic: text looks like a React/JSX snippet copied from docs when it
- * contains `import` statements AND JSX angle-bracket tags. This avoids false
- * positives on plain HTML or regular code pastes.
- */
-function looksLikeJsxWithImports(text: string): boolean {
-  const hasImport = /^\s*import\s+/m.test(text);
-  const hasJsxTag = /<[A-Z][A-Za-z0-9]*[\s/>]/.test(text);
-  return hasImport && hasJsxTag;
 }
 
 const WIDE_MODE_KEY = "kb-editor-wide-mode";
@@ -494,16 +482,6 @@ export function KBEditor() {
               editor.commands.setEmbed({ url: text });
               return true;
             }
-          }
-        }
-
-        // 3. JSX paste — auto-convert code with JSX tags + imports to a live
-        //    code block. This catches copy-pasted chart examples from docs.
-        if (text && editor && looksLikeJsxWithImports(text)) {
-          const stripped = stripImportsAndWrappers(text);
-          if (stripped.trim()) {
-            editor.commands.insertLiveCodeBlock({ code: stripped.trim() });
-            return true;
           }
         }
 

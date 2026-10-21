@@ -45,7 +45,7 @@ function collect(dir) {
   }
 }
 
-const child = spawn("npx", ["tsx", "--test", ...testFiles, ...process.argv.slice(2)], {
+const child = spawn("npx", ["tsx", "--test", ...process.argv.slice(2), ...testFiles], {
   cwd: repoRoot,
   stdio: "inherit",
   env: { ...process.env, CABINET_DATA_DIR: dataDir },

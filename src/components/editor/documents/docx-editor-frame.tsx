@@ -125,6 +125,7 @@ export default function DocxEditorFrame() {
     bridge: null as ReturnType<typeof createFrameBridge> | null,
     init: null as InitMsg | null,
     blocks: [] as unknown[],
+    sections: [] as unknown[],
     revision: "",
     dirty: false,
     dirtyGeneration: 0,
@@ -175,6 +176,7 @@ export default function DocxEditorFrame() {
       sessionId: init.sessionId,
     });
     s.blocks = model.blocks;
+    s.sections = model.sections;
     s.comments = model.comments ?? [];
     s.commentsChanged = false;
     setComments(s.comments);
@@ -570,6 +572,8 @@ export default function DocxEditorFrame() {
           tableOpen={tableOpen}
           onToggleTable={() => setTableOpen((v) => !v)}
           styleEntries={styleEntries}
+          virtualPath={st.current.init?.virtualPath}
+          sections={st.current.sections as never}
         />
       )}
       {status === "ready" && tableOpen && formatState?.inTable && (

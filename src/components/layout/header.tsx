@@ -63,7 +63,7 @@ export function Header() {
     try {
       const exportAssetBase = assetBase ?? currentPath;
       const result = bundle
-        ? await downloadMarkdownBundle(content, pageTitle, exportAssetBase)
+        ? await downloadMarkdownBundle(content, pageTitle, exportAssetBase, { documentPath: currentPath })
         : await downloadMarkdown(content, pageTitle, exportAssetBase);
       if (result.failedImages > 0) {
         window.dispatchEvent(
@@ -103,13 +103,18 @@ export function Header() {
 
     try {
       const exportSettings = getExportSettings();
-      const params = new URLSearchParams({
-        path: currentPath,
-        format,
-        paperSize: exportSettings.paperSize,
-        orientation: exportSettings.orientation,
+      const res = await fetch("/api/export/myst", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          documentPath: currentPath,
+          format,
+          paperSize: exportSettings.paperSize,
+          orientation: exportSettings.orientation,
+          ...(typeof content === "string" ? { content } : {}),
+          ...(frontmatter?.title ? { title: frontmatter.title } : {}),
+        }),
       });
-      const res = await fetch(`/api/export/myst?${params.toString()}`);
       if (!res.ok) {
         const errData = await res.json();
         throw new Error(errData.error || "Export failed");
@@ -159,7 +164,11 @@ export function Header() {
     const afterPrint = () => cleanup?.();
 
     try {
-      const prepared = await preparePrintExport(editor, getExportSettings());
+      const { currentPath: docPath, content: docContent } = useEditorStore.getState();
+      const prepared = await preparePrintExport(editor, getExportSettings(), {
+        documentPath: docPath ?? "",
+        documentContent: docContent,
+      });
       cleanup = prepared.cleanup;
       window.addEventListener("afterprint", afterPrint, { once: true });
       const host = getHost();

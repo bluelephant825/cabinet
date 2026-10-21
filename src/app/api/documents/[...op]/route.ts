@@ -39,6 +39,36 @@ async function forwardJson(op: string, req: NextRequest): Promise<NextResponse> 
   );
 }
 
+const CHART_MAX_BODY_BYTES = 8 * 1024 * 1024;
+
+function cappedChartBody(
+  body: ReadableStream<Uint8Array> | null,
+  onExceeded: () => void,
+): ReadableStream<Uint8Array> | null {
+  if (!body) return null;
+  let total = 0;
+  return body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        total += chunk.byteLength;
+        if (total > CHART_MAX_BODY_BYTES) {
+          onExceeded();
+          controller.error(new Error(`Request body exceeds the ${CHART_MAX_BODY_BYTES}-byte limit`));
+          return;
+        }
+        controller.enqueue(chunk);
+      },
+    }),
+  );
+}
+
+function bodyTooLargeResponse(): NextResponse {
+  return NextResponse.json(
+    { error: `Request body exceeds the ${CHART_MAX_BODY_BYTES}-byte limit`, code: "too-large" },
+    { status: 413 },
+  );
+}
+
 export async function POST(req: NextRequest, ctx: Ctx): Promise<NextResponse> {
   const denied = await requireApiAuth(req);
   if (denied) return denied;
@@ -190,6 +220,61 @@ export async function POST(req: NextRequest, ctx: Ctx): Promise<NextResponse> {
       }
       return NextResponse.json({ error: "Unknown document route" }, { status: 404 });
     }
+    case "export-markdown": {
+      if (op.length !== 1) {
+        return NextResponse.json({ error: "Unknown document route" }, { status: 404 });
+      }
+      let exceeded = false;
+      let res: Response;
+      try {
+        res = await documentsDaemonFetch("/documents/export-markdown", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: cappedChartBody(req.body, () => {
+            exceeded = true;
+          }),
+          signal: req.signal,
+          // @ts-expect-error Node fetch requires duplex for streaming bodies
+          duplex: "half",
+        });
+      } catch (err) {
+        if (exceeded) return bodyTooLargeResponse();
+        throw err;
+      }
+      return proxyJson(res);
+    }
+    case "charts": {
+      if (op.length !== 2 || !["resolve", "resolve-batch", "render", "create", "update", "export", "inspect", "insert"].includes(op[1])) {
+        return NextResponse.json({ error: "Unknown document route" }, { status: 404 });
+      }
+      let exceeded = false;
+      let res: Response;
+      try {
+        res = await documentsDaemonFetch(`/documents/charts/${op[1]}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: cappedChartBody(req.body, () => {
+            exceeded = true;
+          }),
+          // @ts-expect-error Node fetch requires duplex for streaming bodies
+          duplex: "half",
+        });
+      } catch (err) {
+        if (exceeded) return bodyTooLargeResponse();
+        throw err;
+      }
+      const out = await proxyJson(res);
+      if (res.ok && (op[1] === "create" || op[1] === "update" || op[1] === "insert")) {
+        const clone = out.clone();
+        try {
+          const json = (await clone.json()) as { virtualPath?: string };
+          recordDocMutation(op[1] === "create" ? "create" : "write", json.virtualPath);
+        } catch {
+          /* non-JSON response */
+        }
+      }
+      return out;
+    }
     default:
       return NextResponse.json({ error: "Unknown document route" }, { status: 404 });
   }
@@ -277,6 +362,45 @@ export async function GET(req: NextRequest, ctx: Ctx): Promise<NextResponse> {
     );
   }
 
+  // GET /api/documents/charts/artifacts/:key[/snapshot] — chart render bytes or snapshot.
+  if (
+    op[0] === "charts" && op[1] === "artifacts" && op[2]
+    && (op.length === 3 || (op.length === 4 && op[3] === "snapshot"))
+  ) {
+    const snapshot = op[3] === "snapshot";
+    const res = await documentsDaemonFetch(
+      `/documents/charts/artifacts/${encodeURIComponent(op[2])}${snapshot ? "/snapshot" : ""}`,
+    );
+    if (snapshot) return proxyJson(res);
+    return new NextResponse(res.body, {
+      status: res.status,
+      headers: { "content-type": res.headers.get("content-type") ?? "application/octet-stream" },
+    });
+  }
+
+  // GET /api/documents/exports/:key/snapshots — cached chart snapshot manifest.
+  if (op[0] === "exports" && op[1] && op[2] === "snapshots" && op.length === 3) {
+    const res = await documentsDaemonFetch(
+      `/documents/exports/${encodeURIComponent(op[1])}/snapshots`,
+    );
+    return new NextResponse(res.body, {
+      status: res.status,
+      headers: { "content-type": res.headers.get("content-type") ?? "application/json" },
+    });
+  }
+
+  // GET /api/documents/exports/:key — stream a generated export artifact.
+  if (op[0] === "exports" && op[1] && op.length === 2) {
+    const res = await documentsDaemonFetch(`/documents/exports/${encodeURIComponent(op[1])}`);
+    return new NextResponse(res.body, {
+      status: res.status,
+      headers: {
+        "content-type": res.headers.get("content-type") ?? "application/octet-stream",
+        "content-disposition": res.headers.get("content-disposition") ?? "attachment",
+      },
+    });
+  }
+
   // GET /api/documents/preview/:key — stream cached render bytes.
   if (op[0] === "preview" && op[1]) {
     const res = await documentsDaemonFetch(`/documents/preview/${encodeURIComponent(op[1])}`);
@@ -316,8 +440,8 @@ export async function GET(req: NextRequest, ctx: Ctx): Promise<NextResponse> {
         const job = JSON.parse(text) as JobInfo;
         if (
           job.status === "done" &&
-          (job.kind.startsWith("convert-") || job.kind === "pdf-render") &&
-          job.result?.virtualPath &&
+          (job.kind.startsWith("convert-") || job.kind === "pdf-render" || job.kind === "chart-export") &&
+          (job.result?.virtualPath || job.result?.createdPaths?.length) &&
           !job.result.mutationRecorded
         ) {
           const paths = new Set(

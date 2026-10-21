@@ -1,4 +1,13 @@
 import { markdownToHtml } from "@/lib/markdown/to-html";
+import {
+  continuationPrefix, extractDocumentCharts, indentBlock,
+} from "@/lib/charts/document";
+import {
+  cancelChartJob, ChartClientError, pollChartJob, renderChartStatic, resolveChartBatch,
+} from "@/lib/charts/client";
+import { chartPresentation } from "@/lib/charts/presentation";
+import { chartTableRows } from "@/lib/charts/table";
+import type { ChartSnapshot } from "@/lib/charts/types";
 
 /**
  * Page export/download actions, shared by the editor toolbar's Export menu and
@@ -34,9 +43,95 @@ export async function copyForLlm(
   return new TextEncoder().encode(out).length;
 }
 
+function escapeHtmlText(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return btoa(binary);
+}
+
+async function staticChartFigures(
+  content: string,
+  documentPath: string,
+  options?: { includeChartDataTables?: boolean },
+): Promise<{ figureHtml: Map<number, string> }> {
+  const charts = extractDocumentCharts(content);
+  const controller = new AbortController();
+  const snapshots = await resolveChartBatch(
+    documentPath,
+    charts.map((c) => c.input),
+    controller.signal,
+    content,
+  );
+  const figureHtml = new Map<number, string>();
+  for (let i = 0; i < charts.length; i++) {
+    const snapshot: ChartSnapshot = snapshots[i];
+    const width = Math.min(snapshot.chart.options?.width ?? 640, 720);
+    const height = charts[i].height ?? snapshot.chart.options?.height ?? 360;
+    const { bytes } = await renderChartStatic(
+      {
+        input: snapshot.chart,
+        documentPath,
+        format: "svg",
+        width,
+        height,
+        theme: "light",
+      },
+      controller.signal,
+    );
+    const presentation = chartPresentation(snapshot.chart);
+    let table = "";
+    if (options?.includeChartDataTables) {
+      const rows = chartTableRows(snapshot.chart);
+      table =
+        `<table class="cabinet-chart-data"><thead><tr>${rows.header.map((h) => `<th scope="col">${escapeHtmlText(h)}</th>`).join("")}</tr></thead>` +
+        `<tbody>${rows.body.map((row) => `<tr>${row.map((cell) => `<td>${escapeHtmlText(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+    }
+    figureHtml.set(
+      charts[i].index,
+      `<figure class="cabinet-chart" data-chart-index="${charts[i].index}">` +
+        `<img src="data:image/svg+xml;base64,${bytesToBase64(bytes)}" width="${width}" height="${height}" alt="${escapeHtmlText(presentation.altText)}"/>` +
+        (presentation.caption ? `<figcaption>${escapeHtmlText(presentation.caption)}</figcaption>` : "") +
+        (presentation.description ? `<div class="cabinet-chart-description" id="cabinet-chart-desc-${charts[i].index}">${escapeHtmlText(presentation.description)}</div>` : "") +
+        table +
+        `</figure>`,
+    );
+  }
+  return { figureHtml };
+}
+
+export interface CopyAsHtmlOptions {
+  includeChartDataTables?: boolean;
+}
+
 /** Copy the page rendered to HTML (relative image/link URLs resolved via `path`). */
-export async function copyAsHtml(content: string, path: string): Promise<void> {
-  const html = await markdownToHtml(content, path || undefined);
+export async function copyAsHtml(
+  content: string,
+  path: string,
+  options?: CopyAsHtmlOptions,
+): Promise<void> {
+  const charts = extractDocumentCharts(content);
+  let source = content;
+  if (charts.length > 0) {
+    const { figureHtml } = await staticChartFigures(content, path, options);
+    for (const chart of [...charts].sort((a, b) => b.start - a.start)) {
+      const figure = figureHtml.get(chart.index) ?? "";
+      source =
+        source.slice(0, chart.start)
+        + indentBlock(figure, continuationPrefix(content, chart.start))
+        + source.slice(chart.end);
+    }
+  }
+  const html = await markdownToHtml(source, path || undefined);
   await navigator.clipboard.writeText(html);
 }
 
@@ -159,15 +254,130 @@ export function markdownBundleFilename(title: string): string {
   return `${safeDownloadTitle(title)}.zip`;
 }
 
+export interface MarkdownBundleChartOptions {
+  documentPath?: string;
+  mode?: "references" | "snapshot";
+  /** Test seam: export deadline override in milliseconds. */
+  deadlineMs?: number;
+}
+
+const BUNDLE_DEADLINE_MS = 120_000;
+const BUNDLE_MAX_BYTES = 200 * 1024 * 1024;
+
+async function serverChartBundle(
+  content: string,
+  title: string,
+  documentPath: string,
+  mode: "references" | "snapshot",
+  deadlineMs = BUNDLE_DEADLINE_MS,
+): Promise<Blob> {
+  const controller = new AbortController();
+  const signal = controller.signal;
+  let jobId: string | undefined;
+  let remoteCancelled = false;
+  const cancelRemote = () => {
+    if (jobId && !remoteCancelled) {
+      remoteCancelled = true;
+      cancelChartJob(jobId);
+    }
+  };
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<never>((_resolve, reject) => {
+    deadline = setTimeout(() => {
+      controller.abort(new Error("Export timed out"));
+      cancelRemote();
+      reject(new ChartClientError("Export timed out", { code: "deadline" }));
+    }, deadlineMs);
+  });
+  timedOut.catch(() => {});
+  const race = <T>(work: Promise<T>): Promise<T> => Promise.race([work, timedOut]);
+  try {
+    const res = await race(fetch("/api/documents/export-markdown", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        documentPath,
+        content,
+        title,
+        format: "markdown",
+        paperSize: "a4",
+        orientation: "portrait",
+        sourceMode: mode,
+      }),
+      signal,
+    }));
+    if (!res.ok) {
+      let message = `Export failed (${res.status})`;
+      try {
+        const body = (await race(res.json())) as { error?: unknown } | null;
+        if (body && typeof body.error === "string") message = body.error;
+      } catch {
+        /* non-JSON error body */
+      }
+      throw new ChartClientError(message, { status: res.status });
+    }
+    const started = (await race(res.json())) as { jobId?: unknown };
+    jobId = typeof started.jobId === "string" && started.jobId ? started.jobId : undefined;
+    if (!jobId) {
+      throw new ChartClientError("Export did not return a job id", { code: "invalid" });
+    }
+    const job = await race(pollChartJob(jobId, signal));
+    const key = job.result?.exportArtifactKey;
+    if (typeof key !== "string" || !/^[a-f0-9]{32}$/.test(key)) {
+      throw new ChartClientError("Export produced no artifact", { code: "invalid" });
+    }
+    const artifact = await race(fetch(`/api/documents/exports/${key}`, { signal }));
+    if (!artifact.ok) {
+      throw new ChartClientError(`Export artifact request failed (${artifact.status})`, {
+        status: artifact.status,
+      });
+    }
+    const declared = Number(artifact.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > BUNDLE_MAX_BYTES) {
+      throw new ChartClientError("Export bundle exceeds the size limit", { code: "too-large" });
+    }
+    const blob = await race(artifact.blob());
+    if (blob.size > BUNDLE_MAX_BYTES) {
+      throw new ChartClientError("Export bundle exceeds the size limit", { code: "too-large" });
+    }
+    return blob;
+  } catch (err) {
+    cancelRemote();
+    throw err;
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+
 export async function buildMarkdownBundle(
   content: string,
   title: string,
   assetBase: string,
-  fetchImage: ImageFetcher = defaultImageFetcher
+  fetchImage: ImageFetcher = defaultImageFetcher,
+  options?: MarkdownBundleChartOptions
 ): Promise<{ blob: Blob; failedImages: number }> {
   const { default: JSZip } = await import("jszip");
   const zip = new JSZip();
-  const references = findMarkdownImageReferences(content);
+  const body = content;
+
+  const charts = extractDocumentCharts(content);
+  if (charts.length > 0) {
+    if (!options?.documentPath) {
+      throw new Error(
+        "This document contains charts; a portable bundle requires a saved document path",
+      );
+    }
+    const blob = await serverChartBundle(
+      content,
+      title,
+      options.documentPath,
+      options.mode ?? "references",
+      options.deadlineMs,
+    );
+    return { blob, failedImages: 0 };
+  }
+
+  const references = findMarkdownImageReferences(body);
   const assets = new Map<string, { path: string; data: Promise<ArrayBuffer> }>();
   const localReferences = references.flatMap((reference) => {
     const url = resolveMarkdownImageUrl(reference.source, assetBase);
@@ -198,7 +408,7 @@ export async function buildMarkdownBundle(
     } catch {}
   }
   const safeTitle = safeDownloadTitle(title);
-  zip.file(`${safeTitle}.md`, applyReplacements(content, replacements));
+  zip.file(`${safeTitle}.md`, applyReplacements(body, replacements));
   return {
     blob: await zip.generateAsync({ type: "blob", compression: "DEFLATE" }),
     failedImages,
@@ -227,9 +437,10 @@ export async function downloadMarkdown(
 export async function downloadMarkdownBundle(
   content: string,
   title: string,
-  assetBase: string
+  assetBase: string,
+  options?: MarkdownBundleChartOptions
 ): Promise<{ failedImages: number }> {
-  const result = await buildMarkdownBundle(content, title, assetBase);
+  const result = await buildMarkdownBundle(content, title, assetBase, defaultImageFetcher, options);
   downloadBlob(result.blob, markdownBundleFilename(title));
   return { failedImages: result.failedImages };
 }

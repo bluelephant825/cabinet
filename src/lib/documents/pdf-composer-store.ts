@@ -6,6 +6,7 @@
  * capped at 100).
  */
 import { create } from "zustand";
+import { createChartSpec } from "../charts/templates";
 import { componentSpec } from "./pdf-component-catalog";
 import { compositionFromBlock } from "./pdf-block-catalog";
 import type { PdfPreviewLayout } from "./pdf-preview-layout";
@@ -248,8 +249,8 @@ export function buildNode(type: string): PdfNode | null {
     node.data = { columns: ["Column 1", "Column 2"], rows: [["", ""]] };
   } else if (spec.data?.kind === "kv") {
     node.data = { entries: [{ key: "Key", value: "Value" }] };
-  } else if (spec.data?.kind === "chart") {
-    node.data = { data: [{ label: "A", value: 1 }, { label: "B", value: 2 }] };
+  } else if (spec.data?.kind === "cabinet-chart") {
+    node.data = createChartSpec("bar") as unknown as JsonValue;
   }
   return node;
 }

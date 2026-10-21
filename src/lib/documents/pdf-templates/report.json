@@ -19,15 +19,17 @@
     { "type": "heading", "id": "report-title", "props": { "level": 1, "text": "Report" } },
     { "type": "text", "id": "report-intro", "props": { "text": "Summary goes here." } },
     {
-      "type": "graph",
+      "type": "chart",
       "id": "report-chart",
-      "props": { "variant": "bar", "title": "Key metric", "height": 220, "showGrid": true },
+      "props": { "height": 220 },
       "data": {
-        "data": [
-          { "label": "A", "value": 4 },
-          { "label": "B", "value": 7 },
-          { "label": "C", "value": 5 }
-        ]
+        "version": 1,
+        "type": "bar",
+        "title": "Key metric",
+        "data": {
+          "categories": ["A", "B", "C"],
+          "series": [{ "name": "Key metric", "values": [4, 7, 5] }]
+        }
       }
     },
     {

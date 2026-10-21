@@ -1,14 +1,28 @@
 import { stripMdxForPlaintext } from "@/lib/mdx/jsx";
+import { findChartMdx } from "@/lib/charts/mdx";
 
 /**
- * Replace ```jsx live (or ~~~jsx live) fenced code blocks with a plain-text
- * placeholder so search indexing and RAG see semantic intent rather than raw
- * JSX source code. Mirrors stripMdxForPlaintext's approach for MDX components.
+ * Replace <Chart … /> MDX tags with their title/description so search
+ * indexing sees semantic intent rather than raw JSON. Malformed or
+ * file-referenced tags become a bare placeholder — markup is never echoed.
  */
-function stripLiveCodeBlocks(markdown: string): string {
-  const LIVE_CODE_FENCE =
-    /^(```|~~~)jsx\s+live[ \t]*\n[\s\S]*?^\1[ \t]*$/gm;
-  return markdown.replace(LIVE_CODE_FENCE, "[Live Chart]");
+function chartMdxPlaintext(markdown: string): string {
+  const matches = findChartMdx(markdown);
+  if (matches.length === 0) return markdown;
+  let out = "";
+  let last = 0;
+  for (const match of matches) {
+    out += markdown.slice(last, match.start);
+    if (!match.error && match.input && !("src" in match.input)) {
+      const title = match.input.title ?? match.input.description;
+      out += title ? `[Chart: ${title}]` : "[Chart]";
+    } else {
+      out += "[Chart]";
+    }
+    last = match.end;
+  }
+  out += markdown.slice(last);
+  return out;
 }
 
 const LIST_MARKER = /^[\s]*(?:[-*+]|\d+\.)\s+/;
@@ -32,9 +46,10 @@ export function markdownToPlaintext(markdown: string): PlaintextResult {
   // Replace verified MDX components with plain-text descriptions so search
   // indexing and agent RAG see semantic content, not raw JSX syntax.
   const withoutMdx = stripMdxForPlaintext(markdown);
-  // Replace live code blocks with [Live Chart] placeholders for the same reason.
-  const withoutLiveCode = stripLiveCodeBlocks(withoutMdx);
-  const normalized = withoutLiveCode.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  // Replace valid <Chart /> tags with their title/description; malformed
+  // tags stay as raw text so markup is never hidden.
+  const withoutCharts = chartMdxPlaintext(withoutMdx);
+  const normalized = withoutCharts.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   const rawLines = normalized.split("\n");
 
   let inCodeFence = false;

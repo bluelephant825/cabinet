@@ -16,6 +16,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getDaemonUrl, getOrCreateDaemonTokenSync } from "@/lib/agents/daemon-auth";
+import { getManagedDataParentDir } from "@/lib/runtime/runtime-config";
 import { DATA_DIR, virtualPathFromFs } from "@/lib/storage/path-utils";
 import type {
   DocumentActor,
@@ -23,6 +24,7 @@ import type {
   DocxSavePlan,
   JobInfo,
 } from "@/lib/documents/types";
+import { chartTableRows } from "@/lib/charts/table";
 import blankTemplate from "../src/lib/documents/pdf-templates/blank.json";
 import invoiceTemplate from "../src/lib/documents/pdf-templates/invoice.json";
 import reportTemplate from "../src/lib/documents/pdf-templates/report.json";
@@ -126,7 +128,13 @@ function readJsonArg(value: string, what: string): unknown {
 
 /** Never emit absolute host paths or the daemon token to the agent. */
 function sanitize(value: unknown): unknown {
-  const dataDir = path.resolve(DATA_DIR);
+  const dataRoots = [path.resolve(DATA_DIR)];
+  try {
+    const parent = path.resolve(getManagedDataParentDir());
+    if (!dataRoots.includes(parent)) dataRoots.push(parent);
+  } catch {
+    /* parent dir best-effort */
+  }
   const token = (() => {
     try {
       return getOrCreateDaemonTokenSync();
@@ -136,7 +144,8 @@ function sanitize(value: unknown): unknown {
   })();
   const scrub = (v: unknown): unknown => {
     if (typeof v === "string") {
-      let out = v.split(dataDir).join("<data>");
+      let out = v;
+      for (const root of dataRoots) out = out.split(root).join("<data>");
       if (token) out = out.split(token).join("<redacted>");
       return out;
     }
@@ -259,6 +268,35 @@ Patch ops (--ops is a JSON array; one example per kind):
   [{"kind":"pdfTextInsert","insert":{"pageIndex":0,"origin":[x,y],"text":"hi","fontSize":12,"color":[0,0,0]}}]
   [{"kind":"pdfImageOp","op":{"kind":"deleteImage","pageIndex":0,"oldRect":[x0,y0,x1,y1]}}]
 
+Charts (Cabinet version-1 chart JSON — see docs/CHARTS.md for the schema):
+  chart-create --path FILE.chart.json --spec <json|@file>
+                                             Create a reusable chart asset; fails if the file exists.
+  chart-update --path FILE.chart.json --spec <json|@file> --base-revision REV
+                                             Update a chart asset; REV from chart-inspect is required.
+  chart-inspect --path TARGET                Revision + spec (chart file), headings/chart indexes
+                                             (md/mdx), block ids (docx) or node ids (pdf.source.json).
+  chart-data --path FILE.chart.json | --path DOCUMENT --spec <json|@file>
+                                             Resolved snapshot + rendered table rows.
+  chart-preview --path FILE.chart.json | --path DOCUMENT --spec <json|@file>
+                [--format svg|png] [--wait]  Render preview job; --wait prints the artifact key.
+  chart-insert --path DOCUMENT (--chart FILE.chart.json | --spec <json|@file>)
+               --base-revision REV --placement <json|@file> [--data-table]
+                                             Insert a chart into md/mdx/docx/pdf.source.json.
+  chart-export --path FILE.chart.json | --path DOCUMENT --spec <json|@file>
+               --format svg|png [--dest FILE] [--base-revision REV] [--wait]
+                                             Render an SVG/PNG artifact; --dest also writes the file
+                                             inside the cabinet (conflict-checked via --base-revision).
+  export-markdown --path DOCUMENT --format docx|pdf|tex|html|markdown
+                  [--bundle] [--source-mode references|snapshot] [--data-tables] [--wait]
+                                             Document export job; --wait prints paths + warnings.
+
+Placement JSON (--placement, pick exactly one):
+  Markdown/MDX: {"kind":"heading","slug":"financial-summary"}
+                {"kind":"chart","index":0,"action":"before"|"after"|"replace"}
+                {"kind":"end"}
+  DOCX:         {"kind":"docx-block","id":"p12","side":"before"|"after"}
+  Composition:  {"kind":"composition","region":"body","parentId":"<optional node id>","index":0}
+
 Notes:
   - Paragraph/line/image ids come from inspect/geometry on the CURRENT revision.
   - Edits are revision-checked: a "conflict" error means re-inspect and retry.
@@ -270,10 +308,59 @@ Notes:
     Report every path in createdPaths to the user.
 `;
 
+// ── chart helpers ────────────────────────────────────────────────────────
+
+const COMMAND_ALIASES: Record<string, string> = {
+  create_chart: "chart-create",
+  update_chart: "chart-update",
+  get_chart_data: "chart-data",
+  render_chart_preview: "chart-preview",
+  insert_chart: "chart-insert",
+  export_chart: "chart-export",
+};
+
+function specArg(flags: Map<string, string>): unknown {
+  const spec = flags.get("spec");
+  if (!spec) throw new ToolError("invalid", "--spec <json|@file> is required");
+  return readJsonArg(spec, "--spec");
+}
+
+/** Build the {documentPath, input} pair for data/preview/export commands. */
+async function chartInputFor(
+  flags: Map<string, string>,
+): Promise<{ documentPath: string; input: unknown }> {
+  const target = requiredPath(flags);
+  const spec = flags.get("spec");
+  const chart = flags.get("chart");
+  if (spec && chart) throw new ToolError("invalid", "--spec and --chart are exclusive");
+  if (spec) return { documentPath: target, input: readJsonArg(spec, "--spec") };
+  if (chart) {
+    const chartPath = resolveVirtualPath(chart);
+    const rel = path.posix.relative(path.posix.dirname(target), chartPath);
+    return { documentPath: target, input: { version: 1, src: rel.startsWith(".") ? rel : `./${rel}` } };
+  }
+  if (!target.toLowerCase().endsWith(".chart.json")) {
+    throw new ToolError("invalid", "--spec <json|@file> or --chart FILE.chart.json is required for document targets");
+  }
+  return { documentPath: target, input: { version: 1, src: `./${path.posix.basename(target)}` } };
+}
+
+async function waitForExport(jobId: string): Promise<JobInfo> {
+  const job = await waitForJob(jobId);
+  if (job.status === "failed") {
+    throw new ToolError(job.error?.code ?? "failed", job.error?.message ?? "Job failed", job.error?.details);
+  }
+  if (job.status === "cancelled") {
+    throw new ToolError("cancelled", "Job was cancelled");
+  }
+  return job;
+}
+
 // ── main ─────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
-  const [cmd, ...rest] = process.argv.slice(2);
+  const [rawCmd, ...rest] = process.argv.slice(2);
+  const cmd = COMMAND_ALIASES[rawCmd ?? ""] ?? rawCmd;
   if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
     process.stdout.write(HELP);
     return;
@@ -469,6 +556,132 @@ async function main(): Promise<void> {
     case "revision": {
       const virtualPath = requiredPath(flags);
       return print(await api("revision", { body: { virtualPath } }));
+    }
+    case "chart-create": {
+      const virtualPath = requiredPath(flags);
+      if (!virtualPath.toLowerCase().endsWith(".chart.json")) {
+        throw new ToolError("invalid", "--path must end in .chart.json");
+      }
+      return print(await api("charts/create", {
+        body: { virtualPath, spec: specArg(flags), actor: actor() },
+      }));
+    }
+    case "chart-update": {
+      const virtualPath = requiredPath(flags);
+      if (!virtualPath.toLowerCase().endsWith(".chart.json")) {
+        throw new ToolError("invalid", "--path must end in .chart.json");
+      }
+      const baseRevision = flags.get("base-revision");
+      if (!baseRevision) throw new ToolError("invalid", "--base-revision REV is required (see chart-inspect)");
+      return print(await api("charts/update", {
+        body: { virtualPath, spec: specArg(flags), baseRevision, actor: actor() },
+      }));
+    }
+    case "chart-inspect": {
+      const virtualPath = requiredPath(flags);
+      return print(await api("charts/inspect", { body: { virtualPath } }));
+    }
+    case "chart-data": {
+      const { documentPath, input } = await chartInputFor(flags);
+      const snapshot = await api("charts/resolve", { body: { documentPath, input } });
+      const chart = (snapshot as { chart?: unknown }).chart;
+      return print({
+        snapshot,
+        table: chart ? chartTableRows(chart as Parameters<typeof chartTableRows>[0]) : null,
+      });
+    }
+    case "chart-preview": {
+      const { documentPath, input } = await chartInputFor(flags);
+      const format = flags.get("format") ?? "svg";
+      if (format !== "svg" && format !== "png") {
+        throw new ToolError("invalid", "--format must be svg or png");
+      }
+      const started = (await api("charts/render", {
+        body: { documentPath, input, format, actor: actor() },
+      })) as { jobId: string };
+      if (!bools.has("wait")) return print(started);
+      const job = await waitForExport(started.jobId);
+      return print(job.result ?? job);
+    }
+    case "chart-insert": {
+      const virtualPath = requiredPath(flags);
+      const baseRevision = flags.get("base-revision");
+      if (!baseRevision) throw new ToolError("invalid", "--base-revision REV is required (see chart-inspect)");
+      const placementArg = flags.get("placement");
+      if (!placementArg) throw new ToolError("invalid", "--placement <json|@file> is required");
+      const placement = readJsonArg(placementArg, "--placement");
+      const spec = flags.get("spec");
+      const chart = flags.get("chart");
+      if (spec && chart) throw new ToolError("invalid", "--spec and --chart are exclusive");
+      if (!spec && !chart) throw new ToolError("invalid", "--chart FILE.chart.json or --spec <json|@file> is required");
+      let input: unknown;
+      if (spec) {
+        input = readJsonArg(spec, "--spec");
+      } else {
+        const inspection = (await api("charts/inspect", {
+          body: { virtualPath },
+        })) as { virtualPath: string };
+        const chartPath = resolveVirtualPath(chart!);
+        const rel = path.posix.relative(path.posix.dirname(inspection.virtualPath), chartPath);
+        input = { version: 1, src: rel.startsWith(".") ? rel : `./${rel}` };
+      }
+      return print(await api("charts/insert", {
+        body: {
+          virtualPath,
+          input,
+          baseRevision,
+          placement,
+          ...(bools.has("data-table") ? { includeDataTable: true } : {}),
+          actor: actor(),
+        },
+      }));
+    }
+    case "chart-export": {
+      const { documentPath, input } = await chartInputFor(flags);
+      const format = flags.get("format");
+      if (format !== "svg" && format !== "png") {
+        throw new ToolError("invalid", "--format svg|png is required");
+      }
+      const dest = flags.get("dest");
+      const body: Record<string, unknown> = {
+        documentPath, input, format, actor: actor(),
+      };
+      if (flags.get("base-revision")) body.baseRevision = flags.get("base-revision");
+      const started = (await api(dest ? "charts/export" : "charts/render", {
+        body: dest
+          ? { ...body, destinationVirtualPath: resolveVirtualPath(dest) }
+          : body,
+      })) as { jobId: string };
+      if (!bools.has("wait") && !dest) return print(started);
+      const job = await waitForExport(started.jobId);
+      return print(job.result ?? job);
+    }
+    case "export-markdown": {
+      const virtualPath = requiredPath(flags);
+      const format = flags.get("format") ?? "docx";
+      if (!["docx", "pdf", "tex", "html", "markdown"].includes(format)) {
+        throw new ToolError("invalid", `--format must be one of docx|pdf|tex|html|markdown (got '${format}')`);
+      }
+      const body: Record<string, unknown> = {
+        documentPath: virtualPath,
+        format,
+        paperSize: "a4",
+        orientation: "portrait",
+        actor: actor(),
+      };
+      if (bools.has("bundle")) body.bundle = true;
+      if (bools.has("data-tables")) body.includeChartDataTables = true;
+      if (flags.get("source-mode")) {
+        const mode = flags.get("source-mode")!;
+        if (mode !== "references" && mode !== "snapshot") {
+          throw new ToolError("invalid", "--source-mode must be references or snapshot");
+        }
+        body.sourceMode = mode;
+      }
+      const started = (await api("export-markdown", { body })) as { jobId: string };
+      if (!bools.has("wait")) return print(started);
+      const job = await waitForExport(started.jobId);
+      return print(job.result ?? job);
     }
     default:
       throw new ToolError("invalid", `Unknown command: ${cmd}. Run cabinet-documents --help.`);

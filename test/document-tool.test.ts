@@ -1,3 +1,4 @@
+import { cleanupIsolatedDocumentData, isolatedDocumentDataRoot } from "./support/isolated-document-data";
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -10,7 +11,7 @@ import { promisify } from "node:util";
 process.env.CABINET_DAEMON_TOKEN ??= "test-doc-token";
 const TOKEN = process.env.CABINET_DAEMON_TOKEN;
 
-import { DATA_DIR } from "../src/lib/storage/path-utils";
+import { DATA_DIR, DATA_PARENT_DIR } from "../src/lib/storage/path-utils";
 import { buildBlankDocx } from "../src/vendor/genoffice/packages/docx-engine/src/blank";
 import { parseDocx, saveDocx } from "../src/vendor/genoffice/packages/docx-engine/src/index";
 import { DocumentService } from "../server/documents/service";
@@ -47,8 +48,18 @@ test.before(async () => {
 });
 
 test.after(async () => {
-  await new Promise((r) => server.close(r));
-  await service.shutdown();
+  try {
+    await new Promise((r) => server.close(r));
+    await service.shutdown();
+  } finally {
+    await cleanupIsolatedDocumentData();
+  }
+});
+
+test("document tools use only the test-owned Cabinet root", () => {
+  assert.equal(DATA_PARENT_DIR, isolatedDocumentDataRoot);
+  const relative = path.relative(isolatedDocumentDataRoot, DATA_DIR);
+  assert.ok(relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 });
 
 async function runTool(
@@ -57,6 +68,9 @@ async function runTool(
 ): Promise<{ code: number; stdout: string; json: unknown }> {
   const env = {
     ...process.env,
+    // The production shim pins CABINET_DATA_DIR to the data parent so the
+    // tool resolves the same cabinet when run with cwd inside the data dir.
+    CABINET_DATA_DIR: DATA_PARENT_DIR,
     CABINET_DAEMON_URL: base,
     CABINET_DAEMON_TOKEN: TOKEN!,
     CABINET_AGENT_SLUG: "tool-test-agent",
@@ -118,6 +132,31 @@ async function writeFixture(rel: string, bytes: Uint8Array): Promise<void> {
   await fs.mkdir(path.dirname(abs), { recursive: true });
   await fs.writeFile(abs, bytes);
 }
+
+async function docxBytesWithHeading(): Promise<Uint8Array> {
+  const blank = await buildBlankDocx();
+  const doc = await parseDocx(blank);
+  const blocks = [
+    { kind: "generated", block: { type: "heading", level: 1, runs: [{ text: "Financial summary" }] } },
+    { kind: "generated", block: { type: "paragraph", runs: [{ text: "Overview text." }] } },
+  ] as never;
+  return saveDocx(doc, blocks);
+}
+
+const CHART_SPEC = {
+  version: 1,
+  type: "line",
+  title: "CHF revenue",
+  caption: "CHF revenue by quarter",
+  altText: "Line chart of CHF revenue",
+  data: {
+    categories: ["Q1", "Q2"],
+    series: [
+      { name: "2024", values: [100, 120] },
+      { name: "2025", values: [110, 130] },
+    ],
+  },
+};
 
 // ── CLI against the real document service ────────────────────────────────
 
@@ -230,9 +269,13 @@ test("--help exits 0 and documents every command", async () => {
     "docx-save", "convert", "job", "cancel", "ocr-capabilities",
     "recovery", "revision",
     "pdf-new", "pdf-validate", "pdf-catalog", "pdf-render", "pdf-status",
+    "chart-create", "chart-update", "chart-inspect", "chart-data",
+    "chart-preview", "chart-insert", "chart-export", "export-markdown",
   ]) {
     assert.ok(stdout.includes(cmd), `--help missing ${cmd}`);
   }
+  assert.ok(stdout.includes('"kind":"docx-block"'), "--help missing docx placement example");
+  assert.ok(stdout.includes('"kind":"heading"'), "--help missing heading placement example");
 });
 
 test("pdf-new → pdf-validate → pdf-render --publish --wait → pdf-status", { timeout: 180_000 }, async () => {
@@ -359,4 +402,186 @@ test("agentRunEnv stamps slug/run/cabinet without secrets", () => {
   assert.equal(env.CABINET_RUN_ID, "r1");
   assert.equal(env.CABINET_CABINET_PATH, "room");
   assert.ok(!("CABINET_DAEMON_TOKEN" in env));
+});
+
+// ── chart commands ───────────────────────────────────────────────────────
+
+test("chart-create → chart-inspect → chart-data → chart-preview → chart-export lifecycle", async () => {
+  const vp = "tool/charts/revenue.chart.json";
+  await fs.rm(path.join(DATA_DIR, vp), { force: true });
+  await fs.rm(path.join(DATA_DIR, "tool/charts/revenue.svg"), { force: true });
+  const created = (await runTool([
+    "chart-create", "--path", vp, "--spec", JSON.stringify(CHART_SPEC),
+  ])).json as { virtualPath: string; revision: string };
+  assert.equal(created.virtualPath, vp);
+  assert.match(created.revision, /^sha256:/);
+
+  const dup = await runTool(
+    ["chart-create", "--path", vp, "--spec", JSON.stringify(CHART_SPEC)],
+    { expectFail: true },
+  );
+  assert.notEqual(dup.code, 0);
+  assert.equal((dup.json as { error: { code: string } }).error.code, "conflict");
+
+  const inspected = (await runTool(["chart-inspect", "--path", vp])).json as {
+    virtualPath: string;
+    revision: string;
+    format: string;
+    spec: { title?: string };
+  };
+  assert.equal(inspected.format, "chart");
+  assert.equal(inspected.revision, created.revision);
+  assert.equal(inspected.spec.title, "CHF revenue");
+
+  const data = (await runTool(["chart-data", "--path", vp])).json as {
+    snapshot: { id: string; sources: unknown[] };
+    table: { header: unknown[]; body: unknown[][] };
+  };
+  assert.ok(data.snapshot.id);
+  assert.equal(data.table.header.length, 3);
+  assert.equal(data.table.body.length, 2);
+
+  const preview = (await runTool([
+    "chart-preview", "--path", vp, "--format", "svg", "--wait",
+  ])).json as { chartArtifactKey?: string };
+  assert.match(preview.chartArtifactKey ?? "", /^[0-9a-f]{64}$/);
+
+  const exported = (await runTool([
+    "chart-export", "--path", vp, "--format", "svg", "--dest", "tool/charts/revenue.svg",
+  ])).json as { chartArtifactKey?: string; createdPaths?: string[]; revision?: string };
+  assert.match(exported.chartArtifactKey ?? "", /^[0-9a-f]{64}$/);
+  assert.deepEqual(exported.createdPaths, ["tool/charts/revenue.svg"]);
+  const svg = await fs.readFile(path.join(DATA_DIR, "tool/charts/revenue.svg"), "utf8");
+  assert.ok(svg.includes("<svg"), svg.slice(0, 80));
+});
+
+test("chart-update requires --base-revision and conflicts on a stale one", async () => {
+  const vp = "tool/charts/update-me.chart.json";
+  await fs.rm(path.join(DATA_DIR, vp), { force: true });
+  const created = (await runTool([
+    "chart-create", "--path", vp, "--spec", JSON.stringify(CHART_SPEC),
+  ])).json as { revision: string };
+
+  const missing = await runTool(
+    ["chart-update", "--path", vp, "--spec", JSON.stringify(CHART_SPEC)],
+    { expectFail: true },
+  );
+  assert.equal((missing.json as { error: { code: string } }).error.code, "invalid");
+
+  const stale = await runTool(
+    [
+      "chart-update", "--path", vp,
+      "--spec", JSON.stringify(CHART_SPEC),
+      "--base-revision", "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    ],
+    { expectFail: true },
+  );
+  assert.equal((stale.json as { error: { code: string } }).error.code, "conflict");
+
+  const nextSpec = { ...CHART_SPEC, title: "CHF revenue v2" };
+  const updated = (await runTool([
+    "chart-update", "--path", vp,
+    "--spec", JSON.stringify(nextSpec),
+    "--base-revision", created.revision,
+  ])).json as { revision: string };
+  assert.match(updated.revision, /^sha256:/);
+  assert.notEqual(updated.revision, created.revision);
+});
+
+test("chart-insert into markdown at a heading; underscore aliases; stale revision conflict", async () => {
+  await writeFixture(
+    "tool/charts/report.md",
+    new TextEncoder().encode("# Report\n\n## Financial summary\n\nBody text.\n"),
+  );
+  const inspected = (await runTool(["chart-inspect", "--path", "tool/charts/report.md"])).json as {
+    revision: string;
+    format: string;
+    headings: { slug: string; text: string; ambiguous: boolean }[];
+  };
+  assert.equal(inspected.format, "md");
+  const heading = inspected.headings.find((h) => h.slug === "financial-summary");
+  assert.ok(heading && !heading.ambiguous);
+
+  const inserted = (await runTool([
+    "insert_chart",
+    "--path", "tool/charts/report.md",
+    "--chart", "tool/charts/revenue.chart.json",
+    "--base-revision", inspected.revision,
+    "--placement", JSON.stringify({ kind: "heading", slug: "financial-summary" }),
+  ])).json as { revision: string; createdPaths: string[] };
+  assert.match(inserted.revision, /^sha256:/);
+  assert.deepEqual(inserted.createdPaths, ["tool/charts/report.md"]);
+
+  const md = await fs.readFile(path.join(DATA_DIR, "tool/charts/report.md"), "utf8");
+  const fenceIdx = md.indexOf("```echarts");
+  assert.ok(fenceIdx > md.indexOf("## Financial summary"), md);
+  assert.ok(md.includes('"src":"./revenue.chart.json"'), md);
+
+  const stale = await runTool(
+    [
+      "chart-insert",
+      "--path", "tool/charts/report.md",
+      "--spec", JSON.stringify(CHART_SPEC),
+      "--base-revision", inspected.revision,
+      "--placement", JSON.stringify({ kind: "end" }),
+    ],
+    { expectFail: true },
+  );
+  assert.equal((stale.json as { error: { code: string } }).error.code, "conflict");
+});
+
+test("chart-insert places a CHF revenue line chart after the financial-summary block in docx", async () => {
+  await writeFixture("tool/charts/finance.docx", await docxBytesWithHeading());
+  const inspected = (await runTool(["chart-inspect", "--path", "tool/charts/finance.docx"])).json as {
+    revision: string;
+    format: string;
+    blocks: { id: string; text: string; kind: string }[];
+  };
+  assert.equal(inspected.format, "docx");
+  const heading = inspected.blocks.find((b) => b.text.includes("Financial summary"));
+  assert.ok(heading, JSON.stringify(inspected.blocks));
+
+  const inserted = (await runTool([
+    "chart-insert",
+    "--path", "tool/charts/finance.docx",
+    "--spec", JSON.stringify(CHART_SPEC),
+    "--base-revision", inspected.revision,
+    "--placement", JSON.stringify({ kind: "docx-block", id: heading.id, side: "after" }),
+    "--data-table",
+  ])).json as { revision: string; snapshotId: string };
+  assert.match(inserted.revision, /^sha256:/);
+  assert.ok(inserted.snapshotId);
+
+  const after = (await runTool(["inspect", "--path", "tool/charts/finance.docx"])).json as {
+    paragraphs: { text: string }[];
+  };
+  const texts = after.paragraphs.map((p) => p.text);
+  assert.ok(texts.some((t) => t.includes("Financial summary")));
+  assert.ok(texts.some((t) => t.includes("Overview text")));
+});
+
+test("export-markdown --format markdown --wait returns a portable bundle artifact", async () => {
+  const result = (await runTool([
+    "export-markdown", "--path", "tool/charts/report.md",
+    "--format", "markdown", "--source-mode", "references", "--wait",
+  ])).json as { exportArtifactKey?: string; filename?: string; contentType?: string };
+  assert.match(result.exportArtifactKey ?? "", /^[0-9a-f]{32,64}$/);
+  assert.equal(result.contentType, "application/zip");
+  assert.ok((result.filename ?? "").endsWith(".zip"), result.filename);
+});
+
+test("chart command errors never leak the absolute data dir or the daemon token", async () => {
+  const res = await runTool(
+    [
+      "chart-insert",
+      "--path", "tool/charts/report.md",
+      "--spec", JSON.stringify(CHART_SPEC),
+      "--base-revision", "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "--placement", JSON.stringify({ kind: "heading", slug: "missing-heading" }),
+    ],
+    { expectFail: true },
+  );
+  assert.notEqual(res.code, 0);
+  assert.ok(!res.stdout.includes(path.resolve(DATA_DIR)), res.stdout);
+  assert.ok(!res.stdout.includes(TOKEN!), res.stdout);
 });

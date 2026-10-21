@@ -27,7 +27,7 @@ import { CalloutExtension } from "./callout-extension";
 import { ResizableImage } from "./extensions/resizable-image";
 import { EmbedExtension } from "./extensions/embed-extension";
 import { MdxComponent } from "./extensions/mdx-component";
-import { LiveCodeBlock } from "./extensions/live-code-block";
+import { ChartMdx } from "./extensions/chart-mdx";
 import { LatexEmbedExtension } from "./extensions/latex-extension";
 import { colorAndStyleExtensions } from "./extensions/color-highlight";
 import { DragHandle } from "./extensions/drag-handle";
@@ -151,7 +151,7 @@ export const editorExtensions = [
   WikiLink,
   CalloutExtension,
   MdxComponent,
-  LiveCodeBlock,
+  ChartMdx,
   HeadingAnchors,
   AutoDirection,
   FindExtension,

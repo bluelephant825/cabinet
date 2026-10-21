@@ -4,7 +4,7 @@
  *
  * Renders a 2+ page document through the vendored pdfcn components with the
  * bundled OFL fonts and a network-disabled fetch — proves pagination, page
- * size, searchable text, repeating footer page numbers, image/QR/graph
+ * size, searchable text, repeating footer page numbers, image/QR/chart
  * embedding, and per-render theme isolation.
  */
 import { readFileSync, writeFileSync } from "node:fs";
@@ -35,9 +35,10 @@ import {
   TableHeader,
   TableRow,
 } from "../../src/vendor/pdfcn/registry/bases/takumi/components/table/table";
-import { PdfGraph } from "../../src/vendor/pdfcn/registry/bases/takumi/components/graph/graph";
 import { PdfImage } from "../../src/vendor/pdfcn/registry/bases/takumi/components/pdf-image/pdf-image";
 import { PdfQRCode } from "../../src/vendor/pdfcn/registry/bases/takumi/components/qrcode/qrcode";
+import { renderChartSvg } from "../../server/documents/charts/svg";
+import type { ResolvedChart } from "../../src/lib/charts/types";
 
 // Offline proof: nothing in the render may reach the network.
 globalThis.fetch = (() => {
@@ -91,16 +92,7 @@ const GateBody = () => (
     <Text>Gate paragraph text proving searchable body content.</Text>
     <PdfImage src={{ uri: "gate-image.png" }} width={120} caption="Gate image" />
     <PdfQRCode value="https://cabinet.test/gate" size={64} />
-    <PdfGraph
-      variant="bar"
-      data={[
-        { label: "A", value: 3 },
-        { label: "B", value: 7 },
-        { label: "C", value: 5 },
-      ]}
-      title="Gate chart"
-      height={180}
-    />
+    <PdfImage src={{ uri: "gate-chart.svg" }} width={483} height={180} caption="Gate chart" />
     <Table variant="line">
       <TableHeader>
         <TableRow header>
@@ -156,13 +148,25 @@ async function main() {
     console.error("usage: pdfcn-gate-render.tsx <out.pdf> <theme>");
     process.exit(2);
   }
+  const chartSpec: ResolvedChart = {
+    version: 1,
+    type: "bar",
+    title: "Gate chart",
+    data: { categories: ["A", "B", "C"], series: [{ name: "Value", values: [3, 7, 5] }] },
+  };
+  const chartSvg = await renderChartSvg(chartSpec, { width: 644, height: 240, theme: "light" });
   const pdf = await runWithPdfcnTheme(theme, () =>
     render(<Doc />, {
       size: "a4",
       margin: { top: 64, bottom: 64, left: 56, right: 56 },
       footer,
       fonts,
-      images: { sources: [{ src: "gate-image.png", data: makePng() }] },
+      images: {
+        sources: [
+          { src: "gate-image.png", data: makePng() },
+          { src: "gate-chart.svg", data: Buffer.from(chartSvg, "utf8") },
+        ],
+      },
       metadata: { title: "pdfcn gate", creator: "cabinet" },
     })
   );

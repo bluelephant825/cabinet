@@ -22,6 +22,7 @@ import { useCallback, useEffect, useRef, useState, useId } from "react";
 import { Code, Eye, ZoomIn, ZoomOut, Maximize } from "lucide-react";
 import { SafeHtml } from "@/components/ui/safe-html";
 import { renderMermaid } from "@/lib/diagrams/render-mermaid";
+import { ChartCodeBlockView } from "./chart-codeblock";
 
 // Kept identical to the previous CodeBlockLowlight config so non-mermaid
 // blocks look exactly as before.
@@ -249,8 +250,14 @@ function MermaidCodeBlockView({ node, selected, editor, getPos }: NodeViewProps)
   );
 }
 
+function CabinetCodeBlockView(props: NodeViewProps) {
+  return String(props.node.attrs.language ?? "").toLowerCase() === "echarts"
+    ? <ChartCodeBlockView {...props} />
+    : <MermaidCodeBlockView {...props} />;
+}
+
 export const MermaidCodeBlock = CodeBlockLowlight.extend({
   addNodeView() {
-    return ReactNodeViewRenderer(MermaidCodeBlockView);
+    return ReactNodeViewRenderer(CabinetCodeBlockView);
   },
 });

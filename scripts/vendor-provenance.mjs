@@ -13,7 +13,7 @@
  * `adapted` and must carry an `adaptationNote` in the vendor config.
  */
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { VENDORS } from './vendor-provenance.config.mjs'
@@ -139,9 +139,10 @@ export function runVendorProvenance(argv, vendorKey) {
   }
 }
 
-const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+const isMain = process.argv[1] && realpathSync(resolve(process.argv[1])) === fileURLToPath(import.meta.url)
 if (isMain) {
   const argv = process.argv.slice(2)
   const vIdx = argv.indexOf('--vendor')
-  runVendorProvenance(argv.filter((_, i) => i !== vIdx && i !== vIdx + 1), vIdx >= 0 ? argv[vIdx + 1] : 'genoffice')
+  const vendorArgs = vIdx >= 0 ? argv.filter((_, i) => i !== vIdx && i !== vIdx + 1) : argv
+  runVendorProvenance(vendorArgs, vIdx >= 0 ? argv[vIdx + 1] : 'genoffice')
 }

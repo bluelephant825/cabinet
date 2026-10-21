@@ -339,6 +339,7 @@ never triggers a download and external URLs stay on the iframe/native path.
 
 ## Troubleshooting
 
+- **Keychain dialogs during macOS browser tests**: a temporary `HOME` has no normal login keychain, so Chromium's native password/cookie encryption initialization can block the first navigation on an OS dialog. The E2E harness uses `test/support/test-chromium-launcher.ts` to enable Chromium's mock keychain only for dedicated temporary test profiles. The launcher rejects real-profile paths and TCP debug ports. Normal Cabinet browsing retains its real keychain configuration. Do not reset a system keychain to run these tests.
 - **Download fails offline**: status stays `missing` with an error; retry via
   `POST /browser/download` or Settings → Extensions → Download once online.
 - **User quit Chromium**: a clean exit goes to `stopped` with no relaunch

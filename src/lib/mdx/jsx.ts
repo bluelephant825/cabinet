@@ -177,6 +177,10 @@ function findMdxComponents(md: string): MdxMatch[] {
   while ((m = tagStart.exec(md)) !== null) {
     const [full, name, attrRaw, slash] = m;
     if (!isAllowedMdxComponent(name)) continue;
+    // <Chart> is handled by the dedicated balanced-brace scanner in
+    // src/lib/charts/mdx.ts; this scalar parser would truncate its nested
+    // object literals at the first inner `}`.
+    if (name === "Chart") continue;
     if (isInsideRanges(m.index, codeRanges)) continue;
 
     const props = parseJsxAttributes(attrRaw ?? "");

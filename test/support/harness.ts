@@ -19,6 +19,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { createFakeAgentCli, type FakeAgentCli, type FakeStep } from "./fake-agent-cli";
+import { createTestChromiumLauncher } from "./test-chromium-launcher";
 
 // Resolved by walking up to the nearest package.json rather than from
 // import.meta: the repo is CommonJS, and Playwright transpiles specs to CJS
@@ -122,12 +123,18 @@ export async function bootCabinet(options: BootOptions = {}): Promise<CabinetIns
     HOME: home,
     PATH: [binDir, process.env.PATH ?? ""].filter(Boolean).join(path.delimiter),
     CABINET_DATA_DIR: dataDir,
+    CABINET_USER_DATA: path.join(home, "user-data"),
+    CABINET_APP_PORT: String(appPort),
     CABINET_DAEMON_PORT: String(daemonPort),
     NODE_ENV: "production",
     // Auth is enabled exactly when KB_PASSWORD is non-empty. Keep it off so the
     // bullet tests the agent loop, not the login wall.
     KB_PASSWORD: "",
   };
+  delete env.CABINET_BROWSER_DEBUG_PORT;
+  if (process.env.CABINET_CHROMIUM_PATH) {
+    env.CABINET_CHROMIUM_PATH = await createTestChromiumLauncher(home, process.env.CABINET_CHROMIUM_PATH);
+  }
 
   const children: ChildProcess[] = [];
   const daemon = spawn("npx", ["tsx", "server/cabinet-daemon.ts"], {

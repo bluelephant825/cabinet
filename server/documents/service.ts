@@ -8,11 +8,13 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { validateActor } from "../../src/lib/documents/actor";
 import { authorizeCompositionPath, authorizeDocumentPath } from "../../src/lib/documents/policy";
 import {
   migrateComposition,
   validateComposition,
   type PdfComposition,
+  type PdfNode,
 } from "../../src/lib/documents/pdf-composition";
 import {
   PDFCN_CATALOG_VERSION,
@@ -45,6 +47,11 @@ import {
   recoveryUsage,
 } from "./recovery";
 import { DocumentBroker, type DocumentSession } from "./broker";
+import { ChartService, type ChartExportRequest, type ChartRenderRequest } from "./charts/service";
+import { ChartInsertionService } from "./charts/insert";
+import { DocumentExportService, type ExportMarkdownRequest } from "./charts/document-export";
+import { createChartResolveSession } from "./charts/resolve";
+import type { ChartInput, ChartResolveRequest, ChartSnapshot } from "../../src/lib/charts/types";
 import { selectOcrProvider } from "./ocr/registry";
 import { xlsxSidecarAvailable } from "./xlsx-sidecar-path";
 import type {
@@ -87,13 +94,6 @@ function looksEncryptedPdf(bytes: Uint8Array): boolean {
     "latin1",
   );
   return /\/Encrypt\b/.test(head) || /\/Encrypt\b/.test(tail);
-}
-
-function validateActor(actor: DocumentActor | undefined): DocumentActor {
-  if (actor === undefined) return { kind: "user" };
-  if (actor.kind === "user") return actor;
-  if (actor.kind === "agent" && typeof actor.id === "string" && actor.id) return actor;
-  throw new DocumentError("invalid", "Malformed actor");
 }
 
 const PDF_PREVIEW_CACHE_DIR = path.join(CABINET_INTERNAL_DIR, "documents", "preview-cache");
@@ -1140,6 +1140,45 @@ export class DocumentService {
     }
     assetStats.sort();
 
+    const chartNodes: PdfNode[] = [];
+    const collectCharts = (nodes: PdfNode[] | undefined): void => {
+      for (const n of nodes ?? []) {
+        if (n.type === "chart") chartNodes.push(n);
+        if (n.children) collectCharts(n.children);
+      }
+    };
+    for (const region of [composition.header, composition.body, composition.footer]) {
+      collectCharts(region);
+    }
+    let chartSnapshotsPath: string | undefined;
+    const chartSnapshotIds: string[] = [];
+    if (chartNodes.length > 0) {
+      if (chartNodes.length > 100) {
+        throw new DocumentError("too-large", "Composition exceeds 100 chart nodes");
+      }
+      const session = await createChartResolveSession(input.sourceVirtualPath);
+      const snapshots: Record<string, ChartSnapshot> = {};
+      let totalBytes = 0;
+      try {
+        for (const node of chartNodes) {
+          const snapshot = await session.resolve(node.data as unknown as ChartInput);
+          totalBytes += Buffer.byteLength(JSON.stringify(snapshot), "utf8");
+          if (totalBytes > 20 * 1024 * 1024) {
+            throw new DocumentError("too-large", "Captured chart snapshots exceed the 20MB limit");
+          }
+          snapshots[node.id] = snapshot;
+          chartSnapshotIds.push(snapshot.id);
+        }
+        chartSnapshotsPath = this.broker.scratchTempPath(".chart-snapshots.json");
+        await fs.writeFile(chartSnapshotsPath, JSON.stringify(snapshots));
+      } catch (err) {
+        if (chartSnapshotsPath) {
+          await fs.rm(chartSnapshotsPath, { force: true }).catch(() => {});
+        }
+        throw err;
+      }
+    }
+
     const previewKey = createHash("sha256")
       .update(
         [
@@ -1148,6 +1187,7 @@ export class DocumentService {
           PDFCN_RENDERER.version,
           composition.theme,
           ...assetStats,
+          ...chartSnapshotIds,
         ].join("\n"),
       )
       .digest("hex");
@@ -1157,6 +1197,9 @@ export class DocumentService {
       if (await fileExists(cacheFile)) {
         const metadata = await fs.readFile(`${cacheFile}.json`, "utf8").then((s) => JSON.parse(s)).catch(() => null);
         if (metadata?.sourceRevision === sourceRevision && metadata.layout) {
+          if (chartSnapshotsPath) {
+            await fs.rm(chartSnapshotsPath, { force: true }).catch(() => {});
+          }
           const job = this.broker.createJob("pdf-render", []);
           job.status = "done";
           job.result = { ...metadata, previewKey, cached: true };
@@ -1167,7 +1210,7 @@ export class DocumentService {
       // outputPaths includes the cache file so a cancelled render doesn't
       // leave a truncated PDF behind to be served as a later cache hit.
       const temporary = `${cacheFile}.${crypto.randomUUID()}.tmp`;
-      const job = this.broker.createJob("pdf-render", [temporary, `${temporary}.json`]);
+      const job = this.broker.createJob("pdf-render", [temporary, `${temporary}.json`, ...(chartSnapshotsPath ? [chartSnapshotsPath] : [])]);
       this.broker.onJobChange?.(job);
       void this.runPdfRenderJob(job.jobId, composition, assetsDir, temporary, {
         mode: "preview",
@@ -1175,6 +1218,8 @@ export class DocumentService {
         sourceVirtualPath: input.sourceVirtualPath,
         sourceRevision,
         previewKey,
+        chartSnapshotsPath,
+        chartSnapshotIds,
       });
       return { jobId: job.jobId };
     }
@@ -1190,7 +1235,7 @@ export class DocumentService {
     }
     const dest = await authorizeDocumentPath(destVirtual, { write: true });
     const outputPath = this.broker.tempPathFor(dest.absPath);
-    const job = this.broker.createJob("pdf-render", [outputPath]);
+    const job = this.broker.createJob("pdf-render", [outputPath, ...(chartSnapshotsPath ? [chartSnapshotsPath] : [])]);
     this.broker.onJobChange?.(job);
     void this.runPdfRenderJob(job.jobId, composition, assetsDir, outputPath, {
       mode: "publish",
@@ -1200,6 +1245,8 @@ export class DocumentService {
       dest: { virtualPath: dest.virtualPath, absPath: dest.absPath },
       replace: input.replace === true,
       saveAsCopy: input.saveAsCopy === true,
+      chartSnapshotsPath,
+      chartSnapshotIds,
     });
     return { jobId: job.jobId };
   }
@@ -1230,6 +1277,8 @@ export class DocumentService {
       dest?: { virtualPath: string; absPath: string };
       replace?: boolean;
       saveAsCopy?: boolean;
+      chartSnapshotsPath?: string;
+      chartSnapshotIds?: string[];
     },
   ): Promise<void> {
     const job = this.broker.jobs.get(jobId)!;
@@ -1237,7 +1286,7 @@ export class DocumentService {
       await fs.mkdir(path.dirname(outputPath), { recursive: true });
       const meta = (await this.broker.run(
         "pdfCompositionRender",
-        { composition, assetsDir, outputPath, mode: ctx.mode },
+        { composition, assetsDir, outputPath, mode: ctx.mode, chartSnapshotsPath: ctx.chartSnapshotsPath },
         job,
       )) as {
         pageCount: number;
@@ -1258,6 +1307,7 @@ export class DocumentService {
           compositionWarnings: meta.warnings,
           layout: meta.layout,
           sourceRevision: ctx.sourceRevision,
+          chartSnapshotIds: ctx.chartSnapshotIds,
         };
         const cacheFile = path.join(PDF_PREVIEW_CACHE_DIR, `${ctx.previewKey}.pdf`);
         await fs.writeFile(`${outputPath}.json`, JSON.stringify(job.result));
@@ -1309,6 +1359,7 @@ export class DocumentService {
           pageCount: meta.pageCount,
           warnings: meta.warnings.map((w) => w.message),
           mutationRecorded: ctx.actor.kind === "agent",
+          chartSnapshotIds: ctx.chartSnapshotIds,
         };
         job.status = "done";
         await this.broker.recordCommit(target.absPath, committed.revision, committed.size);
@@ -1325,6 +1376,7 @@ export class DocumentService {
           catalogVersion: PDFCN_CATALOG_VERSION,
           rendererVersion: meta.renderer.version,
           renderedAt: new Date().toISOString(),
+          chartSnapshotIds: ctx.chartSnapshotIds ?? [],
         });
         this.changed({
           virtualPath: target.virtualPath,
@@ -1341,6 +1393,10 @@ export class DocumentService {
       job.error = { code: e.code, message: e.message, details: e.details };
       this.broker.onJobChange?.(job);
       await fs.rm(outputPath, { force: true }).catch(() => {});
+    } finally {
+      if (ctx.chartSnapshotsPath) {
+        await fs.rm(ctx.chartSnapshotsPath, { force: true }).catch(() => {});
+      }
     }
   }
 
@@ -1534,6 +1590,83 @@ export class DocumentService {
   }
 
 
+
+  private chartService?: ChartService;
+
+  private charts(): ChartService {
+    this.chartService ??= new ChartService(this.broker, (event) => this.changed(event));
+    return this.chartService;
+  }
+
+  chartResolve(request: ChartResolveRequest): Promise<ChartSnapshot> {
+    return this.charts().resolve(request);
+  }
+
+  chartResolveBatch(input: {
+    documentPath: string;
+    documentContent?: string;
+    inputs: ChartInput[];
+  }): Promise<{ snapshots: ChartSnapshot[] }> {
+    return this.charts().resolveBatch(input);
+  }
+
+  chartRender(request: ChartRenderRequest): Promise<{ jobId: string }> {
+    return this.charts().render(request);
+  }
+
+  chartCreate(input: { virtualPath: string; spec: ChartInput; actor?: DocumentActor }) {
+    return this.charts().create(input);
+  }
+
+  chartUpdate(input: { virtualPath: string; spec: ChartInput; baseRevision: string; actor?: DocumentActor }) {
+    return this.charts().update(input);
+  }
+
+  chartExport(request: ChartExportRequest): Promise<{ jobId: string }> {
+    return this.charts().export(request);
+  }
+
+  private chartInserter?: ChartInsertionService;
+
+  private chartInsertions(): ChartInsertionService {
+    this.chartInserter ??= new ChartInsertionService(this.broker, (event) => this.changed(event));
+    return this.chartInserter;
+  }
+
+  chartInspect(request: unknown) {
+    return this.chartInsertions().inspect(request);
+  }
+
+  chartInsert(request: unknown) {
+    return this.chartInsertions().insert(request);
+  }
+
+  chartArtifact(key: string) {
+    return this.charts().artifact(key);
+  }
+
+  chartArtifactSnapshot(key: string) {
+    return this.charts().artifactSnapshot(key);
+  }
+
+  private exportService?: DocumentExportService;
+
+  private exports(): DocumentExportService {
+    this.exportService ??= new DocumentExportService(this.broker);
+    return this.exportService;
+  }
+
+  exportMarkdown(request: ExportMarkdownRequest): Promise<{ jobId: string }> {
+    return this.exports().exportMarkdown(request);
+  }
+
+  exportArtifact(key: string) {
+    return this.exports().artifact(key);
+  }
+
+  exportArtifactSnapshot(key: string) {
+    return this.exports().artifactSnapshot(key);
+  }
 
   markJobRecorded(jobId: string): JobInfo {
     return this.broker.markJobRecorded(jobId);

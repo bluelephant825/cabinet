@@ -244,6 +244,20 @@ test("setDoc updates document-level props and validates", () => {
   assert.equal(usePdfComposerStore.getState().composition!.theme, "elegant");
 });
 
+test("insertPalette('chart') seeds a valid Cabinet chart spec", () => {
+  const s = load();
+  const err = s.insertPalette("chart");
+  assert.equal(err, null);
+  const c = usePdfComposerStore.getState().composition!;
+  const node = c.body[c.body.length - 1];
+  assert.equal(node.type, "chart");
+  assert.equal(node.props?.height, 240);
+  assert.equal(node.props?.showDataTable, false);
+  const data = node.data as { type?: string; data?: { categories?: string[] } };
+  assert.equal(data.type, "bar");
+  assert.ok(Array.isArray(data.data?.categories));
+});
+
 test("locateIn reports region and parent", () => {
   const c = tree();
   assert.deepEqual(locateIn(c, "h1"), {

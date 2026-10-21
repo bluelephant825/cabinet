@@ -29,6 +29,26 @@ GenOffice NOTICE text:
 | `pdfjs-dist` (PDF.js) | Apache-2.0 | in-app PDF rendering |
 | `pdf-lib` | MIT | PDF inspection in tests/tools |
 | `jszip` | MIT OR GPL-3.0-or-later (MIT used) | DOCX container handling |
+| `mystmd` | MIT | local Markdown-to-DOCX/TeX export CLI |
+| `npm` (from the build's Node installation; currently 12.0.2) | Artistic-2.0 | real CLI required by MyST's Node/npm compatibility check; package licenses ship in `node_modules/npm` |
+
+## Chart engine packages
+
+| Package | License | Role |
+| --- | --- | --- |
+| `echarts` 6.1.0 | Apache-2.0 (includes NOTICE) | shared chart engine: interactive SVG, SSR SVG and PNG raster input |
+| `zrender` 6.1.0 | BSD-3-Clause | ECharts rendering core, shipped as a required dependency of `echarts` |
+| `@resvg/resvg-wasm` 2.6.2 | MPL-2.0 | worker-side SVG→PNG rasterizer (wasm) |
+| `json5` 2.2.3 | MIT | restricted data-literal parsing for MDX chart props |
+| `fast-xml-parser` 5.11.1 | MIT | chart SVG sanitizer; shared with the RSS reader runtime |
+
+Apache ECharts NOTICE text:
+
+> Apache ECharts
+> Copyright 2017-2026 The Apache Software Foundation
+>
+> This product includes software developed at
+> The Apache Software Foundation (https://www.apache.org/).
 
 ## Browser automation packages
 

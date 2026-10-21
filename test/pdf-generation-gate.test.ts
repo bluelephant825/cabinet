@@ -61,6 +61,7 @@ test("gate: A4 pagination, searchable text, footer page numbers", async () => {
   const full = allText(geo);
   assert.ok(full.includes("Gate Heading Alpha"), "heading text missing");
   assert.ok(full.includes("cell-"), "table cell text missing");
+  assert.ok(full.includes("Gate chart"), "chart caption text missing");
   assert.ok(
     allText(geo, doc.getPageCount() - 1).includes(String(doc.getPageCount())),
     `footer page number ${doc.getPageCount()} missing on last page`,

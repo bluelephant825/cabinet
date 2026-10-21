@@ -25,6 +25,9 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
 
 function sendError(res: http.ServerResponse, err: unknown): void {
   if (err instanceof DocumentError) {
+    if (err.code === "too-large") {
+      res.shouldKeepAlive = false;
+    }
     sendJson(res, err.httpStatus, {
       error: err.message,
       code: err.code,
@@ -41,6 +44,34 @@ async function readJson(req: http.IncomingMessage): Promise<Json> {
   if (chunks.length === 0) return {};
   try {
     return JSON.parse(Buffer.concat(chunks).toString("utf-8")) as Json;
+  } catch {
+    throw new DocumentError("invalid", "Request body is not valid JSON");
+  }
+}
+
+const CHART_MAX_BODY_BYTES = 8 * 1024 * 1024;
+
+async function readJsonBounded(req: http.IncomingMessage, cap: number): Promise<Json> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  const body = await new Promise<Buffer>((resolve, reject) => {
+    const onData = (c: Buffer) => {
+      total += c.byteLength;
+      if (total > cap) {
+        req.removeListener("data", onData);
+        req.pause();
+        reject(new DocumentError("too-large", `Request body exceeds the ${cap}-byte limit`));
+        return;
+      }
+      chunks.push(c);
+    };
+    req.on("data", onData);
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", () => reject(new DocumentError("invalid", "Request body could not be read")));
+  });
+  if (body.length === 0) return {};
+  try {
+    return JSON.parse(body.toString("utf-8")) as Json;
   } catch {
     throw new DocumentError("invalid", "Request body is not valid JSON");
   }
@@ -140,6 +171,106 @@ export async function handleDocumentsRequest(
       const file = await service.pdfPreviewFile(parts[2]);
       res.writeHead(200, { "Content-Type": "application/pdf" });
       fs.createReadStream(file).pipe(res);
+      return true;
+    }
+
+    if (req.method === "POST" && parts[1] === "export-markdown" && parts.length === 2) {
+      const body = await readJsonBounded(req, CHART_MAX_BODY_BYTES);
+      sendJson(res, 200, await service.exportMarkdown(body as never));
+      return true;
+    }
+
+    if (req.method === "GET" && parts[1] === "exports" && parts[2]
+      && parts[3] === "snapshots" && parts.length === 4) {
+      const manifest = await service.exportArtifactSnapshot(parts[2]);
+      if (!manifest) {
+        sendJson(res, 404, { error: "Export snapshots not found or expired", code: "not-found" });
+        return true;
+      }
+      sendJson(res, 200, manifest);
+      return true;
+    }
+
+    if (req.method === "GET" && parts[1] === "exports" && parts[2] && parts.length === 3) {
+      const artifact = await service.exportArtifact(parts[2]);
+      if (!artifact) {
+        sendJson(res, 404, { error: "Export artifact not found or expired", code: "not-found" });
+        return true;
+      }
+      res.writeHead(200, {
+        "Content-Type": artifact.contentType,
+        "Content-Disposition": `attachment; filename="${artifact.filename.replace(/["\\]/g, "_")}"`,
+      });
+      const stream = fs.createReadStream(artifact.absPath);
+      stream.on("error", () => {
+        if (!res.headersSent) {
+          sendJson(res, 404, { error: "Export artifact not found or expired", code: "not-found" });
+        }
+        res.destroy();
+      });
+      stream.pipe(res);
+      return true;
+    }
+
+    if (parts[1] === "charts") {
+      if (req.method === "GET" && parts[2] === "artifacts" && parts[3]) {
+        if (parts.length === 5 && parts[4] === "snapshot") {
+          sendJson(res, 200, await service.chartArtifactSnapshot(parts[3]));
+          return true;
+        }
+        if (parts.length !== 4) {
+          sendJson(res, 404, { error: "Unknown charts route", code: "not-found" });
+          return true;
+        }
+        const artifact = await service.chartArtifact(parts[3]);
+        res.writeHead(200, { "Content-Type": artifact.contentType });
+        const stream = fs.createReadStream(artifact.absPath);
+        stream.on("error", () => {
+          if (!res.headersSent) {
+            sendJson(res, 404, { error: "Chart artifact not found or expired", code: "not-found" });
+          }
+          res.destroy();
+        });
+        stream.pipe(res);
+        return true;
+      }
+      if (req.method === "POST") {
+        if (parts.length !== 3) {
+          sendJson(res, 404, { error: "Unknown charts route", code: "not-found" });
+          return true;
+        }
+        const body = await readJsonBounded(req, CHART_MAX_BODY_BYTES);
+        switch (parts[2]) {
+          case "resolve":
+            sendJson(res, 200, await service.chartResolve(body as never));
+            return true;
+          case "resolve-batch":
+            sendJson(res, 200, await service.chartResolveBatch(body as never));
+            return true;
+          case "render":
+            sendJson(res, 200, await service.chartRender(body as never));
+            return true;
+          case "create":
+            sendJson(res, 200, await service.chartCreate(body as never));
+            return true;
+          case "update":
+            sendJson(res, 200, await service.chartUpdate(body as never));
+            return true;
+          case "inspect":
+            sendJson(res, 200, await service.chartInspect(body as never));
+            return true;
+          case "insert":
+            sendJson(res, 200, await service.chartInsert(body as never));
+            return true;
+          case "export":
+            sendJson(res, 200, await service.chartExport(body as never));
+            return true;
+          default:
+            sendJson(res, 404, { error: "Unknown charts route", code: "not-found" });
+            return true;
+        }
+      }
+      sendJson(res, 405, { error: "Method not allowed", code: "invalid" });
       return true;
     }
 

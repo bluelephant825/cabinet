@@ -194,6 +194,68 @@ test("validate: unknown prop and missing required prop", () => {
   assert.ok(codes(missing).includes("bad-prop"));
 });
 
+// ── chart nodes (catalog 1.2.0) ─────────────────────────────────────────────
+
+const CHART_SPEC = {
+  version: 1,
+  type: "bar",
+  title: "Key metric",
+  data: { categories: ["A", "B"], series: [{ name: "s", values: [1, 2] }] },
+};
+
+test("validate: chart node accepts a Cabinet chart spec", () => {
+  const r = validateComposition(
+    base({ body: [{ type: "chart", id: "c1", props: { height: 200 }, data: CHART_SPEC }] }),
+  );
+  assert.equal(r.ok, true, JSON.stringify(r.ok ? null : r.errors));
+});
+
+test("validate: chart node accepts a source-bound spec and a file ref", () => {
+  const sourced = validateComposition(
+    base({
+      body: [{
+        type: "chart",
+        id: "c1",
+        data: {
+          version: 1,
+          type: "bar",
+          dataSource: { kind: "csv", path: "sales.csv", bindings: { category: "q", value: "v" } },
+        },
+      }],
+    }),
+  );
+  assert.equal(sourced.ok, true, JSON.stringify(sourced.ok ? null : sourced.errors));
+  const ref = validateComposition(
+    base({ body: [{ type: "chart", id: "c1", data: { version: 1, src: "charts/a.chart.json" } }] }),
+  );
+  assert.equal(ref.ok, true, JSON.stringify(ref.ok ? null : ref.errors));
+});
+
+test("validate: chart node rejects a non-spec payload", () => {
+  const r = validateComposition(
+    base({ body: [{ type: "chart", id: "c1", data: { data: [{ label: "A", value: 1 }] } }] }),
+  );
+  assert.ok(codes(r).includes("bad-data"), JSON.stringify(r.ok ? null : r.errors));
+});
+
+test("validate: legacy graph nodes are rejected explicitly", () => {
+  const r = validateComposition(
+    base({ body: [{ type: "graph", id: "g1", data: { data: [] } }] }),
+  );
+  assert.ok(codes(r).includes("unknown-type"));
+  assert.ok(
+    !r.ok && r.errors.some((e) => e.message.includes('"graph"') && e.message.includes('"chart"')),
+    "graph rejection must name the chart replacement",
+  );
+});
+
+test("validate: chart prop bounds", () => {
+  const r = validateComposition(
+    base({ body: [{ type: "chart", id: "c1", props: { height: 900 }, data: CHART_SPEC }] }),
+  );
+  assert.ok(codes(r).includes("bad-prop"));
+});
+
 // ── templates ─────────────────────────────────────────────────────────────
 
 test("templates: blank, invoice, report all validate", () => {

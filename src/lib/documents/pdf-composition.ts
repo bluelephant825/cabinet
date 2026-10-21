@@ -12,6 +12,7 @@ import {
   type PdfPropSpec,
 } from "./pdf-component-catalog";
 import { isPdfColor, validatePdfThemeOverrides, type PdfThemeOverrides } from "./pdf-theme-catalog";
+import { validateChart } from "../charts/schema";
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [k: string]: JsonValue };
 
@@ -202,13 +203,15 @@ function checkData(
       if (cells > MAX_TABLE_CELLS) errors.push(err(path, "too-large", `table exceeds ${MAX_TABLE_CELLS} cells`));
       break;
     }
-    case "chart": {
-      const points = (d as { data?: unknown })?.data ?? d;
-      if (!Array.isArray(points)) {
-        errors.push(err(path, "bad-data", "chart data must be an array of {label,value} or series"));
+    case "cabinet-chart": {
+      const result = validateChart(d);
+      if (!result.ok) {
+        errors.push(err(path, "bad-data", `chart data failed validation: ${result.errors.map((e) => `${e.path ? `${e.path}: ` : ""}${e.message}`).join("; ")}`));
         return;
       }
-      if (points.length > 5000) errors.push(err(path, "too-large", "chart data exceeds 5000 points"));
+      if (JSON.stringify(result.value).length > 1024 * 1024) {
+        errors.push(err(path, "too-large", "chart data exceeds 1MB"));
+      }
       break;
     }
     case "kv": {
@@ -311,6 +314,10 @@ export function validateComposition(input: unknown): ValidationResult {
       }
       if (typeof n.type !== "string") {
         errors.push(err(np, "unknown-type", "node.type is required"));
+        continue;
+      }
+      if (n.type === "graph") {
+        errors.push(err(np, "unknown-type", 'component "graph" was removed in catalog 1.2.0; use "chart" with a Cabinet chart spec'));
         continue;
       }
       const spec = componentSpec(n.type);

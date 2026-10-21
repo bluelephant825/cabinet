@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import JSZip from "jszip";
 import { revisionOf } from "../../src/lib/documents/revision";
 import { DocumentError } from "../../src/lib/documents/errors";
+import { sanitizeChartSvg } from "./charts/svg-sanitize";
 
 /**
  * Binary-safe document persistence. Every document write flows through
@@ -62,8 +63,10 @@ export interface CommitBytesInput {
    * for `.pdf.source.json` composition sources committed through the daemon.
    * `"utf8"` requires valid UTF-8 and rejects NUL bytes — used for `.md`/`.mdx`
    * markdown conversion outputs, which have no binary signature to check.
+   * `"png"`/`"svg"` are used for chart export destinations: PNG checks its
+   * signature, SVG requires valid UTF-8 plus the narrow chart sanitizer.
    */
-  signatureCheck?: "json" | "utf8";
+  signatureCheck?: "json" | "utf8" | "png" | "svg";
 }
 
 export interface CommitResult {
@@ -177,6 +180,26 @@ export async function commitBytes(input: CommitBytesInput): Promise<CommitResult
     if (bytes.includes(0)) {
       if (input.tempPath) await removeQuiet(input.tempPath);
       throw new DocumentError("invalid", "File contains NUL bytes — not a text document");
+    }
+  } else if (input.signatureCheck === "png") {
+    const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    if (bytes.length < sig.length || !sig.every((byte, index) => bytes[index] === byte)) {
+      if (input.tempPath) await removeQuiet(input.tempPath);
+      throw new DocumentError("invalid", "File does not start with a PNG signature");
+    }
+  } else if (input.signatureCheck === "svg") {
+    let text: string;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      if (input.tempPath) await removeQuiet(input.tempPath);
+      throw new DocumentError("invalid", "File is not valid UTF-8");
+    }
+    try {
+      sanitizeChartSvg(text);
+    } catch {
+      if (input.tempPath) await removeQuiet(input.tempPath);
+      throw new DocumentError("invalid", "File is not a sanitized chart SVG");
     }
   } else {
     await validateSignature(absPath, bytes);

@@ -1630,7 +1630,7 @@ function TreeNodeImpl({
                     <ContextMenuItem
                       onClick={() =>
                         void runExport(async (c) => {
-                          const result = await downloadMarkdownBundle(c, title, markdownAssetBase);
+                          const result = await downloadMarkdownBundle(c, title, markdownAssetBase, { documentPath: node.path });
                           notifyMissingExportImages(result.failedImages);
                         })
                       }

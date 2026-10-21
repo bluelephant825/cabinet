@@ -24,7 +24,12 @@ const columns = (...children: PdfNode[]) => node("columns", { gap: 18 }, childre
 const list = (...items: string[]) => node("list", { items });
 const form = (title: string, fields: string[]) => node("form", { title, groups: [{ fields: fields.map((label) => ({ label })) }] });
 const signature = (label = "Authorized signature") => node("signature", { label });
-const graph = (title: string, values: number[]) => node("graph", { title, variant: "bar", height: 160 }, undefined, { data: values.map((value, i) => ({ label: ["Jan", "Feb", "Mar", "Apr"][i], value })) });
+const chart = (title: string, values: number[]) => node("chart", { height: 160 }, undefined, {
+  version: 1,
+  type: "bar",
+  title,
+  data: { categories: ["Jan", "Feb", "Mar", "Apr"].slice(0, values.length), series: [{ name: title, values }] },
+});
 const footer = () => node("page-number", { align: "center", format: "Page {page} of {total}" });
 const panel = (n: PdfNode, backgroundColor = "muted"): PdfNode => ({ ...n, layout: { padding: 12, backgroundColor, borderRadius: 4 } });
 function block(id: string, label: string, category: string, description: string, body: PdfNode[], page?: PdfComposition["page"]): PdfBlock {
@@ -55,9 +60,9 @@ function invoice(style: string): PdfBlock {
 }
 function report(kind: string): PdfBlock {
   const content: Record<string, PdfNode[]> = {
-    financial: [columns(panel(kv([["Revenue", "$124,000"], ["Net income", "$28,600"]])), panel(kv([["Growth", "18%"], ["Margin", "23%"]]))), graph("Quarterly revenue", [24,28,32,40]), table(["Account", "Budget", "Actual"], [["Revenue", "120,000", "124,000"], ["Operating costs", "92,000", "95,400"]])],
-    marketing: [graph("Campaign reach", [120,180,220,310]), columns(section("Audience", [list("New visitors: 12,400", "Returning visitors: 4,200")]), section("Channels", [table(["Channel", "Leads"], [["Search", "240"], ["Email", "180"], ["Social", "120"]])])), section("Next campaign", [text("Test new creative and optimize landing-page conversion.")])],
-    operations: [table(["Workstream", "Owner", "Status"], [["Fulfillment", "Alex", "On track"], ["Support", "Sam", "Review"], ["Infrastructure", "Jordan", "On track"]]), graph("Orders fulfilled", [80,95,110,125]), section("Action plan", [list("Reduce handling time", "Publish the updated runbook", "Review service levels weekly")])],
+    financial: [columns(panel(kv([["Revenue", "$124,000"], ["Net income", "$28,600"]])), panel(kv([["Growth", "18%"], ["Margin", "23%"]]))), chart("Quarterly revenue", [24,28,32,40]), table(["Account", "Budget", "Actual"], [["Revenue", "120,000", "124,000"], ["Operating costs", "92,000", "95,400"]])],
+    marketing: [chart("Campaign reach", [120,180,220,310]), columns(section("Audience", [list("New visitors: 12,400", "Returning visitors: 4,200")]), section("Channels", [table(["Channel", "Leads"], [["Search", "240"], ["Email", "180"], ["Social", "120"]])])), section("Next campaign", [text("Test new creative and optimize landing-page conversion.")])],
+    operations: [table(["Workstream", "Owner", "Status"], [["Fulfillment", "Alex", "On track"], ["Support", "Sam", "Review"], ["Infrastructure", "Jordan", "On track"]]), chart("Orders fulfilled", [80,95,110,125]), section("Action plan", [list("Reduce handling time", "Publish the updated runbook", "Review service levels weekly")])],
     security: [node("callout", { title: "Risk posture", text: "Two medium findings require remediation.", variant: "warning" }), table(["Finding", "Severity", "Owner"], [["Access review", "Medium", "IT"], ["Backup verification", "Medium", "Operations"]]), section("Controls", [list("Multi-factor authentication enabled", "Backups encrypted", "Audit logging active")]), section("Remediation", [text("Complete access recertification and test restoration before the next review.")])],
   };
   return block(`report-${kind}`, `Report ${kind[0].toUpperCase()}${kind.slice(1)}`, "Reports", `A structured ${kind} report with metrics and actionable findings.`, [

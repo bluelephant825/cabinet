@@ -27,20 +27,30 @@ turndown.addRule("documentProperties", {
   replacement: () => "",
 });
 
-// Serialize live code blocks back to ```jsx live fenced blocks.
-// Must be registered BEFORE the generic codeBlock rule so it matches first.
-turndown.addRule("liveCodeBlock", {
+// Serialize chart MDX markers back to their authoritative JSX source. The
+// <Chart spec={…} /> literal lives untouched in the data attribute until the
+// editor rewrites it, so this round-trips the original text byte-for-byte.
+// The echarts-fence wrapper carries the same attrs but is skipped so its
+// inner <pre> falls through to the codeBlock rule.
+turndown.addRule("cabinetChart", {
   filter: (node) => {
+    const el = node as HTMLElement;
     return (
-      node.nodeName === "PRE" &&
-      (node as HTMLElement).getAttribute("data-live-code") === "true"
+      node.nodeName === "DIV" &&
+      (el.getAttribute("data-cabinet-chart") === "true" ||
+        el.hasAttribute("data-cabinet-chart-source"))
     );
   },
-  replacement: (_content, node) => {
+  replacement: (content, node) => {
     const el = node as HTMLElement;
-    const code = el.querySelector("code");
-    const text = code?.textContent ?? el.textContent ?? "";
-    return `\n\`\`\`jsx live\n${text}\n\`\`\`\n`;
+    if (el.getAttribute("data-cabinet-chart-format") === "fence") {
+      return content;
+    }
+    const source =
+      el.getAttribute("data-cabinet-chart-source") ??
+      el.getAttribute("data-chart-source") ??
+      "";
+    return `\n${source}\n`;
   },
 });
 
@@ -71,9 +81,7 @@ turndown.addRule("codeBlock", {
     return (
       node.nodeName === "PRE" &&
       node.firstChild !== null &&
-      node.firstChild.nodeName === "CODE" &&
-      // Skip live code blocks — handled by the liveCodeBlock rule above.
-      (node as HTMLElement).getAttribute("data-live-code") !== "true"
+      node.firstChild.nodeName === "CODE"
     );
   },
   replacement: (_content, node) => {

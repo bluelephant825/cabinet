@@ -23,6 +23,8 @@ import { useTreeStore } from "@/stores/tree-store";
 import type { TreeNode } from "@/types";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { ChartEditor } from "@/components/charts/chart-editor";
+import type { ChartInput } from "@/lib/charts/types";
 import { Switch } from "@/components/ui/switch";
 import { useLocale } from "@/i18n/use-locale";
 import { cn } from "@/lib/utils";
@@ -190,93 +192,6 @@ function KvEditor({
       >
         <Plus className="mr-1 h-3 w-3" /> {t("pdfComposer:addEntry")}
       </Button>
-    </div>
-  );
-}
-
-function ChartEditor({
-  data,
-  onChange,
-}: {
-  data: JsonValue | undefined;
-  onChange: (d: JsonValue) => void;
-}) {
-  const { t } = useLocale();
-  const points = (data as { data?: unknown })?.data ?? data;
-  const simple =
-    Array.isArray(points) &&
-    points.every((p) => p && typeof p === "object" && !Array.isArray(p) && "label" in p);
-  const [raw, setRaw] = useState(() => JSON.stringify(points ?? [], null, 2));
-  const [err, setErr] = useState<string | null>(null);
-
-  if (simple) {
-    const rows = points as { label: string; value: number }[];
-    return (
-      <div className="mb-3">
-        {rows.map((p, i) => (
-          <div key={i} className="mb-1 flex gap-1">
-            <input
-              className="h-7 flex-1 rounded-md border border-input bg-background px-1.5 text-[11px]"
-              value={p.label}
-              onChange={(ev) =>
-                onChange({
-                  data: rows.map((x, j) => (j === i ? { ...x, label: ev.target.value } : x)),
-                } as unknown as JsonValue)
-              }
-            />
-            <input
-              className="h-7 w-20 rounded-md border border-input bg-background px-1.5 text-[11px]"
-              type="number"
-              value={p.value}
-              onChange={(ev) =>
-                onChange({
-                  data: rows.map((x, j) => (j === i ? { ...x, value: Number(ev.target.value) } : x)),
-                } as unknown as JsonValue)
-              }
-            />
-            <button
-              type="button"
-              className="text-muted-foreground hover:text-destructive"
-              aria-label={t("pdfComposer:removeRow")}
-              onClick={() =>
-                onChange({ data: rows.filter((_, j) => j !== i) } as unknown as JsonValue)
-              }
-            >
-              <Trash2 className="h-3 w-3" />
-            </button>
-          </div>
-        ))}
-        <Button
-          variant="outline"
-          size="sm"
-          className="mt-1 h-7 text-xs"
-          onClick={() =>
-            onChange({ data: [...rows, { label: "", value: 0 }] } as unknown as JsonValue)
-          }
-        >
-          <Plus className="mr-1 h-3 w-3" /> {t("pdfComposer:addPoint")}
-        </Button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="mb-3">
-      <textarea
-        className="min-h-24 w-full rounded-md border border-input bg-background p-1.5 font-mono text-[11px]"
-        value={raw}
-        onChange={(e) => setRaw(e.target.value)}
-        onBlur={() => {
-          try {
-            const parsed = JSON.parse(raw);
-            setErr(null);
-            onChange(parsed as JsonValue);
-          } catch {
-            setErr(t("pdfComposer:invalidJson"));
-          }
-        }}
-      />
-      {err && <p className="text-[11px] text-destructive">{err}</p>}
     </div>
   );
 }
@@ -779,6 +694,7 @@ export function ComposerInspector() {
   const remove = usePdfComposerStore((s) => s.remove);
   const setDoc = usePdfComposerStore((s) => s.setDoc);
   const [jsonMode, setJsonMode] = useState(false);
+  const [chartEditingId, setChartEditingId] = useState<string | null>(null);
   const firstFieldRef = useMemo(() => ({ current: 0 }), []);
 
   useEffect(() => {
@@ -890,13 +806,34 @@ export function ComposerInspector() {
                 />
               </>
             )}
-            {spec.data?.kind === "chart" && (
-              <>
+            {spec.data?.kind === "cabinet-chart" && (
+              <div className="mb-3">
                 <div className="mb-1 select-none text-[11px] font-medium text-muted-foreground">
                   {t("pdfComposer:chartData")}
                 </div>
-                <ChartEditor data={node.data} onChange={(d) => updateData(node.id, d)} />
-              </>
+                {chartEditingId === node.id ? (
+                  <ChartEditor
+                    key={node.id}
+                    value={(node.data ?? {}) as unknown as ChartInput}
+                    onApply={(value) => {
+                      updateData(node.id, value as unknown as JsonValue);
+                      setChartEditingId(null);
+                    }}
+                    onCancel={() => setChartEditingId(null)}
+                    documentPath={path}
+                  />
+                ) : (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 text-xs"
+                    onClick={() => setChartEditingId(node.id)}
+                  >
+                    {t("pdfComposer:editChart")}
+                  </Button>
+                )}
+              </div>
             )}
             <details className="my-3 rounded border border-border p-2">
               <summary className="cursor-pointer text-xs">{t("pdfBuilder:layoutSettings")}</summary>
