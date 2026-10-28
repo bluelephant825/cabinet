@@ -1,6 +1,8 @@
-import { isChartType } from "./catalog";
+import { CHART_OPTION_TYPES, isChartType } from "./catalog";
 import { validateChartDataSource, validateChartRelativePath } from "./source";
 import type { ChartInput, ChartType, ChartValidation, ChartValidationError } from "./types";
+import { ANNOTATION_SHAPE, CAMERA_SHAPE, validateGalleryData, validateShape } from "./gallery-schema";
+import { isGalleryType } from "./gallery-types";
 
 export const CHART_LIMITS = {
   maxBytes: 1024 * 1024,
@@ -13,6 +15,12 @@ export const CHART_LIMITS = {
   maxGeometryBytes: 5 * 1024 * 1024,
   maxGeometryCoordinates: 100_000,
   maxPaletteColors: 64,
+  maxGraphNodes: 2000,
+  maxGraphEdges: 10000,
+  maxGaugeValues: 8,
+  maxParallelDimensions: 32,
+  minParallelDimensions: 2,
+  maxLinesPaths: 32,
   minWidth: 160,
   maxWidth: 4096,
   minHeight: 120,
@@ -24,14 +32,16 @@ export const CHART_LIMITS = {
 const DANGEROUS_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 const TOP_LEVEL_KEYS = new Set([
   "version", "id", "title", "description", "caption", "altText",
-  "type", "data", "dataSource", "options", "advanced", "src",
+  "type", "data", "dataSource", "options", "advanced", "annotations", "src",
 ]);
 const SPEC_ONLY_KEYS = new Set([
-  "id", "title", "description", "caption", "altText", "type", "data", "dataSource", "options", "advanced",
+  "id", "title", "description", "caption", "altText", "type", "data", "dataSource", "options", "advanced", "annotations",
 ]);
 const OPTION_KEYS = new Set([
   "height", "width", "currency", "locale", "decimals", "palette",
   "orientation", "stacked", "legend", "grid", "labels", "zoom", "xTitle", "yTitle",
+  "layout", "treeLayout", "symbol", "smooth", "step", "rose",
+  "coordinate", "camera", "lineWidth", "brush", "toolbox",
 ]);
 const ADVANCED_KEYS = new Set(["grid", "xAxis", "yAxis", "legend", "label", "dataZoom", "visualMap"]);
 
@@ -74,7 +84,8 @@ export function validateChart(input: unknown): ChartValidation {
   }
 
   validateMeta(input, errors);
-  validateOptions(input.options, errors);
+  if (input.annotations !== undefined) validateShape(ANNOTATION_SHAPE, input.annotations, "annotations", errors);
+  validateOptions(input.options, errors, input.type as ChartType);
   validateAdvanced(input.advanced, errors);
 
   const hasData = input.data !== undefined;
@@ -86,7 +97,7 @@ export function validateChart(input: unknown): ChartValidation {
   } else if (!hasData) {
     errors.push({ path: "data", code: "required", message: "chart must define data or dataSource" });
   } else {
-    validateData(input.type as string, input.data, errors);
+    validateData(input.type as string, input.data, errors, input.options);
   }
 
   return errors.length ? fail(errors) : { ok: true, value: input as unknown as ChartInput };
@@ -106,7 +117,7 @@ function validateMeta(input: Record<string, unknown>, errors: ChartValidationErr
 }
 
 
-function validateOptions(input: unknown, errors: ChartValidationError[]): void {
+function validateOptions(input: unknown, errors: ChartValidationError[], chartType?: ChartType): void {
   if (input === undefined) return;
   if (!isPlainObject(input)) {
     errors.push({ path: "options", code: "type", message: "options must be a plain object" });
@@ -139,7 +150,7 @@ function validateOptions(input: unknown, errors: ChartValidationError[]): void {
   if (input.orientation !== undefined && input.orientation !== "vertical" && input.orientation !== "horizontal") {
     errors.push({ path: "options.orientation", code: "invalid", message: 'orientation must be "vertical" or "horizontal"' });
   }
-  for (const key of ["stacked", "grid", "labels", "zoom"] as const) {
+  for (const key of ["stacked", "grid", "labels", "zoom", "brush", "toolbox"] as const) {
     if (input[key] !== undefined && typeof input[key] !== "boolean") {
       errors.push({ path: `options.${key}`, code: "type", message: `${key} must be a boolean` });
     }
@@ -151,6 +162,42 @@ function validateOptions(input: unknown, errors: ChartValidationError[]): void {
     const value = input[key];
     if (value !== undefined && (typeof value !== "string" || value.length > CHART_LIMITS.maxLabelLength)) {
       errors.push({ path: `options.${key}`, code: "invalid", message: `${key} must be a string up to ${CHART_LIMITS.maxLabelLength} characters` });
+    }
+  }
+
+  if (input.layout !== undefined && input.layout !== "none" && input.layout !== "circular") {
+    errors.push({ path: "options.layout", code: "invalid", message: 'layout must be "none" or "circular"' });
+  }
+  if (input.treeLayout !== undefined && input.treeLayout !== "orthogonal" && input.treeLayout !== "radial") {
+    errors.push({ path: "options.treeLayout", code: "invalid", message: 'treeLayout must be "orthogonal" or "radial"' });
+  }
+  if (input.symbol !== undefined && !["circle", "rect", "roundRect", "triangle", "diamond", "pin", "arrow"].includes(input.symbol as string)) {
+    errors.push({ path: "options.symbol", code: "invalid", message: 'symbol must be "circle", "rect", "roundRect", "triangle", "diamond", "pin" or "arrow"' });
+  }
+  if (input.smooth !== undefined && typeof input.smooth !== "boolean") {
+    errors.push({ path: "options.smooth", code: "type", message: "smooth must be a boolean" });
+  }
+  if (input.step !== undefined && input.step !== "start" && input.step !== "middle" && input.step !== "end") {
+    errors.push({ path: "options.step", code: "invalid", message: 'step must be "start", "middle" or "end"' });
+  }
+  if (input.rose !== undefined && input.rose !== "radius" && input.rose !== "area") {
+    errors.push({ path: "options.rose", code: "invalid", message: 'rose must be "radius" or "area"' });
+  }
+  if (input.coordinate !== undefined && input.coordinate !== "cartesian" && input.coordinate !== "polar") {
+    errors.push({ path: "options.coordinate", code: "invalid", message: "coordinate must be cartesian or polar" });
+  }
+  if (input.camera !== undefined) validateShape(CAMERA_SHAPE, input.camera, "options.camera", errors);
+  if (input.lineWidth !== undefined) checkRange(input.lineWidth, "options.lineWidth", 1, chartType === "linesGL" ? 1 : 10, errors);
+
+  if (chartType !== undefined) {
+    const incompatible = (key: string, types: readonly ChartType[]) => {
+      if (input[key] !== undefined && !types.includes(chartType)) {
+        errors.push({ path: `options.${key}`, code: "incompatible", message: `"${key}" is only supported for ${types.join("/")}` });
+      }
+    };
+    for (const [key, types] of Object.entries(CHART_OPTION_TYPES)) incompatible(key, types);
+    if (input.smooth !== undefined && input.step !== undefined) {
+      errors.push({ path: "options.step", code: "incompatible", message: "step and smooth cannot be combined" });
     }
   }
 }
@@ -233,7 +280,7 @@ function validateAdvanced(input: unknown, errors: ChartValidationError[]): void 
 }
 
 
-function validateData(type: string, data: unknown, errors: ChartValidationError[]): void {
+function validateData(type: string, data: unknown, errors: ChartValidationError[], options?: unknown): void {
   if (!isPlainObject(data)) {
     errors.push({ path: "data", code: "type", message: "data must be a plain object" });
     return;
@@ -246,15 +293,468 @@ function validateData(type: string, data: unknown, errors: ChartValidationError[
     case "pie": case "donut":
       validateCategoryData(data, errors, counter, true);
       break;
-    case "scatter": validateScatterData(data, errors, counter); break;
+    case "scatter": case "effectScatter": validateScatterData(data, errors, counter); break;
     case "radar": validateRadarData(data, errors, counter); break;
     case "heatmap": validateHeatmapData(data, errors, counter); break;
-    case "treemap": validateTreemapData(data, errors, counter); break;
+    case "treemap": case "tree": case "sunburst": validateTreemapData(data, errors, counter); break;
     case "map": validateMapData(data, errors, counter); break;
+    case "funnel": validateFunnelData(data, errors, counter); break;
+    case "pictorialBar": validateCategoryData(data, errors, counter, false); break;
+    case "candlestick": validateCandlestickData(data, errors, counter); break;
+    case "boxplot": validateBoxplotData(data, errors, counter); break;
+    case "graph": case "sankey": case "chord":
+      validateGraphData(data, errors, counter, type, options);
+      break;
+    case "lines": validateLinesData(data, errors, counter); break;
+    case "parallel": validateParallelData(data, errors, counter); break;
+    case "gauge": validateGaugeData(data, errors, counter); break;
+    case "themeRiver": validateThemeRiverData(data, errors, counter); break;
+    default:
+      if (isGalleryType(type)) counter.count += validateGalleryData(type, data, errors, validateChart);
   }
   if (counter.count > CHART_LIMITS.maxPoints) {
     errors.push({ path: "data", code: "too_large", message: `chart plots ${counter.count} values; the limit is ${CHART_LIMITS.maxPoints}` });
   }
+}
+
+function validateFunnelData(data: Record<string, unknown>, errors: ChartValidationError[], counter: { count: number }): void {
+  checkKeys(data, ["categories", "series"], "data", errors);
+  const categories = checkCategoryList(data.categories, "data.categories", errors);
+  const series = checkSeriesList(data.series, "data.series", errors);
+  if (series.length > 1) {
+    errors.push({ path: "data.series", code: "invalid", message: "funnel charts require exactly one series" });
+  }
+  series.forEach((s, i) => {
+    const sPath = `data.series[${i}]`;
+    checkKeys(s, ["name", "values"], sPath, errors);
+    if (!Array.isArray(s.values)) {
+      errors.push({ path: `${sPath}.values`, code: "type", message: "values must be an array" });
+      return;
+    }
+    if (categories.length > 0 && s.values.length !== categories.length) {
+      errors.push({ path: `${sPath}.values`, code: "length", message: `series has ${s.values.length} values but there are ${categories.length} categories` });
+    }
+    counter.count += s.values.length;
+    for (let j = 0; j < s.values.length; j++) {
+      const v = s.values[j];
+      checkPoint(v, `${sPath}.values[${j}]`, errors);
+      if (typeof v === "number" && v < 0) {
+        errors.push({ path: `${sPath}.values[${j}]`, code: "range", message: "funnel values must be non-negative" });
+      }
+    }
+  });
+}
+
+function validateCandlestickData(data: Record<string, unknown>, errors: ChartValidationError[], counter: { count: number }): void {
+  checkKeys(data, ["categories", "series"], "data", errors);
+  const categories = checkCategoryList(data.categories, "data.categories", errors);
+  const series = checkSeriesList(data.series, "data.series", errors);
+  series.forEach((s, i) => {
+    const sPath = `data.series[${i}]`;
+    checkKeys(s, ["name", "values"], sPath, errors);
+    if (!Array.isArray(s.values)) {
+      errors.push({ path: `${sPath}.values`, code: "type", message: "values must be an array" });
+      return;
+    }
+    if (categories.length > 0 && s.values.length !== categories.length) {
+      errors.push({ path: `${sPath}.values`, code: "length", message: `series has ${s.values.length} values but there are ${categories.length} categories` });
+    }
+    counter.count += s.values.length;
+    for (let j = 0; j < s.values.length; j++) {
+      const v = s.values[j];
+      const vPath = `${sPath}.values[${j}]`;
+      if (!isPlainObject(v)) {
+        errors.push({ path: vPath, code: "type", message: "candlestick value must be { open, close, low, high }" });
+        continue;
+      }
+      checkKeys(v, ["open", "close", "low", "high"], vPath, errors);
+      let ok = checkNumber(v.open, `${vPath}.open`, errors);
+      ok = checkNumber(v.close, `${vPath}.close`, errors) && ok;
+      ok = checkNumber(v.low, `${vPath}.low`, errors) && ok;
+      ok = checkNumber(v.high, `${vPath}.high`, errors) && ok;
+      if (ok) {
+        if (v.low as number > Math.min(v.open as number, v.close as number)) {
+          errors.push({ path: `${vPath}.low`, code: "range", message: "low must be <= min(open, close)" });
+        }
+        if (v.high as number < Math.max(v.open as number, v.close as number)) {
+          errors.push({ path: `${vPath}.high`, code: "range", message: "high must be >= max(open, close)" });
+        }
+      }
+    }
+  });
+}
+
+function validateBoxplotData(data: Record<string, unknown>, errors: ChartValidationError[], counter: { count: number }): void {
+  checkKeys(data, ["categories", "series"], "data", errors);
+  const categories = checkCategoryList(data.categories, "data.categories", errors);
+  const series = checkSeriesList(data.series, "data.series", errors);
+  series.forEach((s, i) => {
+    const sPath = `data.series[${i}]`;
+    checkKeys(s, ["name", "values", "outliers"], sPath, errors);
+    if (!Array.isArray(s.values)) {
+      errors.push({ path: `${sPath}.values`, code: "type", message: "values must be an array" });
+      return;
+    }
+    if (categories.length > 0 && s.values.length !== categories.length) {
+      errors.push({ path: `${sPath}.values`, code: "length", message: `series has ${s.values.length} values but there are ${categories.length} categories` });
+    }
+    counter.count += s.values.length;
+    for (let j = 0; j < s.values.length; j++) {
+      const v = s.values[j];
+      const vPath = `${sPath}.values[${j}]`;
+      if (!isPlainObject(v)) {
+        errors.push({ path: vPath, code: "type", message: "boxplot value must be { min, q1, median, q3, max }" });
+        continue;
+      }
+      checkKeys(v, ["min", "q1", "median", "q3", "max"], vPath, errors);
+      const nums = ["min", "q1", "median", "q3", "max"] as const;
+      let ordered = true;
+      let prev = -Infinity;
+      for (const key of nums) {
+        if (checkNumber(v[key], `${vPath}.${key}`, errors)) {
+          if ((v[key] as number) < prev) ordered = false;
+          prev = v[key] as number;
+        } else {
+          ordered = false;
+        }
+      }
+      if (!ordered) {
+        errors.push({ path: vPath, code: "range", message: "must satisfy min <= q1 <= median <= q3 <= max" });
+      }
+    }
+    if (s.outliers !== undefined) {
+      if (!Array.isArray(s.outliers)) {
+        errors.push({ path: `${sPath}.outliers`, code: "type", message: "outliers must be an array of [categoryIndex, value] pairs" });
+      } else {
+        counter.count += s.outliers.length;
+        for (let j = 0; j < s.outliers.length; j++) {
+          const o = s.outliers[j];
+          const oPath = `${sPath}.outliers[${j}]`;
+          if (!Array.isArray(o) || o.length !== 2) {
+            errors.push({ path: oPath, code: "invalid", message: "outlier must be a [categoryIndex, value] pair" });
+            continue;
+          }
+          checkIndex(o[0], `${oPath}[0]`, categories.length, errors);
+          checkNumber(o[1], `${oPath}[1]`, errors);
+        }
+      }
+    }
+  });
+}
+
+function validateGraphData(
+  data: Record<string, unknown>, errors: ChartValidationError[], counter: { count: number },
+  type: "graph" | "sankey" | "chord", options?: unknown,
+): void {
+  checkKeys(data, ["nodes", "links"], "data", errors);
+  if (!Array.isArray(data.nodes) || data.nodes.length === 0) {
+    errors.push({ path: "data.nodes", code: "type", message: "nodes must be a non-empty array" });
+    return;
+  }
+  if (data.nodes.length > CHART_LIMITS.maxGraphNodes) {
+    errors.push({ path: "data.nodes", code: "too_large", message: `graph has ${data.nodes.length} nodes; the limit is ${CHART_LIMITS.maxGraphNodes}` });
+  }
+  counter.count += data.nodes.length;
+  const ids = new Set<string>();
+  const coords = new Map<string, { hasX: boolean; hasY: boolean }>();
+  data.nodes.forEach((node, i) => {
+    const nPath = `data.nodes[${i}]`;
+    if (!isPlainObject(node)) {
+      errors.push({ path: nPath, code: "type", message: "graph node must be a plain object" });
+      return;
+    }
+    checkKeys(node, ["id", "name", "value", "x", "y"], nPath, errors);
+    if (checkName(node.id, `${nPath}.id`, errors)) {
+      if (ids.has(node.id)) {
+        errors.push({ path: `${nPath}.id`, code: "duplicate", message: `duplicate node id "${node.id}"` });
+      }
+      ids.add(node.id);
+    }
+    if (node.name !== undefined) checkName(node.name, `${nPath}.name`, errors);
+    if (node.value !== undefined) checkNumber(node.value, `${nPath}.value`, errors);
+    const hasX = node.x !== undefined;
+    const hasY = node.y !== undefined;
+    if (hasX !== hasY) {
+      errors.push({ path: nPath, code: "invalid", message: "x and y must be provided together or not at all" });
+    }
+    if (hasX) {
+      checkNumber(node.x, `${nPath}.x`, errors);
+      checkNumber(node.y, `${nPath}.y`, errors);
+    }
+    if (typeof node.id === "string") coords.set(node.id, { hasX, hasY });
+  });
+  if (!Array.isArray(data.links)) {
+    errors.push({ path: "data.links", code: "type", message: "links must be an array" });
+    return;
+  }
+  if (data.links.length > CHART_LIMITS.maxGraphEdges) {
+    errors.push({ path: "data.links", code: "too_large", message: `graph has ${data.links.length} links; the limit is ${CHART_LIMITS.maxGraphEdges}` });
+  }
+  counter.count += data.links.length;
+  const adjacency = new Map<string, string[]>();
+  data.links.forEach((link, i) => {
+    const lPath = `data.links[${i}]`;
+    if (!isPlainObject(link)) {
+      errors.push({ path: lPath, code: "type", message: "graph link must be a plain object" });
+      return;
+    }
+    checkKeys(link, ["source", "target", "value"], lPath, errors);
+    const sourceOk = checkName(link.source, `${lPath}.source`, errors);
+    const targetOk = checkName(link.target, `${lPath}.target`, errors);
+    if (sourceOk && !ids.has(link.source as string)) {
+      errors.push({ path: `${lPath}.source`, code: "invalid", message: `link source "${link.source}" does not match a node id` });
+    }
+    if (targetOk && !ids.has(link.target as string)) {
+      errors.push({ path: `${lPath}.target`, code: "invalid", message: `link target "${link.target}" does not match a node id` });
+    }
+    if (type === "sankey" && sourceOk && targetOk && link.source === link.target) {
+      errors.push({ path: lPath, code: "invalid", message: "sankey self-links are not allowed" });
+    }
+    if (link.value === undefined) {
+      if (type !== "graph") {
+        errors.push({ path: `${lPath}.value`, code: "required", message: `${type} links require a weight` });
+      }
+    } else if (checkNumber(link.value, `${lPath}.value`, errors)) {
+      if ((link.value as number) < 0) {
+        errors.push({ path: `${lPath}.value`, code: "range", message: "link weight must be non-negative" });
+      }
+    }
+    if (type === "sankey" && sourceOk && targetOk
+      && ids.has(link.source as string) && ids.has(link.target as string)) {
+      const list = adjacency.get(link.source as string) ?? [];
+      list.push(link.target as string);
+      adjacency.set(link.source as string, list);
+    }
+  });
+  if (type === "sankey") {
+    const indegree = new Map([...ids].map((id) => [id, 0]));
+    for (const targets of adjacency.values()) {
+      for (const target of targets) {
+        if (indegree.has(target)) indegree.set(target, indegree.get(target)! + 1);
+      }
+    }
+    const queue = [...ids].filter((id) => indegree.get(id) === 0);
+    for (let i = 0; i < queue.length; i++) {
+      for (const target of adjacency.get(queue[i] as string) ?? []) {
+        if (!indegree.has(target)) continue;
+        const remaining = indegree.get(target)! - 1;
+        indegree.set(target, remaining);
+        if (remaining === 0) queue.push(target);
+      }
+    }
+    if (queue.length !== ids.size) {
+      errors.push({ path: "data.links", code: "cycle", message: "sankey links must form an acyclic graph" });
+    }
+  }
+  if (type === "graph") {
+    const layout = isPlainObject(options) ? options.layout : undefined;
+    if (layout === "none") {
+      for (const [id, pos] of coords) {
+        if (!pos.hasX) {
+          errors.push({ path: "data.nodes", code: "required", message: `graph layout "none" requires x/y coordinates for every node; "${id}" is missing them` });
+        }
+      }
+    }
+  }
+}
+
+function validateLinesData(data: Record<string, unknown>, errors: ChartValidationError[], counter: { count: number }): void {
+  checkKeys(data, ["paths"], "data", errors);
+  if (!Array.isArray(data.paths) || data.paths.length === 0) {
+    errors.push({ path: "data.paths", code: "type", message: "paths must be a non-empty array" });
+    return;
+  }
+  if (data.paths.length > CHART_LIMITS.maxLinesPaths) {
+    errors.push({ path: "data.paths", code: "too_large", message: `lines has ${data.paths.length} paths; the limit is ${CHART_LIMITS.maxLinesPaths}` });
+  }
+  const seen = new Set<string>();
+  data.paths.forEach((entry, i) => {
+    const pPath = `data.paths[${i}]`;
+    if (!isPlainObject(entry)) {
+      errors.push({ path: pPath, code: "type", message: "path entry must be a plain object" });
+      return;
+    }
+    checkKeys(entry, ["name", "points"], pPath, errors);
+    if (checkName(entry.name, `${pPath}.name`, errors)) {
+      if (seen.has(entry.name)) {
+        errors.push({ path: `${pPath}.name`, code: "duplicate", message: `duplicate path name "${entry.name}"` });
+      }
+      seen.add(entry.name);
+    }
+    if (!Array.isArray(entry.points) || entry.points.length < 2) {
+      errors.push({ path: `${pPath}.points`, code: "type", message: "points must be an array of at least 2 [x, y] pairs" });
+      return;
+    }
+    counter.count += entry.points.length;
+    for (let j = 0; j < entry.points.length; j++) {
+      const p = entry.points[j];
+      const ptPath = `${pPath}.points[${j}]`;
+      if (!Array.isArray(p) || p.length !== 2) {
+        errors.push({ path: ptPath, code: "invalid", message: "point must be a [x, y] pair" });
+        continue;
+      }
+      checkNumber(p[0], `${ptPath}[0]`, errors);
+      checkNumber(p[1], `${ptPath}[1]`, errors);
+    }
+  });
+}
+
+function validateParallelData(data: Record<string, unknown>, errors: ChartValidationError[], counter: { count: number }): void {
+  checkKeys(data, ["dimensions", "series"], "data", errors);
+  if (!Array.isArray(data.dimensions)
+    || data.dimensions.length < CHART_LIMITS.minParallelDimensions
+    || data.dimensions.length > CHART_LIMITS.maxParallelDimensions) {
+    errors.push({ path: "data.dimensions", code: "invalid", message: `dimensions must contain ${CHART_LIMITS.minParallelDimensions}..${CHART_LIMITS.maxParallelDimensions} entries` });
+    return;
+  }
+  const names = new Set<string>();
+  const dims: { type: string; categories: string[] }[] = [];
+  data.dimensions.forEach((dim, i) => {
+    const dPath = `data.dimensions[${i}]`;
+    if (!isPlainObject(dim)) {
+      errors.push({ path: dPath, code: "type", message: "dimension must be a plain object" });
+      dims.push({ type: "value", categories: [] });
+      return;
+    }
+    checkKeys(dim, ["name", "type", "categories"], dPath, errors);
+    if (checkName(dim.name, `${dPath}.name`, errors)) {
+      if (names.has(dim.name)) {
+        errors.push({ path: `${dPath}.name`, code: "duplicate", message: `duplicate dimension "${dim.name}"` });
+      }
+      names.add(dim.name);
+    }
+    if (dim.type !== "value" && dim.type !== "time" && dim.type !== "category") {
+      errors.push({ path: `${dPath}.type`, code: "invalid", message: 'dimension type must be "value", "time" or "category"' });
+    }
+    if (dim.type === "category") {
+      checkCategoryList(dim.categories, `${dPath}.categories`, errors);
+    } else if (dim.categories !== undefined) {
+      errors.push({ path: `${dPath}.categories`, code: "invalid", message: "categories is only allowed on category dimensions" });
+    }
+    dims.push({ type: dim.type as string, categories: Array.isArray(dim.categories) ? dim.categories : [] });
+  });
+  const series = checkSeriesList(data.series, "data.series", errors);
+  series.forEach((s, i) => {
+    const sPath = `data.series[${i}]`;
+    checkKeys(s, ["name", "rows"], sPath, errors);
+    if (!Array.isArray(s.rows) || s.rows.length === 0) {
+      errors.push({ path: `${sPath}.rows`, code: "type", message: "rows must be a non-empty array" });
+      return;
+    }
+    counter.count += s.rows.length * dims.length;
+    for (let j = 0; j < s.rows.length; j++) {
+      const row = s.rows[j];
+      const rPath = `${sPath}.rows[${j}]`;
+      if (!Array.isArray(row)) {
+        errors.push({ path: rPath, code: "type", message: "row must be an array" });
+        continue;
+      }
+      if (row.length !== dims.length) {
+        errors.push({ path: rPath, code: "length", message: `row has ${row.length} cells but there are ${dims.length} dimensions` });
+        continue;
+      }
+      for (let k = 0; k < row.length; k++) {
+        const dim = dims[k];
+        const cell = row[k];
+        if (dim.type === "category") {
+          if (typeof cell !== "string" || !dim.categories.includes(cell)) {
+            errors.push({ path: `${rPath}[${k}]`, code: "invalid", message: `cell must be one of the dimension's categories` });
+          }
+        } else {
+          if (checkNumber(cell, `${rPath}[${k}]`, errors) && dim.type === "time"
+            && Math.abs(cell as number) > 8.64e15) {
+            errors.push({ path: `${rPath}[${k}]`, code: "range", message: "time cells must be epoch milliseconds within ±8.64e15" });
+          }
+        }
+      }
+    }
+  });
+}
+
+function validateGaugeData(data: Record<string, unknown>, errors: ChartValidationError[], counter: { count: number }): void {
+  checkKeys(data, ["min", "max", "values"], "data", errors);
+  const minOk = checkNumber(data.min, "data.min", errors);
+  const maxOk = checkNumber(data.max, "data.max", errors);
+  if (minOk && maxOk && (data.min as number) >= (data.max as number)) {
+    errors.push({ path: "data.max", code: "range", message: "gauge min must be less than max" });
+  }
+  if (!Array.isArray(data.values) || data.values.length === 0) {
+    errors.push({ path: "data.values", code: "type", message: "values must be a non-empty array" });
+    return;
+  }
+  if (data.values.length > CHART_LIMITS.maxGaugeValues) {
+    errors.push({ path: "data.values", code: "too_large", message: `gauge has ${data.values.length} values; the limit is ${CHART_LIMITS.maxGaugeValues}` });
+  }
+  counter.count += data.values.length;
+  const seen = new Set<string>();
+  data.values.forEach((entry, i) => {
+    const vPath = `data.values[${i}]`;
+    if (!isPlainObject(entry)) {
+      errors.push({ path: vPath, code: "type", message: "gauge value must be a plain object" });
+      return;
+    }
+    checkKeys(entry, ["name", "value"], vPath, errors);
+    if (checkName(entry.name, `${vPath}.name`, errors)) {
+      if (seen.has(entry.name)) {
+        errors.push({ path: `${vPath}.name`, code: "duplicate", message: `duplicate gauge value "${entry.name}"` });
+      }
+      seen.add(entry.name);
+    }
+    if (checkNumber(entry.value, `${vPath}.value`, errors)) {
+      if (minOk && maxOk && ((entry.value as number) < (data.min as number) || (entry.value as number) > (data.max as number))) {
+        errors.push({ path: `${vPath}.value`, code: "range", message: "gauge value must be within min..max" });
+      }
+    }
+  });
+}
+
+const THEMERIVER_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+function validateThemeRiverData(data: Record<string, unknown>, errors: ChartValidationError[], counter: { count: number }): void {
+  checkKeys(data, ["values"], "data", errors);
+  if (!Array.isArray(data.values) || data.values.length === 0) {
+    errors.push({ path: "data.values", code: "type", message: "values must be a non-empty array" });
+    return;
+  }
+  counter.count += data.values.length;
+  const seen = new Set<string>();
+  const themes = new Set<string>();
+  const dates = new Set<string>();
+  data.values.forEach((entry, i) => {
+    const vPath = `data.values[${i}]`;
+    if (!isPlainObject(entry)) {
+      errors.push({ path: vPath, code: "type", message: "themeRiver value must be a plain object" });
+      return;
+    }
+    checkKeys(entry, ["date", "name", "value"], vPath, errors);
+    if (typeof entry.date !== "string" || !THEMERIVER_DATE.test(entry.date)) {
+      errors.push({ path: `${vPath}.date`, code: "invalid", message: "date must be a YYYY-MM-DD string" });
+    } else {
+      const parsed = new Date(`${entry.date}T00:00:00Z`);
+      if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== entry.date) {
+        errors.push({ path: `${vPath}.date`, code: "invalid", message: `date "${entry.date}" is not a real calendar date` });
+      } else {
+        dates.add(entry.date);
+      }
+    }
+    if (checkName(entry.name, `${vPath}.name`, errors)) {
+      themes.add(entry.name);
+      const key = `${entry.date}${entry.name}`;
+      if (seen.has(key)) {
+        errors.push({ path: vPath, code: "duplicate", message: `duplicate themeRiver point "${entry.name}" at ${entry.date}` });
+      }
+      seen.add(key);
+    }
+    if (checkNumber(entry.value, `${vPath}.value`, errors)) {
+      if ((entry.value as number) < 0) {
+        errors.push({ path: `${vPath}.value`, code: "range", message: "themeRiver values must be non-negative" });
+      }
+    }
+  });
+  if (themes.size > CHART_LIMITS.maxSeries) {
+    errors.push({ path: "data.values", code: "too_large", message: `themeRiver has ${themes.size} themes; the limit is ${CHART_LIMITS.maxSeries}` });
+  }
+  counter.count += Math.max(0, dates.size * themes.size - data.values.length);
 }
 
 function checkKeys(obj: Record<string, unknown>, allowed: string[], path: string, errors: ChartValidationError[]): void {

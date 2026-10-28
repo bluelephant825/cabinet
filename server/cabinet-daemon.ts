@@ -54,6 +54,8 @@ import { handleDocumentsRequest } from "./documents/http";
 import { DocumentService, type DocumentChangeEvent } from "./documents/service";
 import { handleBrowserRequest } from "./browser/http";
 import { createBrowserDaemon } from "./browser/facade";
+import { BrowserChartRenderer } from "./browser/chart-renderer";
+import { setChartBrowserBackend } from "./documents/charts/browser-backend";
 import { BrowserDownloadService } from "./browser/download-service";
 import { ensureDocumentToolShim } from "../src/lib/documents/tool-shim";
 import { ensureGenofficeToolShim } from "../src/lib/documents/genoffice-tool-shim";
@@ -255,6 +257,11 @@ const rssService = createRssService();
 // /browser/* HTTP routes plus bus events on the "browser" channel. The sidecar
 // launches lazily on first ensureRunning() — nothing is spawned at boot.
 const browserDaemon = createBrowserDaemon();
+const chartBrowserRenderer = new BrowserChartRenderer({
+  ensureBrowser: () => browserDaemon.manager.ensureRunning(),
+  getCdp: () => browserDaemon.manager.cdpClient,
+});
+setChartBrowserBackend(chartBrowserRenderer);
 browserDaemon.manager.on("status", (status) =>
   broadcast("browser", { type: "browser:status", status }),
 );
@@ -2514,6 +2521,7 @@ async function shutdown(): Promise<void> {
   await rssService.close();
   await managedSourceWatcher.close().catch((error) => console.warn("[managed-source-watcher] shutdown failed:", error));
   await inboxWatcher.close().catch((error) => console.warn("[inbox-watcher] shutdown failed:", error));
+  await chartBrowserRenderer.shutdown();
   await documentService.shutdown().catch((error) => console.warn("[documents] shutdown failed:", error));
   await browserDaemon.automation.closeAll().catch((error) => console.warn("[browser-automation] shutdown failed:", error));
   await browserDaemon.manager.shutdown().catch((error) => console.warn("[browser] shutdown failed:", error));

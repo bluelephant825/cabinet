@@ -14,6 +14,10 @@ import { DocumentError } from "@/lib/documents/errors";
 
 import { renderChartSvg } from "./charts/svg";
 import { docResourceDir } from "./resource-paths";
+import { isGlType } from "@/lib/charts/gallery-types";
+import { chartRuntimeSource } from "./charts/runtime-source";
+import { chartRenderContext } from "./charts/context";
+import { readPreparedChartImage } from "./charts/prepared-image";
 
 const RUNTIME_CANDIDATES = [
   path.join(docResourceDir("charts"), "chart-runtime.js"),
@@ -159,7 +163,7 @@ interface ChartFigure {
   index: number;
   width: number;
   height: number;
-  svgDataUrl: string;
+  imageDataUrl: string;
   caption: string;
   alt: string;
   description: string;
@@ -172,7 +176,7 @@ function figureMarkup(fig: ChartFigure): string {
     ? `<div class="cabinet-chart-description" id="cabinet-chart-desc-${fig.index}">${escapeHtml(fig.description)}</div>`
     : "";
   const figure = `<figure class="cabinet-chart" data-chart-index="${fig.index}">` +
-    `<img class="cabinet-chart-static" src="${fig.svgDataUrl}" width="${fig.width}" height="${fig.height}" alt="${escapeHtml(fig.alt)}"/>` +
+    `<img class="cabinet-chart-static" src="${fig.imageDataUrl}" width="${fig.width}" height="${fig.height}" alt="${escapeHtml(fig.alt)}"/>` +
     `${caption}${description}</figure>`;
   const table = fig.table
     ? `<table class="cabinet-chart-data"><thead><tr>${fig.table.header.map((h) => `<th scope="col">${escapeHtml(h)}</th>`).join("")}</tr></thead>` +
@@ -210,10 +214,17 @@ export interface HtmlExportResult {
 export async function renderHtmlExport(
   prepared: PreparedChartDocument,
   outputPath: string,
+  preparedDir = path.dirname(outputPath),
 ): Promise<HtmlExportResult> {
   const warnings: string[] = [];
   const hasCharts = prepared.charts.length > 0;
   const runtime = hasCharts ? await loadRuntime() : null;
+  const hasGl = prepared.charts.some((entry) => isGlType(entry.snapshot.chart.type));
+  const glRuntime = hasGl ? (await chartRuntimeSource("gl")).replace(/<\/script/gi, "<\\/script") : null;
+  const chartFontCss = hasGl ? (await Promise.all(
+    ["LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf"].map(async (name, index) =>
+      `@font-face{font-family:"Liberation Sans";font-weight:${index ? "bold" : "normal"};src:url(data:font/ttf;base64,${(await fs.readFile(path.join(docResourceDir("pdf-fonts"), name))).toString("base64")}) format("truetype")}`),
+  )).join("\n") : "";
 
   const figures: ChartFigure[] = [];
   const embedNonce = crypto.randomUUID();
@@ -225,13 +236,16 @@ export async function renderHtmlExport(
     const chart = entry.snapshot.chart;
     const width = Math.min(chart.options?.width ?? CONTENT_WIDTH, CONTENT_WIDTH);
     const height = entry.height ?? chart.options?.height ?? DEFAULT_FIGURE_HEIGHT;
-    const svg = await renderChartSvg(chart, { width, height, theme: "light" });
+    const context = chartRenderContext(chart, { width, height, theme: "light" });
+    const imageDataUrl = entry.image
+      ? dataUrlFor("image/png", Buffer.from(await readPreparedChartImage(entry.image, preparedDir, entry.snapshot.id, context)))
+      : dataUrlFor("image/svg+xml", Buffer.from(await renderChartSvg(chart, context), "utf8"));
     const presentation = chartPresentation(chart);
     figures.push({
       index: entry.index,
       width,
       height,
-      svgDataUrl: dataUrlFor("image/svg+xml", Buffer.from(svg, "utf8")),
+      imageDataUrl,
       caption: presentation.caption,
       alt: presentation.altText,
       description: presentation.description,
@@ -303,19 +317,21 @@ export async function renderHtmlExport(
   const payloadTag = hasCharts
     ? `<script type="application/json" data-cabinet-chart-payload="">${payload}</script>`
     : "";
-  const runtimeTag = hasCharts && runtime ? `<script>${runtime}</script>` : "";
+  const runtimeTag = (glRuntime ? `<script>${glRuntime}</script>` : "") + (hasCharts && runtime ? `<script>${runtime}</script>` : "");
   const csp = [
     "default-src 'none'",
     "img-src data:",
     "style-src 'unsafe-inline'",
+    "font-src data:",
     hasCharts && runtime
-      ? `script-src '${scriptHash(runtime)}' '${scriptHash(payload)}'`
+      ? `script-src '${scriptHash(runtime)}' '${scriptHash(payload)}'${glRuntime ? ` '${scriptHash(glRuntime)}' 'unsafe-eval'` : ""}`
       : "script-src 'none'",
     "base-uri 'none'",
     "form-action 'none'",
   ].join("; ");
 
   const css = `
+${chartFontCss}
 body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;color:#1f2329;line-height:1.6;background:#fff}
 .cabinet-chart{margin:1rem 0;break-inside:avoid;text-align:center}
 .cabinet-chart-static{max-width:100%;height:auto;display:inline-block}

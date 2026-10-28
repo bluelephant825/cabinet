@@ -362,6 +362,17 @@ export async function GET(req: NextRequest, ctx: Ctx): Promise<NextResponse> {
     );
   }
 
+  if (op.length === 2 && op[0] === "charts" && (op[1] === "catalog" || op[1] === "schema")) {
+    return proxyJson(await documentsDaemonFetch(`/documents/charts/${op[1]}`));
+  }
+  if (op.length === 3 && op[0] === "charts" && op[1] === "runtime" && op[2] === "gl") {
+    const response = await documentsDaemonFetch("/documents/charts/runtime/gl");
+    return new NextResponse(response.body, {
+      status: response.status,
+      headers: { "content-type": response.headers.get("content-type") ?? "text/javascript" },
+    });
+  }
+
   // GET /api/documents/charts/artifacts/:key[/snapshot] — chart render bytes or snapshot.
   if (
     op[0] === "charts" && op[1] === "artifacts" && op[2]

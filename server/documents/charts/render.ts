@@ -5,6 +5,7 @@ import { mapRegistrationId } from "@/lib/charts/snapshot";
 import type { ChartRenderContext, ResolvedChart } from "@/lib/charts/types";
 
 import { chartRenderContext } from "./context";
+import { isGlType } from "@/lib/charts/gallery-types";
 
 export { chartRenderContext };
 
@@ -18,8 +19,9 @@ export function assertResolvedChart(chart: ResolvedChart): void {
 
 export function renderChartSvgString(chart: ResolvedChart, context?: Partial<ChartRenderContext>): string {
   assertResolvedChart(chart);
+  if (isGlType(chart.type)) throw new Error("WebGL charts support PNG snapshots, not SVG");
   const resolved = chartRenderContext(chart, context);
-  if (chart.type === "map") {
+  if ("geometry" in chart.data) {
     echarts.registerMap(mapRegistrationId(chart.data.geometry), chart.data.geometry as never);
   }
   const instance = echarts.init(null, undefined, {

@@ -21,5 +21,6 @@ export function parseChartSource(source: string): ChartValidation {
 export function resolvedInlineChart(input: ChartInput): ResolvedChart | null {
   const result = validateChart(input);
   if (!result.ok || !("data" in result.value) || result.value.data === undefined) return null;
+  if (result.value.type === "globe" && result.value.data.texture && "path" in result.value.data.texture) return null;
   return result.value as unknown as ResolvedChart;
 }

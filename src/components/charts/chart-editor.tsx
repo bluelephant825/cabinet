@@ -3,7 +3,8 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { BarChart3 } from "lucide-react";
 
-import { CHART_CATALOG, CHART_TYPES, isChartType } from "@/lib/charts/catalog";
+import { CHART_CATALOG, CHART_GROUPS, isChartType } from "@/lib/charts/catalog";
+import { applyChartPreset, changeChartType, CHART_PRESETS, filterChartTypes } from "@/lib/charts/editor-model";
 import { resolvedInlineChart } from "@/lib/charts/parse";
 import { createChartSpec } from "@/lib/charts/templates";
 import { CHART_LIMITS, validateChart } from "@/lib/charts/schema";
@@ -18,6 +19,8 @@ import {
 } from "@/lib/charts/client";
 import { Chart } from "./chart";
 import { ResolvedChartView } from "./resolved-chart";
+import { ChartRecordEditor } from "./chart-record-editor";
+import { ChartStructuredEditor } from "./chart-structured-editor";
 
 export interface ChartEditorProps {
   value: ChartInput;
@@ -107,9 +110,12 @@ export function ChartEditor({ value, onApply, onCancel, documentPath, documentCo
   const [draftError, setDraftError] = useState<string | null>(null);
   const [showTable, setShowTable] = useState(false);
   const [showSourcePreview, setShowSourcePreview] = useState(false);
+  const [typeQuery, setTypeQuery] = useState("");
 
   const chartForPreview = useMemo(() => resolvedInlineChart(spec), [spec]);
   const info = CHART_CATALOG[spec.type];
+  const matchingTypes = filterChartTypes(typeQuery);
+  const presets = CHART_PRESETS.filter((preset) => preset.type === spec.type);
 
   const adoptValue = (input: ChartInput) => {
     if (isRefInput(input)) {
@@ -148,6 +154,7 @@ export function ChartEditor({ value, onApply, onCancel, documentPath, documentCo
 
   const switchTab = (next: EditorTab) => {
     if (next === tab) return;
+    if (draftError !== null) return;
     if (next === "json") {
       if (!jsonDirty) setJsonText(JSON.stringify(compactDraft(spec), null, 2));
       setTab("json");
@@ -159,6 +166,7 @@ export function ChartEditor({ value, onApply, onCancel, documentPath, documentCo
 
   const switchMode = (next: SourceMode) => {
     if (next === mode) return;
+    if (draftError !== null) return;
     if (!syncJsonDraft()) return;
     setMode(next);
   };
@@ -173,6 +181,8 @@ export function ChartEditor({ value, onApply, onCancel, documentPath, documentCo
       const options = { ...(prev.options ?? {}) } as Record<string, unknown>;
       if (val === undefined) delete options[key];
       else options[key] = val;
+      if (key === "smooth" && val !== undefined) delete options.step;
+      if (key === "step" && val !== undefined) delete options.smooth;
       return compactDraft({
         ...prev,
         options: Object.keys(options).length ? (options as ResolvedChart["options"]) : undefined,
@@ -188,26 +198,15 @@ export function ChartEditor({ value, onApply, onCancel, documentPath, documentCo
 
   const switchType = (next: ChartType) => {
     if (next === spec.type) return;
-    const sameKind = CHART_CATALOG[next].dataKind === info.dataKind;
-    if (!sameKind) {
+    if (draftError !== null) return;
+    const change = changeChartType(spec, next);
+    if (change.replacesData) {
       const ok = typeof window === "undefined"
         ? true
         : window.confirm(t("chartEditor:confirmReplaceData"));
       if (!ok) return;
     }
-    setSpec((prev) => {
-      if (sameKind) return compactDraft({ ...prev, type: next }) as ResolvedChart;
-      const fresh = createChartSpec(next);
-      return compactDraft({
-        ...fresh,
-        id: prev.id,
-        title: prev.title,
-        description: prev.description,
-        caption: prev.caption,
-        altText: prev.altText,
-        options: prev.options,
-      }) as ResolvedChart;
-    });
+    setSpec(compactDraft(change.value) as ResolvedChart);
     setJsonDirty(false);
   };
 
@@ -492,13 +491,47 @@ export function ChartEditor({ value, onApply, onCancel, documentPath, documentCo
       {mode === "inline" && tab === "design" && (
         <div className="flex flex-col gap-3">
           <label className={labelClass}>
+            {t("chartEditor:searchTypes")}
+            <input
+              className={inputClass}
+              type="search"
+              value={typeQuery}
+              onChange={(e) => setTypeQuery(e.target.value)}
+            />
+          </label>
+          <label className={labelClass}>
             {t("chartEditor:type")}
             <select className={inputClass} value={spec.type} onChange={(e) => switchType(e.target.value as ChartType)}>
-              {CHART_TYPES.map((type) => (
-                <option key={type} value={type}>{CHART_CATALOG[type].label}</option>
-              ))}
+              {CHART_GROUPS.map((group) => {
+                const types = group.types.filter((type) => type === spec.type || matchingTypes.includes(type));
+                return types.length ? (
+                  <optgroup key={group.id} label={t(`chartEditor:groups.${group.id}`)}>
+                    {types.map((type) => (
+                      <option key={type} value={type}>{CHART_CATALOG[type].label}</option>
+                    ))}
+                  </optgroup>
+                ) : null;
+              })}
             </select>
           </label>
+          {presets.length > 0 && (
+            <label className={labelClass}>
+              {t("chartEditor:preset")}
+              <select
+                className={inputClass}
+                value=""
+                onChange={(e) => {
+                  if (draftError !== null || !e.target.value) return;
+                  patch({ options: applyChartPreset(spec, e.target.value).options });
+                }}
+              >
+                <option value="">{t("chartEditor:choosePreset")}</option>
+                {presets.map((preset) => (
+                  <option key={preset.id} value={preset.id}>{t(`chartEditor:presets.${preset.id}`)}</option>
+                ))}
+              </select>
+            </label>
+          )}
 
           <div className="grid grid-cols-2 gap-2">
             <label className={labelClass}>
@@ -591,6 +624,7 @@ export function ChartEditor({ value, onApply, onCancel, documentPath, documentCo
             )}
           </div>
 
+          <FamilyOptions spec={spec} onChange={patchOptions} t={t} />
           <DataEditor spec={spec} onChange={patchData} onError={setDraftError} t={t} />
         </div>
       )}
@@ -627,7 +661,7 @@ export function ChartEditor({ value, onApply, onCancel, documentPath, documentCo
             <input type="checkbox" checked={showTable} onChange={(e) => setShowTable(e.target.checked)} />
             {t("chartEditor:dataTable")}
           </label>
-          <Chart chart={(tab === "json" && jsonDirty ? jsonPreview : chartForPreview) ?? chartForPreview!} theme="light" showDataTable={showTable} />
+          <Chart chart={(tab === "json" && jsonDirty ? jsonPreview : chartForPreview) ?? chartForPreview!} theme="light" showDataTable={showTable} onSaveView={(camera) => patchOptions("camera", camera)} />
         </div>
       )}
 
@@ -726,21 +760,136 @@ type TFn = (key: string) => string;
 
 type ErrorSink = (message: string | null) => void;
 
+function FamilyOptions({ spec, onChange, t }: {
+  spec: ResolvedChart;
+  onChange: (key: string, value: unknown) => void;
+  t: TFn;
+}) {
+  const select = (key: "layout" | "treeLayout" | "symbol" | "step" | "rose" | "coordinate", values: readonly string[]) => (
+    <label className={labelClass}>
+      {t(`chartEditor:${key}`)}
+      <select
+        className={inputClass}
+        value={spec.options?.[key] ?? ""}
+        onChange={(e) => onChange(key, e.target.value || undefined)}
+      >
+        <option value="">{t("chartEditor:defaultOption")}</option>
+        {values.map((value) => <option key={value} value={value}>{t(`chartEditor:optionValues.${value}`)}</option>)}
+      </select>
+    </label>
+  );
+  return (
+    <div className="grid grid-cols-2 gap-2">
+      {spec.type === "graph" && select("layout", ["circular", "none"])}
+      {spec.type === "tree" && select("treeLayout", ["orthogonal", "radial"])}
+      {["pictorialBar", "scatter", "effectScatter"].includes(spec.type)
+        && select("symbol", ["circle", "rect", "roundRect", "triangle", "diamond", "pin", "arrow"])}
+      {(spec.type === "line" || spec.type === "area") && (
+        <>
+          <label className="inline-flex items-center gap-1 text-xs">
+            <input
+              type="checkbox"
+              checked={spec.options?.smooth ?? false}
+              onChange={(e) => onChange("smooth", e.target.checked || undefined)}
+            />
+            {t("chartEditor:smooth")}
+          </label>
+          {select("step", ["start", "middle", "end"])}
+        </>
+      )}
+      {(spec.type === "pie" || spec.type === "donut") && select("rose", ["radius", "area"])}
+      {["bar", "line", "area", "scatter", "effectScatter", "pictorialBar", "bubble"].includes(spec.type)
+        && select("coordinate", ["cartesian", "polar"])}
+      <label className="inline-flex items-center gap-1 text-xs">
+        <input type="checkbox" checked={spec.options?.toolbox ?? false} onChange={(e) => onChange("toolbox", e.target.checked || undefined)} />
+        {t("chartEditor:toolbox")}
+      </label>
+      {["bar", "line", "area", "scatter", "effectScatter", "heatmap", "candlestick", "boxplot", "bubble"].includes(spec.type) && (
+        <label className="inline-flex items-center gap-1 text-xs">
+          <input type="checkbox" checked={spec.options?.brush ?? false} onChange={(e) => onChange("brush", e.target.checked || undefined)} />
+          {t("chartEditor:brush")}
+        </label>
+      )}
+      {CHART_CATALOG[spec.type].supportsCamera && (["alpha", "beta", "distance"] as const).map((key) => (
+        <label key={key} className={labelClass}>{t(`chartEditor:camera.${key}`)}
+          <input className={inputClass} type="number" value={spec.options?.camera?.[key] ?? ""}
+            min={key === "distance" ? 30 : key === "alpha" ? -90 : -180}
+            max={key === "distance" ? 600 : key === "alpha" ? 90 : 180}
+            onChange={(e) => {
+              const camera = { ...spec.options?.camera };
+              if (e.target.value === "") delete camera[key]; else camera[key] = Number(e.target.value);
+              onChange("camera", Object.keys(camera).length ? camera : undefined);
+            }} />
+        </label>
+      ))}
+    </div>
+  );
+}
+
 function DataEditor({ spec, onChange, onError, t }: { spec: ResolvedChart; onChange: (data: ResolvedChart["data"]) => void; onError: ErrorSink; t: TFn }) {
   switch (spec.type) {
     case "bar": case "line": case "area": case "pie": case "donut":
+    case "funnel": case "pictorialBar": case "waterfall":
       return <CategoryEditor data={spec.data as CategoryData} onChange={onChange} t={t} />;
-    case "scatter":
+    case "scatter": case "effectScatter": case "scatterGL":
       return <ScatterEditor data={spec.data as ScatterData} onChange={onChange} t={t} />;
     case "radar":
       return <RadarEditor data={spec.data as RadarData} onChange={onChange} t={t} />;
-    case "heatmap":
+    case "heatmap": case "matrix":
       return <HeatmapEditor data={spec.data as HeatmapData} onChange={onChange} t={t} />;
-    case "treemap":
+    case "treemap": case "tree": case "sunburst":
       return <TreemapEditor data={spec.data as TreemapData} onChange={onChange} t={t} />;
-    case "map":
+    case "map": case "map3D":
       return <MapEditor data={spec.data as MapData} onChange={onChange} onError={onError} t={t} />;
+    case "candlestick": case "boxplot": case "gauge": case "themeRiver":
+      return <ChartRecordEditor key={spec.type} spec={spec} onChange={onChange} onError={onError} t={t} />;
+    default:
+      return <StructuredDataEditor key={spec.type} spec={spec} onChange={onChange} onError={onError} t={t} />;
   }
+}
+
+function StructuredDataEditor(props: Parameters<typeof DataEditor>[0]) {
+  const [mode, setMode] = useState<"table" | "json">("table");
+  const [error, setError] = useState<string | null>(null);
+  const onError = (message: string | null) => { setError(message); props.onError(message); };
+  return <div className="flex flex-col gap-2">
+    <div className="flex gap-2 text-xs">
+      <button type="button" className="rounded border border-border px-2 py-1" aria-pressed={mode === "table"}
+        onClick={() => { if (!error) setMode("table"); }}>{props.t("chartEditor:structuredMode")}</button>
+      <button type="button" className="rounded border border-border px-2 py-1" aria-pressed={mode === "json"}
+        onClick={() => { if (!error) setMode("json"); }}>{props.t("chartEditor:dataJsonMode")}</button>
+    </div>
+    {mode === "table" ? <ChartStructuredEditor {...props} onError={onError} /> : <JsonDataEditor {...props} onError={onError} />}
+  </div>;
+}
+
+function JsonDataEditor({ spec, onChange, onError, t }: { spec: ResolvedChart; onChange: (data: ResolvedChart["data"]) => void; onError: ErrorSink; t: TFn }) {
+  const [draft, setDraft] = useState(() => JSON.stringify(spec.data, null, 2));
+  const [localError, setLocalError] = useState<string | null>(null);
+  return (
+    <div className="flex flex-col gap-1">
+      <textarea
+        className={`${inputClass} h-40 font-mono`}
+        aria-label={t("chartEditor:specJson")}
+        value={draft}
+        spellCheck={false}
+        onChange={(e) => {
+          const text = e.target.value;
+          setDraft(text);
+          const parsed = parseJson(text);
+          if (!parsed.ok) {
+            setLocalError(parsed.error ?? t("chartEditor:invalidJson"));
+            onError(parsed.error ?? t("chartEditor:invalidJson"));
+            return;
+          }
+          setLocalError(null);
+          onError(null);
+          onChange(parsed.value as ResolvedChart["data"]);
+        }}
+      />
+      {localError && <p className="text-xs text-destructive">{localError}</p>}
+    </div>
+  );
 }
 
 function numCell(value: number | null | undefined, onChange: (v: number | null) => void) {

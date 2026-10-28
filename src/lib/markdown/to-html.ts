@@ -99,10 +99,17 @@ function convertLatexEmbeds(markdown: string): string {
  * before the remark pipeline (which doesn't understand wiki-link syntax).
  */
 function convertWikiLinks(markdown: string): string {
-  return markdown.replace(/\[\[([^\]]+)\]\]/g, (_match, pageName: string) => {
+  const code = /(^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\2[`~]*[ \t]*$|(?![\s\S]))|`[^`\n]*`)/gm;
+  const convert = (text: string) => text.replace(/\[\[([^\]]+)\]\]/g, (_match, pageName: string) => {
     const slug = slugifyPageName(pageName);
     return `<a data-wiki-link="true" data-page-name="${pageName}" href="#page:${slug}" class="wiki-link">${pageName}</a>`;
   });
+  let result = "", last = 0;
+  for (const match of markdown.matchAll(code)) {
+    result += convert(markdown.slice(last, match.index)) + match[0];
+    last = match.index + match[0].length;
+  }
+  return result + convert(markdown.slice(last));
 }
 
 /**

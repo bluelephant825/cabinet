@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import Ajv from "ajv";
 
 import { CHART_TYPES } from "../src/lib/charts/catalog";
+import { markdownToHtml } from "../src/lib/markdown/to-html";
+import { createChartSpec } from "../src/lib/charts/templates";
 import { toEChartsOption } from "../src/lib/charts/options";
 import { CHART_LIMITS, validateChart } from "../src/lib/charts/schema";
 import {
@@ -78,15 +80,34 @@ const VALID_SPECS: Record<string, Record<string, unknown>> = {
   heatmap: { version: 1, type: "heatmap", data: { xCategories: ["a", "b"], yCategories: ["x", "y"], values: [[0, 0, 1], [1, 1, 9]] } },
   treemap: { version: 1, type: "treemap", data: { nodes: [{ name: "root", children: [{ name: "leaf", value: 3 }] }] } },
   map: { version: 1, type: "map", data: { regions: [{ name: "Alpha", value: 1 }], geometry: GEO_A } },
+  candlestick: { version: 1, type: "candlestick", data: { categories: ["a", "b"], series: [{ name: "s", values: [{ open: 1, close: 3, low: 1, high: 4 }, { open: 3, close: 2, low: 2, high: 5 }] }] } },
+  boxplot: { version: 1, type: "boxplot", data: { categories: ["a", "b"], series: [{ name: "s", values: [{ min: 1, q1: 2, median: 3, q3: 4, max: 5 }, { min: 2, q1: 3, median: 4, q3: 5, max: 6 }], outliers: [[1, 9]] }] } },
+  graph: { version: 1, type: "graph", data: { nodes: [{ id: "a" }, { id: "b" }, { id: "c" }], links: [{ source: "a", target: "b" }, { source: "b", target: "c" }, { source: "c", target: "a" }] } },
+  lines: { version: 1, type: "lines", data: { paths: [{ name: "p", points: [[0, 0], [1, 1], [2, 0]] }] } },
+  tree: { version: 1, type: "tree", data: { nodes: [{ name: "root", children: [{ name: "leaf", value: 2 }] }] } },
+  sunburst: { version: 1, type: "sunburst", data: { nodes: [{ name: "root", children: [{ name: "leaf", value: 3 }] }] } },
+  parallel: { version: 1, type: "parallel", data: { dimensions: [{ name: "cpu", type: "value" }, { name: "tier", type: "category", categories: ["a", "b"] }, { name: "ts", type: "time" }], series: [{ name: "s", rows: [[8, "a", 1735689600000], [16, "b", 1738368000000]] }] } },
+  sankey: { version: 1, type: "sankey", data: { nodes: [{ id: "a" }, { id: "b" }, { id: "c" }], links: [{ source: "a", target: "b", value: 3 }, { source: "b", target: "c", value: 2 }] } },
+  chord: { version: 1, type: "chord", data: { nodes: [{ id: "a" }, { id: "b" }, { id: "c" }], links: [{ source: "a", target: "b", value: 2 }, { source: "b", target: "c", value: 3 }, { source: "c", target: "a", value: 4 }] } },
+  funnel: { version: 1, type: "funnel", data: { categories: ["a", "b", "c"], series: [{ name: "s", values: [100, 65, 30] }] } },
+  gauge: { version: 1, type: "gauge", data: { min: 0, max: 100, values: [{ name: "CPU", value: 62 }] } },
+  pictorialBar: { version: 1, type: "pictorialBar", data: { categories: ["a", "b"], series: [{ name: "s", values: [3, 5] }] } },
+  themeRiver: { version: 1, type: "themeRiver", data: { values: [{ date: "2026-01-01", name: "A", value: 4 }, { date: "2026-01-02", name: "A", value: 6 }, { date: "2026-01-01", name: "B", value: 2 }, { date: "2026-01-02", name: "B", value: 3 }] } },
+  effectScatter: { version: 1, type: "effectScatter", data: { series: [{ name: "pts", points: [[1, 2], [3, 4]] }] } },
 };
 
-test("all ten chart families validate and map to the right ECharts series", () => {
+test("all chart families validate and map to the right ECharts series", () => {
   const expected: Record<string, string> = {
     bar: "bar", line: "line", area: "line", pie: "pie", donut: "pie",
     scatter: "scatter", radar: "radar", heatmap: "heatmap",
     treemap: "treemap", map: "map",
+    candlestick: "candlestick", boxplot: "boxplot", graph: "graph",
+    lines: "lines", tree: "tree", sunburst: "sunburst",
+    parallel: "parallel", sankey: "sankey", chord: "chord",
+    funnel: "funnel", gauge: "gauge", pictorialBar: "pictorialBar",
+    themeRiver: "themeRiver", effectScatter: "effectScatter",
   };
-  for (const type of CHART_TYPES) {
+  for (const type of CHART_TYPES.filter((type) => type in expected)) {
     const opt = option(VALID_SPECS[type], INTERACTIVE_CTX);
     const series = opt.series as Record<string, unknown>[];
     assert.equal(series[0].type, expected[type], `${type} maps to ${expected[type]}`);
@@ -483,7 +504,7 @@ test("AJV compiles the schema; valid fixtures pass and structural violations fai
   const validate = ajv.compile(schema);
 
   for (const type of CHART_TYPES) {
-    assert.ok(validate(VALID_SPECS[type]), `${type} fixture must pass: ${JSON.stringify(validate.errors)}`);
+    assert.ok(validate(VALID_SPECS[type] ?? createChartSpec(type)), `${type} fixture must pass: ${JSON.stringify(validate.errors)}`);
   }
   assert.ok(validate({ version: 1, src: "charts/a.chart.json" }));
   assert.ok(validate({ version: 1, type: "bar", dataSource: { kind: "csv", path: "a/b.csv", bindings: { x: "y" } } }));
@@ -534,6 +555,28 @@ test("canonical JSON sorts keys deterministically and rejects non-JSON", () => {
   assert.throws(() => canonicalizeChartJson({ v: undefined }));
 });
 
+test("expanded structural contracts agree between runtime and JSON Schema", () => {
+  const schema = JSON.parse(readFileSync(path.join(repoRoot, "src/lib/charts/chart.schema.json"), "utf8"));
+  const validate = new Ajv({ allErrors: true, strict: false }).compile(schema);
+  const fixtures = [
+    { ...VALID_SPECS.parallel, data: { dimensions: [{ name: "A", type: "category" }, { name: "B", type: "value" }], series: [{ name: "s", rows: [["x", 1]] }] } },
+    { ...VALID_SPECS.parallel, data: { dimensions: [{ name: "A", type: "value", categories: ["x"] }, { name: "B", type: "value" }], series: [{ name: "s", rows: [[1, 2]] }] } },
+    { ...VALID_SPECS.graph, data: { nodes: [{ id: "a", x: 1 }], links: [] } },
+    { ...VALID_SPECS.sankey, data: { nodes: [{ id: "a" }, { id: "b" }], links: [{ source: "a", target: "b" }] } },
+    { ...VALID_SPECS.chord, data: { nodes: [{ id: "a" }, { id: "b" }], links: [{ source: "a", target: "b" }] } },
+    { ...VALID_SPECS.boxplot, data: { categories: ["a"], series: [{ name: "s", values: [{ min: 1, q1: 2, median: 3, q3: 4, max: 5 }], outliers: [[0.5, 10]] }] } },
+    { ...VALID_SPECS.line, options: { smooth: true, step: "end" } },
+    { ...VALID_SPECS.bar, options: { rose: "area" } },
+  ];
+  for (const fixture of fixtures) {
+    assert.equal(validateChart(fixture).ok, false, JSON.stringify(fixture));
+    assert.equal(validate(fixture), false, JSON.stringify(fixture));
+  }
+  const mapSource = { version: 1, type: "map", dataSource: { kind: "json-data", path: "data/map.json" } };
+  assert.equal(validateChart(mapSource).ok, true);
+  assert.equal(validate(mapSource), true, JSON.stringify(validate.errors));
+});
+
 test("canonical JSON rejects circular structures and dangerous keys", () => {
   const cyclic: Record<string, unknown> = { a: 1 };
   cyclic.self = cyclic;
@@ -558,4 +601,244 @@ test("stableHashHex is a real SHA-256 and map ids isolate geometry", () => {
   assert.notEqual(idA, idB);
   assert.equal(idA, mapRegistrationId({ features: GEO_A.features, type: "FeatureCollection" }));
   assert.match(idA, /^cabinet-map-[0-9a-f]{32}$/);
+});
+
+test("candlestick values enforce low <= open/close <= high and length parity", () => {
+  invalid({ version: 1, type: "candlestick", data: { categories: ["a", "b"], series: [{ name: "s", values: [{ open: 1, close: 2, low: 0, high: 3 }] }] } }, ["length"]);
+  invalid({ version: 1, type: "candlestick", data: { categories: ["a"], series: [{ name: "s", values: [{ open: 1, close: 2, low: 5, high: 3 }] }] } }, ["range"]);
+  invalid({ version: 1, type: "candlestick", data: { categories: ["a"], series: [{ name: "s", values: [{ open: 1, close: 2, low: 1, high: 1.5 }] }] } }, ["range"]);
+  invalid({ version: 1, type: "candlestick", data: { categories: ["a"], series: [{ name: "s", values: [{ open: 1, close: 2, low: 1 }] }] } }, ["finite"]);
+  invalid({ version: 1, type: "candlestick", data: { categories: ["a"], series: [{ name: "s", values: [{ open: 1, close: 2, low: 1, high: 3, extra: 1 }] }] } }, ["unknown_field"]);
+  const series = (option(VALID_SPECS.candlestick).series as Option[])[0];
+  assert.deepEqual(series.data, [[1, 3, 1, 4], [3, 2, 2, 5]]);
+});
+
+test("boxplot values must be ordered and outliers in bounds", () => {
+  invalid({ version: 1, type: "boxplot", data: { categories: ["a"], series: [{ name: "s", values: [{ min: 2, q1: 1, median: 3, q3: 4, max: 5 }] }] } }, ["range"]);
+  invalid({ version: 1, type: "boxplot", data: { categories: ["a"], series: [{ name: "s", values: [{ min: 1, q1: 2, median: 3, q3: 4, max: 5 }], outliers: [[3, 9]] }] } }, ["range"]);
+  const option_ = option(VALID_SPECS.boxplot);
+  const series = option_.series as Option[];
+  assert.equal(series[0].type, "boxplot");
+  assert.deepEqual(series[0].data, [[1, 2, 3, 4, 5], [2, 3, 4, 5, 6]]);
+  assert.equal(series[1].type, "scatter");
+  assert.equal(series[1].name, "s outliers");
+  assert.deepEqual(series[1].data, [["b", 9]]);
+});
+
+test("boxplot outlier scatter series preserve their own series identity", () => {
+  const opt = option({
+    version: 1, type: "boxplot",
+    data: {
+      categories: ["a"],
+      series: [
+        { name: "first", values: [{ min: 1, q1: 2, median: 3, q3: 4, max: 5 }], outliers: [[0, 9]] },
+        { name: "second", values: [{ min: 2, q1: 3, median: 4, q3: 5, max: 6 }], outliers: [[0, 12]] },
+      ],
+    },
+  });
+  const series = opt.series as Option[];
+  assert.equal(series.length, 4);
+  assert.deepEqual(series[2], { type: "scatter", name: "first outliers", data: [["a", 9]] });
+  assert.deepEqual(series[3], { type: "scatter", name: "second outliers", data: [["a", 12]] });
+});
+
+test("graph links must reference nodes; layout none requires coordinates", () => {
+  invalid({ version: 1, type: "graph", data: { nodes: [{ id: "a" }], links: [{ source: "a", target: "zz" }] } }, ["invalid"]);
+  invalid({ version: 1, type: "graph", data: { nodes: [{ id: "a" }, { id: "a" }], links: [] } }, ["duplicate"]);
+  invalid({ version: 1, type: "graph", data: { nodes: [{ id: "a", x: 1 }], links: [] } }, ["invalid"]);
+  invalid({ version: 1, type: "graph", options: { layout: "none" }, data: { nodes: [{ id: "a" }], links: [] } }, ["required"]);
+  assert.ok(validateChart({ version: 1, type: "graph", options: { layout: "none" }, data: { nodes: [{ id: "a", x: 1, y: 2 }], links: [] } }).ok);
+  assert.ok(validateChart({ version: 1, type: "graph", data: { nodes: [{ id: "a" }], links: [] } }).ok);
+  const graph = (option(VALID_SPECS.graph).series as Option[])[0];
+  assert.equal(graph.layout, "circular");
+  assert.deepEqual((graph.data as Option[]).map((n) => n.id), ["a", "b", "c"]);
+});
+
+test("sankey requires weights, rejects self-links and cycles without recursion", () => {
+  invalid({ version: 1, type: "sankey", data: { nodes: [{ id: "a" }, { id: "b" }], links: [{ source: "a", target: "b" }] } }, ["required"]);
+  invalid({ version: 1, type: "sankey", data: { nodes: [{ id: "a" }], links: [{ source: "a", target: "a", value: 1 }] } }, ["invalid"]);
+  const sankey = (option(VALID_SPECS.sankey).series as Option[])[0];
+  assert.deepEqual((sankey.data as Option[]).map((n) => n.name), ["a", "b", "c"]);
+});
+
+test("sankey cycle check is a correct iterative topological pass", () => {
+  const sankey = (nodes: string[], links: [string, string, number][]) => ({
+    version: 1,
+    type: "sankey",
+    data: { nodes: nodes.map((id) => ({ id })), links: links.map(([source, target, value]) => ({ source, target, value })) },
+  });
+  const dagOrders: [string[], [string, string, number][]][] = [
+    [["a", "b", "c"], [["a", "b", 1], ["c", "a", 1]]],
+    [["c", "a", "b"], [["a", "b", 1], ["c", "a", 1]]],
+    [["b", "a", "c"], [["a", "b", 1], ["c", "a", 1]]],
+    [["a", "c", "b"], [["c", "a", 1], ["a", "b", 1]]],
+    [["a", "b", "c", "d"], [["a", "b", 1], ["a", "c", 1], ["b", "d", 1], ["c", "d", 1]]],
+    [["d", "a", "c", "b"], [["a", "b", 1], ["a", "c", 1], ["b", "d", 1], ["c", "d", 1]]],
+  ];
+  for (const [nodes, links] of dagOrders) {
+    const result = validateChart(sankey(nodes, links));
+    assert.ok(result.ok, `DAG must pass: ${JSON.stringify(result.ok ? {} : result.errors)}`);
+  }
+  invalid(sankey(["a", "b", "c"], [["a", "b", 1], ["b", "c", 1], ["c", "a", 1]]), ["cycle"]);
+  invalid(sankey(["a", "b", "c", "d"], [["a", "b", 1], ["a", "c", 1], ["c", "d", 1], ["d", "c", 1]]), ["cycle"]);
+  invalid(sankey(["a", "b", "c", "d", "e"], [["a", "b", 1], ["c", "d", 1], ["d", "e", 1], ["e", "c", 1]]), ["cycle"]);
+  const manyNodes = Array.from({ length: 500 }, (_, i) => `n${i}`);
+  const chain = Array.from({ length: 499 }, (_, i): [string, string, number] => [`n${i}`, `n${i + 1}`, 1]);
+  assert.ok(validateChart(sankey(manyNodes, chain)).ok);
+});
+
+test("gauge enforces min < max, in-range values and unique names", () => {
+  invalid({ version: 1, type: "gauge", data: { min: 10, max: 5, values: [{ name: "v", value: 7 }] } }, ["range"]);
+  invalid({ version: 1, type: "gauge", data: { min: 0, max: 10, values: [{ name: "v", value: 11 }] } }, ["range"]);
+  invalid({ version: 1, type: "gauge", data: { min: 0, max: 10, values: [{ name: "v", value: 5 }, { name: "v", value: 6 }] } }, ["duplicate"]);
+  invalid({ version: 1, type: "gauge", data: { min: 0, max: 10, values: Array.from({ length: 9 }, (_, i) => ({ name: `v${i}`, value: i })) } }, ["too_large"]);
+});
+
+test("multi-gauge grid keeps every gauge inside bounds without overlap", () => {
+  const spec = (count: number) => ({
+    version: 1, type: "gauge",
+    data: { min: 0, max: 100, values: Array.from({ length: count }, (_, i) => ({ name: `g${i}`, value: 50 })) },
+  });
+  for (const [w, h] of [[640, 320], [320, 320]] as const) {
+    const ctx = { ...STATIC_CTX, width: w, height: h };
+    for (const count of [2, 4, 5, 8]) {
+      const opt = option(spec(count), ctx);
+      const series = opt.series as { center: [number, number]; radius: number }[];
+      assert.equal(series.length, count);
+      for (const s of series) {
+        assert.ok(s.center[0] - s.radius >= -1 && s.center[0] + s.radius <= w + 1,
+          `gauge x ${s.center[0]} radius ${s.radius} outside width ${w}`);
+        assert.ok(s.center[1] - s.radius >= -1 && s.center[1] + s.radius <= h + 1,
+          `gauge y ${s.center[1]} radius ${s.radius} outside height ${h}`);
+      }
+      for (let i = 0; i < count; i++) {
+        for (let j = i + 1; j < count; j++) {
+          const dx = series[i].center[0] - series[j].center[0];
+          const dy = series[i].center[1] - series[j].center[1];
+          const dist = Math.hypot(dx, dy);
+          assert.ok(dist >= series[i].radius + series[j].radius - 1,
+            `gauges ${i}/${j} overlap at ${count} values ${w}x${h}`);
+        }
+      }
+    }
+  }
+});
+
+test("lines paths need unique names and at least two points", () => {
+  invalid({ version: 1, type: "lines", data: { paths: [{ name: "p", points: [[0, 0]] }] } }, ["type"]);
+  invalid({ version: 1, type: "lines", data: { paths: [{ name: "p", points: [[0, 0], [1, 1]] }, { name: "p", points: [[0, 1], [1, 0]] }] } }, ["duplicate"]);
+  const lines = (option(VALID_SPECS.lines).series as Option[])[0];
+  assert.equal(lines.coordinateSystem, "cartesian2d");
+  assert.deepEqual((lines.data as Option[])[0].coords, [[0, 0], [1, 1], [2, 0]]);
+});
+
+test("parallel rows match dimension count and category membership", () => {
+  const dims = [
+    { name: "a", type: "value" },
+    { name: "b", type: "category", categories: ["x", "y"] },
+  ];
+  invalid({ version: 1, type: "parallel", data: { dimensions: [{ name: "a", type: "value" }], series: [{ name: "s", rows: [[1]] }] } }, ["invalid"]);
+  invalid({ version: 1, type: "parallel", data: { dimensions: dims, series: [{ name: "s", rows: [[1]] }] } }, ["length"]);
+  invalid({ version: 1, type: "parallel", data: { dimensions: dims, series: [{ name: "s", rows: [[1, "z"]] }] } }, ["invalid"]);
+  invalid({ version: 1, type: "parallel", data: { dimensions: [{ name: "a", type: "value" }, { name: "a", type: "value" }], series: [{ name: "s", rows: [[1, 2]] }] } }, ["duplicate"]);
+  invalid({ version: 1, type: "parallel", data: { dimensions: [{ name: "a", type: "time" }, { name: "b", type: "value" }], series: [{ name: "s", rows: [[8.64e15 + 1, 1]] }] } }, ["range"]);
+  invalid({ version: 1, type: "parallel", data: { dimensions: [{ name: "a", type: "time" }, { name: "b", type: "value" }], series: [{ name: "s", rows: [[-8.64e15 - 1, 1]] }] } }, ["range"]);
+  assert.ok(validateChart({ version: 1, type: "parallel", data: { dimensions: [{ name: "a", type: "time" }, { name: "b", type: "value" }], series: [{ name: "s", rows: [[8.64e15, 1]] }] } }).ok);
+  const parallel = option(VALID_SPECS.parallel);
+  const axes = parallel.parallelAxis as Option[];
+  assert.equal(axes.length, 3);
+  assert.equal(axes[0].type, "value");
+  assert.equal(axes[1].type, "category");
+  assert.equal(axes[2].type, "time");
+  assert.deepEqual((axes[0].axisLabel as Option).color, "#4b5563");
+});
+
+test("parallel counts every plotted cell toward maxPoints", () => {
+  const dims = [
+    { name: "a", type: "value" },
+    { name: "b", type: "value" },
+  ];
+  const rows = Array.from({ length: 10001 }, () => [1, 2]);
+  invalid({ version: 1, type: "parallel", data: { dimensions: dims, series: [{ name: "s", rows }] } }, ["too_large"]);
+  assert.ok(validateChart({ version: 1, type: "parallel", data: { dimensions: dims, series: [{ name: "s", rows: rows.slice(0, 10000) }] } }).ok);
+});
+
+test("themeRiver requires real YYYY-MM-DD dates and no duplicates", () => {
+  invalid({ version: 1, type: "themeRiver", data: { values: [{ date: "2026-13-01", name: "a", value: 1 }] } }, ["invalid"]);
+  invalid({ version: 1, type: "themeRiver", data: { values: [{ date: "2026-02-30", name: "a", value: 1 }] } }, ["invalid"]);
+  invalid({ version: 1, type: "themeRiver", data: { values: [{ date: "2026-01-01", name: "a", value: 1 }, { date: "2026-01-01", name: "a", value: 2 }] } }, ["duplicate"]);
+  invalid({ version: 1, type: "themeRiver", data: { values: [{ date: "2026-01-01", name: "a", value: -1 }] } }, ["range"]);
+  const epoch = (d: string) => Date.parse(`${d}T00:00:00Z`);
+  const riverOpt = option(VALID_SPECS.themeRiver);
+  const river = (riverOpt.series as Option[])[0];
+  assert.equal(riverOpt.useUTC, true);
+  assert.equal((riverOpt.singleAxis as Option).type, "time");
+  assert.deepEqual(river.data, [
+    [epoch("2026-01-01"), 4, "A"], [epoch("2026-01-01"), 2, "B"],
+    [epoch("2026-01-02"), 6, "A"], [epoch("2026-01-02"), 3, "B"],
+  ]);
+  const sparse = option({ version: 1, type: "themeRiver", data: { values: [{ date: "2026-01-01", name: "A", value: 4 }, { date: "2026-01-03", name: "B", value: 2 }, { date: "2026-01-02", name: "A", value: 5 }] } });
+  assert.deepEqual((sparse.series as Option[])[0].data, [
+    [epoch("2026-01-01"), 4, "A"], [epoch("2026-01-01"), 0, "B"],
+    [epoch("2026-01-02"), 5, "A"], [epoch("2026-01-02"), 0, "B"],
+    [epoch("2026-01-03"), 0, "A"], [epoch("2026-01-03"), 2, "B"],
+  ]);
+});
+
+test("themeRiver zero-fill counts toward maxPoints", () => {
+  const dates = Array.from({ length: 700 }, (_, i) =>
+    new Date(Date.UTC(2024, 0, 1) + i * 86400000).toISOString().slice(0, 10));
+  const sparse = Array.from({ length: 3200 }, (_, i) => ({
+    date: dates[i % 700], name: `t${i % 32}`, value: 1,
+  }));
+  invalid({ version: 1, type: "themeRiver", data: { values: sparse } }, ["too_large"]);
+  const oneDate = Array.from({ length: 32 }, (_, i) => ({ date: "2026-01-15", name: `t${i}`, value: 1 }));
+  assert.ok(validateChart({ version: 1, type: "themeRiver", data: { values: oneDate } }).ok);
+});
+
+test("funnel zips one series and sorts descending; pictorialBar repeats a symbol", () => {
+  const funnel = (option(VALID_SPECS.funnel).series as Option[])[0];
+  assert.equal(funnel.sort, "descending");
+  assert.deepEqual(funnel.data, [{ name: "a", value: 100 }, { name: "b", value: 65 }, { name: "c", value: 30 }]);
+  invalid({ version: 1, type: "funnel", data: { categories: ["a"], series: [{ name: "s", values: [1] }, { name: "t", values: [2] }] } }, ["invalid"]);
+  const pictorial = (option(VALID_SPECS.pictorialBar).series as Option[])[0];
+  assert.equal(pictorial.symbolRepeat, true);
+  assert.equal(pictorial.symbol, "rect");
+});
+
+test("effectScatter disables ripple animation for static renders", () => {
+  const staticSeries = (option(VALID_SPECS.effectScatter, STATIC_CTX).series as Option[])[0];
+  assert.equal((staticSeries.rippleEffect as Option).number, 0);
+  assert.equal(staticSeries.showEffectOn, "emphasis");
+  const liveSeries = (option(VALID_SPECS.effectScatter, INTERACTIVE_CTX).series as Option[])[0];
+  assert.equal((liveSeries.rippleEffect as Option).number, 3);
+});
+
+test("new option keys validate enums and type compatibility", () => {
+  invalid({ version: 1, type: "graph", options: { layout: "force" }, data: { nodes: [{ id: "a" }], links: [] } }, ["invalid"]);
+  invalid({ version: 1, type: "bar", options: { layout: "none" }, data: { categories: ["a"], series: [{ name: "s", values: [1] }] } }, ["incompatible"]);
+  invalid({ version: 1, type: "line", options: { smooth: true, step: "end" }, data: { categories: ["a"], series: [{ name: "s", values: [1] }] } }, ["incompatible"]);
+  invalid({ version: 1, type: "bar", options: { rose: "area" }, data: { categories: ["a"], series: [{ name: "s", values: [1] }] } }, ["incompatible"]);
+  assert.ok(validateChart({ version: 1, type: "pie", options: { rose: "radius" }, data: { categories: ["a"], series: [{ name: "s", values: [1] }] } }).ok);
+  const smooth = (option({ version: 1, type: "line", options: { smooth: true }, data: { categories: ["a"], series: [{ name: "s", values: [1] }] } }).series as Option[])[0];
+  assert.equal(smooth.smooth, true);
+  const rose = (option({ version: 1, type: "pie", options: { rose: "area" }, data: { categories: ["a"], series: [{ name: "s", values: [1] }] } }).series as Option[])[0];
+  assert.equal(rose.roseType, "area");
+});
+
+test("json-data sources carry only path and optional pointer", () => {
+  const good = { version: 1, type: "graph", dataSource: { kind: "json-data", path: "data/graph.json", pointer: "/network" } };
+  assert.ok(validateChart(good).ok);
+  invalid({ ...good, dataSource: { kind: "json-data", path: "a.json", bindings: { a: "b" } } }, ["invalid"]);
+  invalid({ ...good, dataSource: { kind: "json-data", path: "a.json", query: {} } }, ["invalid"]);
+  invalid({ ...good, dataSource: { kind: "json-data", path: "a.json", geometry: { path: "g.json" } } }, ["invalid"]);
+  invalid({ ...good, dataSource: { kind: "json-data", path: "a.json", pointer: "rows" } }, ["invalid"]);
+});
+
+test("wiki-link conversion leaves fenced and inline code, including nested chart arrays, untouched", async () => {
+  const html = await markdownToHtml("See [[Real Page]] and `[[code]]`\n\n```echarts\n{\"a\":[[1]],\"b\":[[2]]}\n```\n");
+  assert.match(html, /data-page-name="Real Page"/);
+  assert.match(html, /<code>\[\[code\]\]<\/code>/);
+  assert.ok(html.includes('{"a":[[1]],"b":[[2]]}'));
+  assert.ok(!/data-page-name="[12]"/.test(html));
 });

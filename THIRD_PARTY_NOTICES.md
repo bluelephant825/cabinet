@@ -38,6 +38,8 @@ GenOffice NOTICE text:
 | --- | --- | --- |
 | `echarts` 6.1.0 | Apache-2.0 (includes NOTICE) | shared chart engine: interactive SVG, SSR SVG and PNG raster input |
 | `zrender` 6.1.0 | BSD-3-Clause | ECharts rendering core, shipped as a required dependency of `echarts` |
+| `echarts-gl` 2.1.0 | BSD-3-Clause (LICENSE file; package metadata declares MIT) | WebGL/3D chart families for the shared ECharts engine |
+| `claygl` 1.3.0 | BSD-2-Clause | WebGL rendering core, shipped as a required dependency of `echarts-gl` |
 | `@resvg/resvg-wasm` 2.6.2 | MPL-2.0 | worker-side SVG→PNG rasterizer (wasm) |
 | `json5` 2.2.3 | MIT | restricted data-literal parsing for MDX chart props |
 | `fast-xml-parser` 5.11.1 | MIT | chart SVG sanitizer; shared with the RSS reader runtime |

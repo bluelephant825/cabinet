@@ -5,6 +5,8 @@ import { validateChart } from "./schema";
 import { mapRegistrationId } from "./snapshot";
 import { CHART_STATIC_FONT_FAMILY } from "./themes";
 import type { ChartRenderContext, ResolvedChart } from "./types";
+import { isGlType } from "./gallery-types";
+import type { GlHandle } from "./gl-runtime";
 
 interface RuntimeChart {
   width: number;
@@ -67,6 +69,8 @@ export function hydrateCharts(
     root.querySelectorAll<HTMLElement>(".cabinet-chart[data-chart-index]"),
   );
   const live = new Map<HTMLElement, () => void>();
+  const ready = new Set<HTMLElement>();
+  let printing = false;
 
   const hydrateFigure = (figure: HTMLElement): void => {
     if (live.has(figure)) return;
@@ -90,6 +94,44 @@ export function hydrateCharts(
     host.style.height = `${ctx.height}px`;
     host.style.maxWidth = "100%";
     figure.insertBefore(host, figure.firstChild);
+    if (isGlType(chart.type)) {
+      let handle: GlHandle | null = null, stopped = false;
+      const failed = () => {
+        ready.delete(figure);
+        figure.classList.remove("cabinet-chart-hydrated");
+      };
+      const cleanup = () => {
+        stopped = true;
+        host.removeEventListener("cabinet-chart-context-lost", failed);
+        handle?.dispose();
+        host.remove();
+        failed();
+      };
+      live.set(figure, cleanup);
+      host.addEventListener("cabinet-chart-context-lost", failed);
+      attachWindowListeners();
+      if (!window.CabinetGl) {
+        cleanup();
+        live.delete(figure);
+        return;
+      }
+      void window.CabinetGl.mount(host, chart, ctx).then((mounted) => {
+        if (stopped) { mounted.dispose(); return; }
+        handle = mounted;
+        ready.add(figure);
+        if (!printing) figure.classList.add("cabinet-chart-hydrated");
+        const observer = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
+          if (host.clientWidth > 0) handle?.resize(host.clientWidth, ctx.height);
+        }) : null;
+        observer?.observe(host);
+        live.set(figure, () => { observer?.disconnect(); cleanup(); });
+      }).catch((error: unknown) => {
+        figure.setAttribute("data-chart-gl-error", String(error instanceof Error ? error.message : error).slice(0, 200));
+        cleanup();
+        if (live.get(figure) === cleanup) live.delete(figure);
+      });
+      return;
+    }
     let instance: ReturnType<ChartRuntimeEngine["init"]> | null = null;
     try {
       instance = engine.init(host, undefined, {
@@ -97,7 +139,7 @@ export function hydrateCharts(
         width: ctx.width,
         height: ctx.height,
       });
-      if (chart.type === "map" && engine.registerMap) {
+      if ("geometry" in chart.data && engine.registerMap) {
         engine.registerMap(mapRegistrationId(chart.data.geometry), chart.data.geometry);
       }
       instance.setOption(toEChartsOption(chart, ctx));
@@ -112,6 +154,7 @@ export function hydrateCharts(
       return;
     }
     figure.classList.add("cabinet-chart-hydrated");
+    ready.add(figure);
     attachWindowListeners();
     let drawnWidth = ctx.width;
     const observer = typeof ResizeObserver === "function"
@@ -132,6 +175,7 @@ export function hydrateCharts(
         /* already disposed */
       }
       host.remove();
+      ready.delete(figure);
       figure.classList.remove("cabinet-chart-hydrated");
     });
   };
@@ -150,10 +194,12 @@ export function hydrateCharts(
     if ((event as PageTransitionEvent).persisted && live.size === 0) hydrateAll();
   };
   const onBeforePrint = (): void => {
+    printing = true;
     for (const figure of live.keys()) figure.classList.remove("cabinet-chart-hydrated");
   };
   const onAfterPrint = (): void => {
-    for (const figure of live.keys()) figure.classList.add("cabinet-chart-hydrated");
+    printing = false;
+    for (const figure of ready) figure.classList.add("cabinet-chart-hydrated");
   };
   let listenersAttached = false;
   const attachWindowListeners = (): void => {

@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import os from "node:os";
 import { validateActor } from "../../src/lib/documents/actor";
 import { authorizeCompositionPath, authorizeDocumentPath } from "../../src/lib/documents/policy";
 import {
@@ -51,7 +52,10 @@ import { ChartService, type ChartExportRequest, type ChartRenderRequest } from "
 import { ChartInsertionService } from "./charts/insert";
 import { DocumentExportService, type ExportMarkdownRequest } from "./charts/document-export";
 import { createChartResolveSession } from "./charts/resolve";
-import type { ChartInput, ChartResolveRequest, ChartSnapshot } from "../../src/lib/charts/types";
+import type { ChartInput, ChartResolveRequest, ChartSnapshot, PreparedChartImage } from "../../src/lib/charts/types";
+import { isGlType } from "../../src/lib/charts/gallery-types";
+import { collectChartPlacements, compositionChartPlacement, compositionPageSize } from "./charts/pdf-layout";
+import { prepareChartImage } from "./charts/prepared-image";
 import { selectOcrProvider } from "./ocr/registry";
 import { xlsxSidecarAvailable } from "./xlsx-sidecar-path";
 import type {
@@ -1185,6 +1189,7 @@ export class DocumentService {
           sourceRevision,
           PDFCN_CATALOG_VERSION,
           PDFCN_RENDERER.version,
+          "echarts-6.1.0-gallery-v1+echarts-gl-2.1.0-capture-v1",
           composition.theme,
           ...assetStats,
           ...chartSnapshotIds,
@@ -1282,11 +1287,46 @@ export class DocumentService {
     },
   ): Promise<void> {
     const job = this.broker.jobs.get(jobId)!;
+    let chartImageDir: string | undefined;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const controller = new AbortController();
+    job.onCancel = () => controller.abort();
+    if (job.status === "cancelled") controller.abort();
     try {
       await fs.mkdir(path.dirname(outputPath), { recursive: true });
+      let chartImagesPath: string | undefined;
+      if (ctx.chartSnapshotsPath) {
+        const snapshots = JSON.parse(await fs.readFile(ctx.chartSnapshotsPath, "utf8")) as Record<string, ChartSnapshot>;
+        if (Object.values(snapshots).some((snapshot) => isGlType(snapshot.chart.type))) {
+          deadline = setTimeout(() => this.broker.cancelJob(jobId), 120_000);
+          chartImageDir = await fs.mkdtemp(path.join(os.tmpdir(), "cabinet-chart-images-"));
+          chartImagesPath = path.join(chartImageDir, "images.json");
+          const placements = new Map<string, { node: PdfNode; widthPt: number }>();
+          const page = compositionPageSize(composition);
+          const width = Math.max(0, page.width - composition.page.margins.left - composition.page.margins.right);
+          for (const region of [composition.body, composition.header, composition.footer]) collectChartPlacements(region, width, placements);
+          const images: Record<string, PreparedChartImage> = {};
+          let imageBytes = 0;
+          for (const [id, { node, widthPt }] of placements) {
+            const snapshot = snapshots[id];
+            if (!snapshot || !isGlType(snapshot.chart.type)) continue;
+            controller.signal.throwIfAborted();
+            const image = await prepareChartImage(snapshot, compositionChartPlacement(composition, node, widthPt, snapshot.chart).context,
+              path.join(chartImageDir, `${id}.png`), controller.signal);
+            if (image) {
+              imageBytes += image.byteLength;
+              if (imageBytes > 50 * 1024 * 1024) throw new DocumentError("too-large", "Prepared chart images exceed the 50MB composition budget");
+              images[id] = image;
+            }
+          }
+          controller.signal.throwIfAborted();
+          await fs.writeFile(chartImagesPath, JSON.stringify(images));
+        }
+      }
+      controller.signal.throwIfAborted();
       const meta = (await this.broker.run(
         "pdfCompositionRender",
-        { composition, assetsDir, outputPath, mode: ctx.mode, chartSnapshotsPath: ctx.chartSnapshotsPath },
+        { composition, assetsDir, outputPath, mode: ctx.mode, chartSnapshotsPath: ctx.chartSnapshotsPath, chartImagesPath },
         job,
       )) as {
         pageCount: number;
@@ -1394,6 +1434,9 @@ export class DocumentService {
       this.broker.onJobChange?.(job);
       await fs.rm(outputPath, { force: true }).catch(() => {});
     } finally {
+      job.onCancel = undefined;
+      if (deadline) clearTimeout(deadline);
+      if (chartImageDir) await fs.rm(chartImageDir, { recursive: true, force: true }).catch(() => {});
       if (ctx.chartSnapshotsPath) {
         await fs.rm(ctx.chartSnapshotsPath, { force: true }).catch(() => {});
       }

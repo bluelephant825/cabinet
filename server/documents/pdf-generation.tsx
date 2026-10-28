@@ -59,7 +59,9 @@ import { PageFooter } from "@/vendor/pdfcn/registry/bases/takumi/components/page
 import { effectivePdfTheme, PDF_FONT_ALIASES } from "@/lib/documents/pdf-theme-catalog";
 import { validateChart } from "@/lib/charts/schema";
 import { chartTableRows } from "@/lib/charts/table";
-import type { ChartSnapshot, ResolvedChart } from "@/lib/charts/types";
+import type { ChartSnapshot, PreparedChartImage, ResolvedChart } from "@/lib/charts/types";
+import { collectChartPlacements, columnWidths, compositionChartPlacement, innerWidthPt, nodeWidthPt } from "./charts/pdf-layout";
+import { readPreparedChartImage } from "./charts/prepared-image";
 import { renderChartSvg } from "./charts/svg";
 import { DocumentError } from "@/lib/documents/errors";
 import type { PdfPreviewLayout } from "@/lib/documents/pdf-preview-layout";
@@ -120,6 +122,8 @@ export interface RenderCompositionInput {
   mode: "preview" | "publish";
   /** Resolved chart snapshots keyed by node id, captured daemon-side. */
   chartSnapshots?: Record<string, ChartSnapshot>;
+  chartImages?: Record<string, PreparedChartImage>;
+  chartImageRoot?: string;
 }
 
 export interface RenderCompositionResult {
@@ -175,50 +179,6 @@ interface RenderCtx {
   charts: Map<string, PreparedChart>;
   widthPt: number;
   mode: "preview" | "publish";
-}
-
-function nodeWidthPt(node: PdfNode, widthPt: number): number {
-  const explicit = num(node.layout?.width);
-  return explicit !== undefined ? Math.min(explicit, widthPt) : widthPt;
-}
-
-function innerWidthPt(node: PdfNode, widthPt: number): number {
-  const pad = num(node.layout?.padding) ?? 0;
-  const padLeft = num(node.layout?.paddingLeft) ?? pad;
-  const padRight = num(node.layout?.paddingRight) ?? pad;
-  const marginLeft = num(node.layout?.marginLeft) ?? 0;
-  const marginRight = num(node.layout?.marginRight) ?? 0;
-  return Math.max(0, widthPt - padLeft - padRight - marginLeft - marginRight);
-}
-
-function columnWidths(node: PdfNode, widthPt: number): number[] {
-  const children = node.children ?? [];
-  const weights = Array.isArray(node.props?.weights)
-    ? node.props.weights.map((w) => Number(w) || 1)
-    : [];
-  const total = children.reduce((sum, _c, i) => sum + (weights[i] ?? 1), 0) || 1;
-  const gap = num(node.props?.gap) ?? 12;
-  const usable = Math.max(0, widthPt - gap * Math.max(0, children.length - 1));
-  return children.map((_c, i) => usable * ((weights[i] ?? 1) / total));
-}
-
-function collectChartPlacements(
-  nodes: PdfNode[] | undefined,
-  widthPt: number,
-  out: Map<string, { node: PdfNode; widthPt: number }>,
-): void {
-  for (const node of nodes ?? []) {
-    if (node.hidden) continue;
-    const w = nodeWidthPt(node, widthPt);
-    if (node.type === "chart") out.set(node.id, { node, widthPt: w });
-    const inner = innerWidthPt(node, w);
-    if (node.type === "columns") {
-      const widths = columnWidths(node, inner);
-      (node.children ?? []).forEach((c, i) => collectChartPlacements([c], widths[i] ?? 0, out));
-      continue;
-    }
-    if (node.children) collectChartPlacements(node.children, inner, out);
-  }
 }
 
 function renderComponent(
@@ -527,7 +487,6 @@ export async function renderComposition(input: RenderCompositionInput): Promise<
     height: pointToCssPixel(nominal.height),
   };
   const contentWidthPt = physical.width - composition.page.margins.left - composition.page.margins.right;
-  const contentHeightPt = physical.height - composition.page.margins.top - composition.page.margins.bottom;
   ctx.widthPt = Math.max(0, contentWidthPt);
 
   const placements = new Map<string, { node: PdfNode; widthPt: number }>();
@@ -550,8 +509,8 @@ export async function renderComposition(input: RenderCompositionInput): Promise<
       chartFailures.push(`chart "${id}" has no resolved source data`);
       continue;
     }
-    const captionReserve = chart.caption ? 18 : 0;
-    const heightPt = Math.min(num(node.props?.height) ?? 240, Math.max(24, contentHeightPt - captionReserve));
+    const placement = compositionChartPlacement(composition, node, widthPt, chart);
+    const heightPt = placement.heightPt;
     const prepared: PreparedChart = {
       chart,
       widthPt,
@@ -560,13 +519,12 @@ export async function renderComposition(input: RenderCompositionInput): Promise<
     };
     charts.set(id, prepared);
     try {
-      const svg = await renderChartSvg(chart, {
-        width: pointToCssPixel(widthPt),
-        height: pointToCssPixel(heightPt),
-        theme: "light",
-      });
+      const image = input.chartImages?.[id];
+      const data = image && input.chartImageRoot && snap
+        ? await readPreparedChartImage(image, input.chartImageRoot, snap.id, placement.context)
+        : new TextEncoder().encode(await renderChartSvg(chart, placement.context));
       prepared.uri = `asset://chart-${id}`;
-      images.push({ src: prepared.uri, data: new TextEncoder().encode(svg) });
+      images.push({ src: prepared.uri, data });
     } catch (err) {
       prepared.error = `chart render failed: ${err instanceof Error ? err.message : String(err)}`;
       chartFailures.push(prepared.error);

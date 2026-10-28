@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { WebSocket, WebSocketServer } from "ws";
 import type { CdpEventMessage } from "./cdp-client";
 import { BrowserError } from "./types";
+import { isOwnedTarget } from "./owned-targets";
 
 export type BridgeCdpClient = {
   send(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<unknown>;
@@ -16,6 +17,7 @@ type TargetInfo = {
   type?: string;
   url?: string;
   openerId?: string;
+  browserContextId?: string;
 };
 
 type RpcRequest = {
@@ -55,7 +57,8 @@ function rpcError(id: RpcRequest["id"] | null, code: number, message: string, da
   });
 }
 
-function visibleTarget(info: TargetInfo, hiddenOrigin?: string): boolean {
+function visibleTarget(info: TargetInfo, hiddenOrigin: string | undefined, client: object): boolean {
+  if (isOwnedTarget(client, info)) return false;
   if (info.type !== "page" || !info.targetId) return false;
   const url = info.url ?? "";
   if (url === "about:blank" || url === "") return true;
@@ -166,11 +169,12 @@ export class CdpBridge {
       if (event.method === "Target.attachedToTarget") {
         const child = typeof params.sessionId === "string" ? params.sessionId : null;
         const info = params.targetInfo as TargetInfo | undefined;
+        if (info && isOwnedTarget(this.cdp, info)) return;
         if (child) {
           sessions.add(child);
           this.cdp.claimIsolatedSession(child, eventHandler);
         }
-        if (info && !visibleTarget(info, this.hiddenOrigin)) return;
+        if (info && !visibleTarget(info, this.hiddenOrigin, this.cdp)) return;
       }
       if (event.method === "Target.detachedFromTarget") {
         const child = typeof params.sessionId === "string" ? params.sessionId : null;
@@ -181,7 +185,7 @@ export class CdpBridge {
       }
       if (event.method === "Target.targetCreated" || event.method === "Target.targetInfoChanged") {
         const info = params.targetInfo as TargetInfo | undefined;
-        if (!info || !visibleTarget(info, this.hiddenOrigin)) return;
+        if (!info || !visibleTarget(info, this.hiddenOrigin, this.cdp)) return;
         visibleTargets.add(info.targetId!);
         if (event.method === "Target.targetCreated" && info.openerId && ownedTargets.has(info.openerId)) {
           ownedTargets.add(info.targetId!);
@@ -295,7 +299,7 @@ export class CdpBridge {
     const result = await this.cdp.send(request.method!, params, sessionId) as Record<string, unknown> | undefined;
     if (request.method === "Target.getTargets") {
       const targetInfos = Array.isArray(result?.targetInfos)
-        ? (result!.targetInfos as TargetInfo[]).filter((info) => visibleTarget(info, this.hiddenOrigin))
+        ? (result!.targetInfos as TargetInfo[]).filter((info) => visibleTarget(info, this.hiddenOrigin, this.cdp))
         : [];
       for (const info of targetInfos) visibleTargets.add(info.targetId!);
       return { ...(result ?? {}), targetInfos };
@@ -318,7 +322,7 @@ export class CdpBridge {
   ): Promise<boolean> {
     const result = await this.cdp.send("Target.getTargets", {}, rootSessionId) as { targetInfos?: TargetInfo[] };
     const visible = (result.targetInfos ?? []).find(
-      (info) => info.targetId === targetId && visibleTarget(info, this.hiddenOrigin),
+      (info) => info.targetId === targetId && visibleTarget(info, this.hiddenOrigin, this.cdp),
     );
     if (visible) visibleTargets.add(targetId);
     return Boolean(visible);

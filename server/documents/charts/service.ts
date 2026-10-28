@@ -2,6 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import { validateChart } from "@/lib/charts/schema";
+import { isGlType } from "@/lib/charts/gallery-types";
+import { renderBrowserChart } from "./browser-backend";
 import { canonicalizeChartJson, stableHashHex } from "@/lib/charts/snapshot";
 import type {
   ChartInput, ChartRenderContext, ChartResolveRequest, ChartSnapshot, ChartSpec,
@@ -84,7 +86,7 @@ function artifactKeyOf(
     context,
     documentPath: scope.documentPath,
     root: scope.root,
-    renderer: "echarts-6.1.0",
+    renderer: "echarts-6.1.0-gallery-v1+echarts-gl-2.1.0-capture-v1",
   }));
 }
 
@@ -274,6 +276,9 @@ export class ChartService {
     if (request.format !== "svg" && request.format !== "png") {
       throw new DocumentError("invalid", 'Chart render format must be "svg" or "png"');
     }
+    if (isGlType(snapshot.chart.type) && request.format !== "png") {
+      throw new DocumentError("unsupported", "WebGL charts support PNG snapshots, not SVG");
+    }
     let context: ChartRenderContext;
     try {
       context = chartRenderContext(snapshot.chart, {
@@ -405,6 +410,20 @@ export class ChartService {
     context: ChartRenderContext,
     testDelayMs?: number,
   ): Promise<{ format: "svg" | "png"; width: number; height: number; byteLength: number }> {
+    const snapshot = JSON.parse(await fs.readFile(snapshotPath, "utf8")) as ChartSnapshot;
+    if (isGlType(snapshot.chart.type)) {
+      const controller = new AbortController();
+      job.onCancel = () => controller.abort();
+      if (job.status === "cancelled") controller.abort();
+      try {
+        const bytes = await renderBrowserChart(snapshot.chart, context, controller.signal);
+        controller.signal.throwIfAborted();
+        await fs.writeFile(outputPath, bytes);
+        return { format, width: context.width, height: context.height, byteLength: bytes.byteLength };
+      } finally {
+        job.onCancel = undefined;
+      }
+    }
     return this.broker.run(
       "chartRender",
       { inputPath: snapshotPath, outputPath, format, context, testDelayMs },

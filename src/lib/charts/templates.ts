@@ -1,6 +1,8 @@
 import type { ChartType, ResolvedChart } from "./types";
+import { createGalleryChart } from "./gallery-templates";
+import { isGalleryType } from "./gallery-types";
 
-const TEMPLATES: Record<ChartType, ResolvedChart> = {
+const TEMPLATES: Partial<Record<ChartType, ResolvedChart>> = {
   bar: {
     version: 1,
     type: "bar",
@@ -114,8 +116,184 @@ const TEMPLATES: Record<ChartType, ResolvedChart> = {
       },
     },
   },
+  candlestick: {
+    version: 1,
+    type: "candlestick",
+    title: "Daily prices",
+    data: {
+      categories: ["Mon", "Tue", "Wed"],
+      series: [{ name: "Price", values: [
+        { open: 20, close: 34, low: 10, high: 38 },
+        { open: 34, close: 30, low: 24, high: 40 },
+        { open: 30, close: 45, low: 28, high: 48 },
+      ] }],
+    },
+  },
+  boxplot: {
+    version: 1,
+    type: "boxplot",
+    title: "Response times",
+    data: {
+      categories: ["East", "West"],
+      series: [{ name: "Latency ms", values: [
+        { min: 12, q1: 20, median: 34, q3: 48, max: 60 },
+        { min: 15, q1: 26, median: 38, q3: 52, max: 70 },
+      ], outliers: [[1, 95]] }],
+    },
+  },
+  graph: {
+    version: 1,
+    type: "graph",
+    title: "Service links",
+    data: {
+      nodes: [
+        { id: "a", name: "API", value: 10 },
+        { id: "b", name: "Worker", value: 8 },
+        { id: "c", name: "Store", value: 6 },
+      ],
+      links: [
+        { source: "a", target: "b", value: 3 },
+        { source: "b", target: "c", value: 2 },
+        { source: "c", target: "a", value: 1 },
+      ],
+    },
+  },
+  lines: {
+    version: 1,
+    type: "lines",
+    title: "Route samples",
+    data: {
+      paths: [
+        { name: "Route A", points: [[0, 0], [1, 2], [2, 1]] },
+        { name: "Route B", points: [[0, 1], [1, 0], [2, 2]] },
+      ],
+    },
+  },
+  tree: {
+    version: 1,
+    type: "tree",
+    title: "Team map",
+    data: {
+      nodes: [
+        { name: "Root", children: [
+          { name: "Engineering", children: [{ name: "Platform", value: 8 }, { name: "Apps", value: 6 }] },
+          { name: "Operations", children: [{ name: "Support", value: 4 }] },
+        ] },
+      ],
+    },
+  },
+  sunburst: {
+    version: 1,
+    type: "sunburst",
+    title: "Folder sizes",
+    data: {
+      nodes: [
+        { name: "Root", children: [
+          { name: "Docs", children: [{ name: "Reports", value: 30 }, { name: "Notes", value: 20 }] },
+          { name: "Media", children: [{ name: "Images", value: 45 }, { name: "Video", value: 55 }] },
+        ] },
+      ],
+    },
+  },
+  parallel: {
+    version: 1,
+    type: "parallel",
+    title: "Server profile",
+    data: {
+      dimensions: [
+        { name: "CPU cores", type: "value" },
+        { name: "Tier", type: "category", categories: ["standard", "large"] },
+        { name: "Provisioned", type: "time" },
+      ],
+      series: [{ name: "Servers", rows: [
+        [8, "standard", 1735689600000],
+        [16, "large", 1738368000000],
+        [32, "large", 1740787200000],
+      ] }],
+    },
+  },
+  sankey: {
+    version: 1,
+    type: "sankey",
+    title: "Request flow",
+    data: {
+      nodes: [{ id: "a", name: "Edge" }, { id: "b", name: "App" }, { id: "c", name: "DB" }],
+      links: [
+        { source: "a", target: "b", value: 60 },
+        { source: "b", target: "c", value: 40 },
+      ],
+    },
+  },
+  chord: {
+    version: 1,
+    type: "chord",
+    title: "Region traffic",
+    data: {
+      nodes: [{ id: "a", name: "AMER" }, { id: "b", name: "EMEA" }, { id: "c", name: "APAC" }],
+      links: [
+        { source: "a", target: "b", value: 12 },
+        { source: "b", target: "c", value: 8 },
+        { source: "c", target: "a", value: 6 },
+      ],
+    },
+  },
+  funnel: {
+    version: 1,
+    type: "funnel",
+    title: "Signup funnel",
+    data: {
+      categories: ["Visited", "Signed up", "Activated"],
+      series: [{ name: "Users", values: [100, 65, 30] }],
+    },
+  },
+  gauge: {
+    version: 1,
+    type: "gauge",
+    title: "Utilization",
+    data: {
+      min: 0,
+      max: 100,
+      values: [{ name: "CPU", value: 62 }],
+    },
+  },
+  pictorialBar: {
+    version: 1,
+    type: "pictorialBar",
+    title: "Units sold",
+    options: { symbol: "rect" },
+    data: {
+      categories: ["Jan", "Feb", "Mar", "Apr"],
+      series: [{ name: "Units", values: [12, 20, 15, 28] }],
+    },
+  },
+  themeRiver: {
+    version: 1,
+    type: "themeRiver",
+    title: "Topic volume",
+    data: {
+      values: [
+        { date: "2026-01-01", name: "News", value: 10 },
+        { date: "2026-01-02", name: "News", value: 16 },
+        { date: "2026-01-03", name: "News", value: 9 },
+        { date: "2026-01-01", name: "Releases", value: 4 },
+        { date: "2026-01-02", name: "Releases", value: 8 },
+        { date: "2026-01-03", name: "Releases", value: 12 },
+      ],
+    },
+  },
+  effectScatter: {
+    version: 1,
+    type: "effectScatter",
+    title: "Alert markers",
+    data: {
+      series: [
+        { name: "Alerts", points: [[10, 42], [30, 55], [50, 70]] },
+      ],
+    },
+  },
 };
 
 export function createChartSpec(type: ChartType): ResolvedChart {
+  if (isGalleryType(type)) return createGalleryChart(type);
   return JSON.parse(JSON.stringify(TEMPLATES[type])) as ResolvedChart;
 }

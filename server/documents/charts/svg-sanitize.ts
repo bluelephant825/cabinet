@@ -35,7 +35,7 @@ const FRAGMENT_URL = /^url\(\s*['"]?#[\w.-]+['"]?\s*\)$/i;
 const FRAGMENT_REF = /^#[\w.-]+$/;
 
 const STYLE_PROPERTIES = new Set([
-  "font-size", "font-family", "font-weight", "font-style", "font-variant",
+  "font", "font-size", "font-family", "font-weight", "font-style", "font-variant",
   "letter-spacing", "word-spacing", "fill", "fill-opacity", "stroke",
   "stroke-width", "stroke-opacity", "opacity", "cursor", "pointer-events",
   "text-anchor", "dominant-baseline", "alignment-baseline", "baseline-shift",

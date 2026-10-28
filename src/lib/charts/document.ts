@@ -5,7 +5,7 @@ import * as parse5 from "parse5";
 
 import { findChartMdx } from "./mdx";
 import { parseChartSource } from "./parse";
-import type { ChartInput, ChartSnapshot } from "./types";
+import type { ChartInput, ChartSnapshot, PreparedChartImage } from "./types";
 
 export interface DocumentChart {
   index: number;
@@ -22,7 +22,7 @@ export interface PreparedChartDocument {
   title: string;
   markdown: string;
   includeChartDataTables?: boolean;
-  charts: Array<DocumentChart & { snapshot: ChartSnapshot }>;
+  charts: Array<DocumentChart & { snapshot: ChartSnapshot; image?: PreparedChartImage }>;
   assets: Array<{
     source: string;
     relativePath: string;

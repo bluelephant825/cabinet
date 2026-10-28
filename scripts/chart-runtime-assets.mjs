@@ -3,7 +3,7 @@ import path from "node:path";
 
 export const CHART_WORKER_EXTERNALS = ["@resvg/resvg-wasm", "mystmd"];
 
-export async function stageChartRuntimeAssets(projectRoot, standaloneDir, runtimePath) {
+export async function stageChartRuntimeAssets(projectRoot, standaloneDir, runtimePath, glRuntimeOverride) {
   await fs.mkdir(standaloneDir, { recursive: true });
   const runtimeRoot = await fs.realpath(standaloneDir);
   const assertOwnedDestination = async (destination) => {
@@ -67,6 +67,11 @@ export async function stageChartRuntimeAssets(projectRoot, standaloneDir, runtim
     runtimePath ?? path.join(projectRoot, "dist", "chart-runtime.js"),
     path.join(chartDir, "chart-runtime.js"),
   );
+  const glRuntimePath = glRuntimeOverride ?? (runtimePath
+    ? path.join(path.dirname(runtimePath), "chart-gl-runtime.js")
+    : path.join(projectRoot, "dist", "chart-gl-runtime.js"));
+  await assertOwnedDestination(path.join(chartDir, "chart-gl-runtime.js"));
+  await fs.copyFile(glRuntimePath, path.join(chartDir, "chart-gl-runtime.js"));
   await assertOwnedDestination(path.join(standaloneDir, "documents", "pdf-fonts"));
   await fs.cp(
     path.join(projectRoot, "resources", "documents", "pdf-fonts"),

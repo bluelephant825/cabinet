@@ -35,12 +35,48 @@ existing file; `chart-update` requires the current `--base-revision`.
 | `.docx` | image + caption + optional data table + snapshot custom XML part | Frozen at insertion |
 | Document exports | embedded chart images and data tables | Frozen at export time |
 
+## Gallery expansion status
+
+The gallery includes coordinate systems and rendering features as well as series
+types. Each row below states what has been verified; "verified" means rendering and
+export checks pass, not just that a type exists in the schema.
+
+| Gallery category | Coverage |
+| --- | --- |
+| Line, Bar, Pie, Scatter, Radar, Heatmap, Candlestick, Boxplot | Integrated; presets, polar/cartesian coordinates, toolbox and brush options, record or table editors |
+| Bubble, Waterfall, Error-bar, Range, Violin (custom presets) | Integrated as Cabinet-owned presets; no author JavaScript |
+| GEO/Map | Local GeoJSON `map`, plus `geoScatter` and `geoLines` |
+| Graph, Lines, Tree, Treemap, Sunburst, Parallel, Sankey, Chord | Integrated; structured field/list editor plus guarded JSON |
+| Funnel, Gauge, PictorialBar, ThemeRiver | Integrated |
+| Calendar, Matrix | `calendarHeatmap`, `calendarScatter` and `matrix` presets |
+| Dataset, Mixed | File-backed sources and bounded queries; `composite` grid panels |
+| DataZoom, Brush, Toolbox | Interactive options; static exports use the saved viewport |
+| Graphic, Rich Text | Bounded annotations and styled spans (no image URLs, no raw options) |
+| 3D Globe, Bar, Scatter, Surface, Map, Lines, Line | Verified through the daemon-owned Chromium capture, HTML hydration and exports |
+| Scatter GL, Lines GL, Flow GL, Graph GL | Same; Lines GL is one-pixel only, Flow GL exports a frozen vector depiction, Graph GL uses saved coordinates |
+
+## WebGL charts
+
+Eleven families render through ECharts GL. They are captured to PNG by the daemon's
+existing Chromium (never a second browser or a debug port) in a private, hidden,
+Cabinet-owned target with network access denied. Standard charts keep the SVG path.
+
+- Markdown/MDX editor: interactive canvas with a static fallback if WebGL is unavailable.
+- Print / Save as PDF: GL charts use captured PNG, other charts use SVG.
+- DOCX, TeX/PDF export and PDF composition: the PNG is captured before the worker
+  starts and verified by digest, size and PNG header.
+- Offline HTML: the PNG fallback is embedded, the GL runtime is hash-pinned in the CSP
+  and `'unsafe-eval'` is added only on pages that contain GL charts, because the
+  upstream GL engine builds its post-processing expressions with `new Function`.
+- Globe textures are room-scoped local PNG or JPEG files (at most 8 million pixels).
+- GLB export is not supported.
+
 ## Spec schema
 
 ```jsonc
 {
   "version": 1,                    // required, must be 1
-  "type": "line",                  // required, one of the ten types below
+  "type": "line",                  // required, a type from the catalog below
   "id": "optional-stable-id",      // <= 200 chars
   "title": "CHF revenue",
   "description": "Internal note",
@@ -66,6 +102,26 @@ Unknown top-level fields are rejected. `__proto__`, `prototype` and
 | `heatmap` | `{ xCategories: string[], yCategories: string[], values: [x, y, value][] }` |
 | `treemap` | `{ nodes: [{ name, value?, children? }] }` (max depth 8) |
 | `map` | `{ regions: [{ name, value: number\|null }], geometry, nameProperty? }` |
+| `candlestick` | `{ categories, series: [{ name, values: [{ open, close, low, high }] }] }` |
+| `boxplot` | `{ categories, series: [{ name, values: [{ min, q1, median, q3, max }], outliers?: [categoryIndex, value][] }] }` |
+| `graph`, `sankey`, `chord` | `{ nodes: [{ id, name?, value?, x?, y? }], links: [{ source, target, value? }] }` |
+| `lines` | `{ paths: [{ name, points: [number, number][] }] }` |
+| `tree`, `sunburst` | Same bounded hierarchy as `treemap` |
+| `parallel` | `{ dimensions: [{ name, type, categories? }], series: [{ name, rows }] }`; dimension types are `value`, `time` (epoch milliseconds), or `category` |
+| `gauge` | `{ min, max, values: [{ name, value }] }`; up to eight gauges |
+| `funnel`, `pictorialBar` | Same category data as `bar`; funnel requires one nonnegative series |
+| `themeRiver` | `{ values: [{ date: "YYYY-MM-DD", name, value }] }`; nonnegative values and UTC dates |
+| `effectScatter` | Same points as `scatter` |
+
+The 24 standard and the non-GL gallery types support interactive SVG and static
+SVG/PNG. The 11 WebGL families support interactive canvas and static PNG only.
+
+The editor groups and searches the catalog and offers presets and family controls
+for smooth/stepped/stacked lines, rose pies, graph/tree layouts and built-in symbols.
+Financial, gauge and river data have paginated record tables; all other families use a paginated structured field/list editor with a guarded JSON mode. Financial tables preserve boxplot
+outliers when categories change; use the full JSON tab to edit outliers or series structure.
+Sankey links must form a DAG, and Sankey/chord links require explicit weights.
+Sparse river data is zero-filled across observed dates and themes within the point budget.
 
 `pie`/`donut` ignore `categories` ordering semantics per series; each series
 maps names to values through `categories`. `map` geometry is GeoJSON supplied
@@ -77,6 +133,11 @@ inline or through `dataSource.geometry` (see sources).
 `locale` (BCP-47-like tag), `decimals` (0..10), `palette` (up to 64 hex colors),
 `orientation` (`vertical`|`horizontal`, bar only), `stacked`, `legend`
 (`bottom`|`right`|`none`), `grid`, `labels`, `zoom`, `xTitle`, `yTitle`.
+
+Additional family-specific options: `layout` (`none` or `circular`, graph),
+`treeLayout` (`orthogonal` or `radial`, tree), built-in `symbol`
+(pictorialBar/scatter/effectScatter), mutually exclusive `smooth` and `step`
+(line/area), and `rose` (`radius` or `area`, pie/donut).
 
 ### `advanced` (allowlist)
 
@@ -96,6 +157,11 @@ are never accepted.
 
 `dataSource` is a bounded, local, room-scoped source. It is resolved on the
 daemon at preview/export time; the browser never reads the files directly.
+
+For natural hierarchical or network data, use
+`{ "kind": "json-data", "path": "data/network.json", "pointer": "/network" }`.
+The optional JSON Pointer selects the chart's complete `data` object.
+This source mode does not accept table bindings, queries or separate geometry.
 
 ```jsonc
 {
@@ -223,6 +289,7 @@ All chart workflows go through `cabinet-documents` (agents) or
 flag list and placement JSON examples.
 
 ```sh
+cabinet-documents charts catalog   # families, presets, examples, constraints (also GET /api/documents/charts/catalog and /schema)
 cabinet-documents chart-create  --path FILE.chart.json --spec <json|@file>
 cabinet-documents chart-update  --path FILE.chart.json --spec <json|@file> --base-revision REV
 cabinet-documents chart-inspect --path TARGET

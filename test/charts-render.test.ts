@@ -37,6 +37,20 @@ const SPECS: Record<string, ResolvedChart> = {
   heatmap: { version: 1, type: "heatmap", data: { xCategories: ["a", "b"], yCategories: ["x", "y"], values: [[0, 0, 1], [1, 1, 9]] } } as ResolvedChart,
   treemap: { version: 1, type: "treemap", data: { nodes: [{ name: "root", children: [{ name: "leaf", value: 3 }] }] } } as ResolvedChart,
   map: { version: 1, type: "map", data: { regions: [{ name: "Alpha", value: 1 }], geometry: GEO_A } } as ResolvedChart,
+  candlestick: { version: 1, type: "candlestick", data: { categories: ["a", "b"], series: [{ name: "s", values: [{ open: 1, close: 3, low: 1, high: 4 }, { open: 3, close: 2, low: 2, high: 5 }] }] } } as ResolvedChart,
+  boxplot: { version: 1, type: "boxplot", data: { categories: ["a", "b"], series: [{ name: "s", values: [{ min: 1, q1: 2, median: 3, q3: 4, max: 5 }, { min: 2, q1: 3, median: 4, q3: 5, max: 6 }], outliers: [[1, 9]] }] } } as ResolvedChart,
+  graph: { version: 1, type: "graph", data: { nodes: [{ id: "a" }, { id: "b" }, { id: "c" }], links: [{ source: "a", target: "b" }, { source: "b", target: "c" }, { source: "c", target: "a" }] } } as ResolvedChart,
+  lines: { version: 1, type: "lines", data: { paths: [{ name: "p", points: [[0, 0], [1, 1], [2, 0]] }] } } as ResolvedChart,
+  tree: { version: 1, type: "tree", data: { nodes: [{ name: "root", children: [{ name: "leaf", value: 2 }] }] } } as ResolvedChart,
+  sunburst: { version: 1, type: "sunburst", data: { nodes: [{ name: "root", children: [{ name: "leaf", value: 3 }] }] } } as ResolvedChart,
+  parallel: { version: 1, type: "parallel", data: { dimensions: [{ name: "cpu", type: "value" }, { name: "tier", type: "category", categories: ["a", "b"] }, { name: "ts", type: "time" }], series: [{ name: "s", rows: [[8, "a", 1735689600000], [16, "b", 1738368000000]] }] } } as ResolvedChart,
+  sankey: { version: 1, type: "sankey", data: { nodes: [{ id: "a" }, { id: "b" }, { id: "c" }], links: [{ source: "a", target: "b", value: 3 }, { source: "b", target: "c", value: 2 }] } } as ResolvedChart,
+  chord: { version: 1, type: "chord", data: { nodes: [{ id: "a" }, { id: "b" }, { id: "c" }], links: [{ source: "a", target: "b", value: 2 }, { source: "b", target: "c", value: 3 }, { source: "c", target: "a", value: 4 }] } } as ResolvedChart,
+  funnel: { version: 1, type: "funnel", data: { categories: ["a", "b", "c"], series: [{ name: "s", values: [100, 65, 30] }] } } as ResolvedChart,
+  gauge: { version: 1, type: "gauge", data: { min: 0, max: 100, values: [{ name: "CPU", value: 62 }] } } as ResolvedChart,
+  pictorialBar: { version: 1, type: "pictorialBar", data: { categories: ["a", "b"], series: [{ name: "s", values: [3, 5] }] } } as ResolvedChart,
+  themeRiver: { version: 1, type: "themeRiver", data: { values: [{ date: "2026-01-01", name: "A", value: 4 }, { date: "2026-01-02", name: "A", value: 6 }, { date: "2026-01-01", name: "B", value: 2 }, { date: "2026-01-02", name: "B", value: 3 }] } } as ResolvedChart,
+  effectScatter: { version: 1, type: "effectScatter", data: { series: [{ name: "pts", points: [[1, 2], [3, 4]] }] } } as ResolvedChart,
 };
 
 test("dark SVG legends use the chart theme rather than ECharts' dark default text", async () => {
@@ -176,4 +190,12 @@ test("spec width 1000 with a 400-wide target renders an SVG 400 wide", async () 
   const svg = await renderChartSvg(spec, { width: 400, height: 300 });
   assert.match(svg, /<svg[^>]*width="400"/);
   assert.match(svg, /<svg[^>]*height="300"/);
+});
+
+test("new standard families render real PNG rasters", async () => {
+  for (const type of ["candlestick", "sankey", "gauge", "tree", "parallel", "themeRiver"] as const) {
+    const png = Buffer.from(await renderChartPng(SPECS[type], { width: 480, height: 300 }));
+    assert.ok(png.length > 1000, `${type}: PNG too small`);
+    assert.equal(png.readUInt32BE(0), 0x89504e47, `${type}: not a PNG`);
+  }
 });

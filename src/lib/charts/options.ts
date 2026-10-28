@@ -1,4 +1,7 @@
 import { CHART_CATALOG } from "./catalog";
+import { applyStandardChartOption } from "./options-standard";
+import { applyGalleryOption } from "./gallery-options";
+import { annotationGraphics } from "./annotations";
 import { mapRegistrationId } from "./snapshot";
 import { chartTheme } from "./themes";
 import type {
@@ -34,7 +37,8 @@ export function toEChartsOption(chart: ResolvedChart, context: ChartRenderContex
   }
 
   const info = CHART_CATALOG[chart.type];
-  switch (chart.type) {
+  if (!applyGalleryOption(option, chart, context, toEChartsOption) && !applyStandardChartOption(option as GenericOption, chart, context)) {
+    switch (chart.type) {
     case "bar": case "line": case "area":
       buildCategoryCartesian(option, chart, theme, format);
       break;
@@ -56,6 +60,7 @@ export function toEChartsOption(chart: ResolvedChart, context: ChartRenderContex
     case "map":
       buildMap(option, chart, theme, interactive);
       break;
+    }
   }
 
   if (interactive && opts.zoom === true && info.supportsZoom) {
@@ -63,6 +68,23 @@ export function toEChartsOption(chart: ResolvedChart, context: ChartRenderContex
   }
 
   applyAdvanced(option, chart.advanced);
+  if (chart.annotations?.length) option.graphic = annotationGraphics(chart.annotations, context);
+  if (context.mode === "interactive" && chart.options?.brush) {
+    option.brush = { toolbox: ["rect", "polygon", "keep", "clear"], xAxisIndex: "all", yAxisIndex: "all", brushLink: "all" };
+  }
+  if (context.mode === "interactive" && chart.options?.toolbox) {
+    option.toolbox = { show: true, right: 15, feature: { restore: {}, saveAsImage: { type: "png", pixelRatio: 1 } } };
+  }
+  if (context.mode === "static" && chart.advanced?.dataZoom && info.supportsZoom) {
+    option.dataZoom = [{ type: "inside", filterMode: "filter", ...chart.advanced.dataZoom }];
+  }
+  if (chart.options?.coordinate === "polar") {
+    option.polar = {};
+    option.angleAxis = option.xAxis;
+    option.radiusAxis = option.yAxis;
+    delete option.xAxis; delete option.yAxis; delete option.grid;
+    for (const series of option.series as GenericOption[]) series.coordinateSystem = "polar";
+  }
   return option as EChartsOption;
 }
 
@@ -216,6 +238,8 @@ function buildCategoryCartesian(
     data: series.values,
     ...(chart.type === "area" ? { areaStyle: {} } : {}),
     ...(opts.stacked ? { stack: "total" } : {}),
+    ...(opts.smooth !== undefined ? { smooth: opts.smooth } : {}),
+    ...(opts.step !== undefined ? { step: opts.step } : {}),
     ...(opts.labels ? { label: { show: true } } : {}),
   }));
 }
@@ -229,6 +253,7 @@ function buildPie(option: GenericOption, chart: ResolvedChart & { data: Category
       .map((name, i) => ({ name, value: series.values[i] }))
       .filter((entry) => entry.value !== null),
     ...(chart.type === "donut" ? { radius: ["40%", "70%"] } : { radius: "70%" }),
+    ...(chart.options?.rose !== undefined ? { roseType: chart.options.rose } : {}),
     label: { show: showLabels },
   }];
 }
@@ -255,6 +280,7 @@ function buildScatter(
     type: "scatter",
     name: series.name,
     data: series.points.map((p) => [...p]),
+    ...(opts.symbol !== undefined ? { symbol: opts.symbol } : {}),
     ...(opts.labels ? { label: { show: true } } : {}),
   }));
 }

@@ -104,6 +104,7 @@ test("stages the chart runtime, resvg WASM, MyST CLI and deterministic fonts", a
     "node_modules/mystmd/dist/myst.cjs",
     "node_modules/npm/bin/npm-cli.js",
     "documents/charts/chart-runtime.js",
+    "documents/charts/chart-gl-runtime.js",
     "documents/pdf-fonts/LiberationSans-Regular.ttf",
   ]) {
     assert.ok((await fs.stat(path.join(app, name))).size > 0);

@@ -10,13 +10,10 @@ import { markdownToHtml } from "@/lib/markdown/to-html";
 import { htmlToMarkdown } from "@/lib/markdown/to-markdown";
 import { toEChartsOption } from "@/lib/charts/options";
 import { validateChart } from "@/lib/charts/schema";
-import type { ChartRenderContext, ChartType } from "@/lib/charts/types";
+import { CHART_GROUPS, CHART_TYPES } from "@/lib/charts/catalog";
+import { applyChartPreset, changeChartType, CHART_PRESETS, filterChartTypes } from "@/lib/charts/editor-model";
+import type { ChartRenderContext } from "@/lib/charts/types";
 import type { Editor } from "@tiptap/core";
-
-const CHART_TYPES: ChartType[] = [
-  "bar", "line", "area", "pie", "donut",
-  "scatter", "radar", "heatmap", "treemap", "map",
-];
 
 const CONTEXT: ChartRenderContext = {
   width: 640,
@@ -35,7 +32,7 @@ test("chart node views subscribe to Cabinet's theme provider", async () => {
   }
 });
 
-test("createChartSpec produces a valid spec for all 10 chart types", () => {
+test("createChartSpec produces a valid spec for every catalog type", () => {
   for (const type of CHART_TYPES) {
     const spec = createChartSpec(type);
     const result = validateChart(spec);
@@ -43,6 +40,64 @@ test("createChartSpec produces a valid spec for all 10 chart types", () => {
     assert.equal(spec.type, type);
     assert.equal(spec.version, 1);
   }
+});
+
+test("grouped chart search covers the catalog once and matches labels and data shapes", () => {
+  const grouped = CHART_GROUPS.flatMap((group) => group.types);
+  assert.deepEqual([...grouped].sort(), [...CHART_TYPES].sort());
+  assert.equal(new Set(grouped).size, grouped.length);
+  assert.deepEqual(filterChartTypes("  CANDLE "), ["candlestick"]);
+  assert.ok(filterChartTypes("graph").includes("sankey"));
+  assert.deepEqual(filterChartTypes("does-not-exist"), []);
+  assert.deepEqual(filterChartTypes(""), CHART_TYPES);
+});
+
+test("type switches preserve compatible data and require replacement for incompatible graph semantics", () => {
+  const pie = createChartSpec("pie");
+  pie.options = { rose: "radius", palette: ["#123456"] };
+  pie.caption = "Keep this caption";
+  const donut = changeChartType(pie, "donut");
+  assert.equal(donut.replacesData, false);
+  assert.deepEqual(donut.value.data, pie.data);
+  assert.equal(donut.value.caption, pie.caption);
+  const bar = changeChartType(pie, "bar");
+  assert.equal(bar.replacesData, false);
+  assert.equal(bar.value.options?.rose, undefined);
+  assert.deepEqual(bar.value.options?.palette, ["#123456"]);
+
+  const graph = createChartSpec("graph");
+  graph.title = "My graph";
+  graph.options = { layout: "circular" };
+  const sankey = changeChartType(graph, "sankey");
+  assert.equal(sankey.replacesData, true, "cyclic graph must not be silently adopted as a Sankey DAG");
+  assert.equal(sankey.value.title, graph.title);
+  assert.equal(sankey.value.options?.layout, undefined);
+  assert.ok(validateChart(sankey.value).ok);
+  assert.equal(graph.type, "graph");
+  assert.equal(graph.options.layout, "circular");
+});
+
+test("catalog presets preserve data, metadata and unrelated options without incompatible line settings", () => {
+  for (const preset of CHART_PRESETS) {
+    const chart = createChartSpec(preset.type);
+    chart.caption = "Preserve me";
+    chart.options = { ...chart.options, currency: "CHF" };
+    const before = JSON.stringify(chart);
+    const changed = applyChartPreset(chart, preset.id);
+    assert.ok(validateChart(changed).ok, preset.id);
+    assert.deepEqual(changed.data, chart.data);
+    assert.equal(changed.caption, "Preserve me");
+    assert.equal(changed.options?.currency, "CHF");
+    assert.equal(JSON.stringify(chart), before);
+  }
+  const line = createChartSpec("line");
+  line.options = { smooth: true };
+  const stepped = applyChartPreset(line, "stepLine");
+  assert.equal(stepped.options?.smooth, undefined);
+  assert.equal(stepped.options?.step, "end");
+  assert.equal(applyChartPreset(stepped, "smoothLine").options?.step, undefined);
+  assert.throws(() => applyChartPreset(line, "rosePie"), /does not match/);
+  assert.throws(() => applyChartPreset(line, "not-a-preset"), /does not match/);
 });
 
 test("every template resolves inline and generates ECharts options", () => {
@@ -480,6 +535,177 @@ test("mounted: dataSource mode applies with no inline data", async () => {
     assert.ok(out.dataSource, "dataSource is applied");
     assert.equal(out.data, undefined);
     assert.equal(out.title, "DS chart", "spec metadata survives the template seed");
+  } finally {
+    await m.unmount();
+    m.restore();
+  }
+});
+
+test("mounted: invalid family data stays editable across attempted tab, mode and type switches", async () => {
+  const spec = createChartSpec("graph");
+  const m = await mountChartEditor(spec);
+  try {
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Edit JSON data")); });
+    const area = m.container.querySelector("textarea[aria-label]")!;
+    assert.ok(area);
+    await m.React.act(async () => { setFieldValue(m.window, area, "{ bad data"); });
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "JSON")); });
+    assert.equal(m.container.querySelector("textarea"), area);
+    const refRadio = findLabeledField(m.container, "Chart file");
+    await m.React.act(async () => { clickEl(m.window, refRadio); });
+    assert.equal(m.container.querySelector("textarea"), area);
+    await m.React.act(async () => { setFieldValue(m.window, findLabeledField(m.container, "Chart type"), "bar"); });
+    assert.equal((area as HTMLTextAreaElement).value, "{ bad data");
+    assert.equal((findLabeledField(m.container, "Chart type") as HTMLSelectElement).value, "graph");
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Apply")); });
+    assert.equal(m.applied.length, 0);
+    await m.React.act(async () => { setFieldValue(m.window, area, JSON.stringify(spec.data)); });
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Apply")); });
+    assert.equal(m.applied.length, 1, "correcting the draft releases the guard");
+  } finally {
+    await m.unmount();
+    m.restore();
+  }
+});
+
+test("mounted: line family controls and presets never emit smooth plus step", async () => {
+  const m = await mountChartEditor(createChartSpec("line"));
+  try {
+    await m.React.act(async () => { setFieldValue(m.window, findLabeledField(m.container, "Step position"), "middle"); });
+    await m.React.act(async () => { clickEl(m.window, findLabeledField(m.container, "Smooth line")); });
+    assert.equal((findLabeledField(m.container, "Step position") as HTMLSelectElement).value, "");
+    await m.React.act(async () => { setFieldValue(m.window, findLabeledField(m.container, "Preset"), "stepLine"); });
+    assert.equal((findLabeledField(m.container, "Smooth line") as HTMLInputElement).checked, false);
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Apply")); });
+    assert.equal(m.applied.length, 1);
+    assert.ok(validateChart(m.applied[0]).ok);
+    assert.equal((m.applied[0] as { options: { step: string } }).options.step, "end");
+  } finally {
+    await m.unmount();
+    m.restore();
+  }
+});
+
+test("mounted: searching types retains the selected type and filters grouped alternatives", async () => {
+  const m = await mountChartEditor(createChartSpec("bar"));
+  try {
+    await m.React.act(async () => { setFieldValue(m.window, findLabeledField(m.container, "Search chart types"), "candle"); });
+    const picker = findLabeledField(m.container, "Chart type") as HTMLSelectElement;
+    assert.deepEqual([...picker.options].map((option) => option.value), ["bar", "candlestick"]);
+    await m.React.act(async () => { setFieldValue(m.window, picker, "candlestick"); });
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Apply")); });
+    assert.equal(m.applied.length, 1);
+    assert.ok("type" in m.applied[0] && m.applied[0].type === "candlestick");
+    assert.ok(validateChart(m.applied[0]).ok);
+  } finally {
+    await m.unmount();
+    m.restore();
+  }
+});
+
+test("mounted: financial table never turns a cleared required number into zero", async () => {
+  const spec = createChartSpec("candlestick");
+  const m = await mountChartEditor(spec);
+  try {
+    const open = m.container.querySelector('[aria-label="series.0.values.0.open"]')!;
+    assert.ok(open);
+    await m.React.act(async () => { setFieldValue(m.window, open, ""); });
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "JSON")); });
+    assert.equal(m.container.querySelector('[aria-label="series.0.values.0.open"]'), open);
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Apply")); });
+    assert.equal(m.applied.length, 0);
+    assert.ok(m.container.querySelector('[role="alert"]'));
+    await m.React.act(async () => { setFieldValue(m.window, open, "25"); });
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Apply")); });
+    assert.equal(m.applied.length, 1);
+    const result = m.applied[0];
+    assert.ok("type" in result && result.type === "candlestick" && result.data);
+    assert.equal(result.data.series[0].values[0].open, 25);
+  } finally {
+    await m.unmount();
+    m.restore();
+  }
+});
+
+test("mounted: removing a financial category reindexes outliers without losing their values", async () => {
+  const m = await mountChartEditor(createChartSpec("boxplot"));
+  try {
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Remove row")); });
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Apply")); });
+    const result = m.applied[0];
+    assert.ok(result && "type" in result && result.type === "boxplot" && result.data);
+    assert.deepEqual(result.data.categories, ["West"]);
+    assert.deepEqual(result.data.series[0].outliers, [[0, 95]]);
+    assert.ok(validateChart(result).ok);
+  } finally {
+    await m.unmount();
+    m.restore();
+  }
+});
+
+test("mounted: adding a financial row extends all series in lockstep", async () => {
+  const spec = createChartSpec("candlestick");
+  assert.ok(spec.type === "candlestick");
+  spec.data.series.push({ name: "Other", values: structuredClone(spec.data.series[0].values) });
+  const m = await mountChartEditor(spec);
+  try {
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Add row")); });
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Apply")); });
+    const result = m.applied[0];
+    assert.ok(result && "type" in result && result.type === "candlestick" && result.data);
+    assert.equal(result.data.categories.length, 4);
+    for (const series of result.data.series) {
+      assert.equal(series.values.length, 4);
+      assert.deepEqual(series.values[3], { open: 0, close: 0, low: 0, high: 0 });
+    }
+    assert.ok(validateChart(result).ok);
+  } finally {
+    await m.unmount();
+    m.restore();
+  }
+});
+
+test("mounted: gauge and river record tables update values without changing their contracts", async () => {
+  for (const type of ["gauge", "themeRiver"] as const) {
+    const m = await mountChartEditor(createChartSpec(type));
+    try {
+      const field = m.container.querySelector('[aria-label="values.0.value"]')!;
+      assert.ok(field, type);
+      await m.React.act(async () => { setFieldValue(m.window, field, "5"); });
+      await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Apply")); });
+      assert.equal(m.applied.length, 1);
+      assert.ok(validateChart(m.applied[0]).ok);
+      const result = m.applied[0];
+      assert.ok("type" in result && (result.type === "gauge" || result.type === "themeRiver") && result.data);
+      assert.equal(result.data.values[0].value, 5);
+    } finally {
+      await m.unmount();
+      m.restore();
+    }
+  }
+});
+
+test("mounted: record pagination bounds the visible inputs and preserves off-page edits", async () => {
+  const spec = createChartSpec("themeRiver");
+  assert.ok(spec.type === "themeRiver");
+  spec.data.values = Array.from({ length: 26 }, (_, index) => ({
+    date: `2026-01-${String(index + 1).padStart(2, "0")}`, name: "News", value: index,
+  }));
+  const m = await mountChartEditor(spec);
+  try {
+    assert.equal(m.container.querySelectorAll('input[aria-label^="values."]').length, 75);
+    assert.equal(m.container.querySelector('[aria-label="values.25.value"]'), null);
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Next")); });
+    assert.equal(m.container.querySelectorAll('input[aria-label^="values."]').length, 3);
+    const lastValue = m.container.querySelector('[aria-label="values.25.value"]')!;
+    await m.React.act(async () => { setFieldValue(m.window, lastValue, "99"); });
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Previous")); });
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Apply")); });
+    const result = m.applied[0];
+    assert.ok(result && "type" in result && result.type === "themeRiver" && result.data);
+    assert.equal(result.data.values.length, 26);
+    assert.equal(result.data.values[25].value, 99);
+    assert.ok(validateChart(result).ok);
   } finally {
     await m.unmount();
     m.restore();

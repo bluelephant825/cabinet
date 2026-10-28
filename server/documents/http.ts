@@ -14,6 +14,9 @@ import { DocumentError } from "../../src/lib/documents/errors";
 import type { ConvertTarget } from "../../src/lib/documents/types";
 import { maxDocumentBytes } from "./persistence";
 import type { DocumentService } from "./service";
+import { chartRuntimeSource } from "./charts/runtime-source";
+import { chartCatalogManifest } from "../../src/lib/charts/discovery";
+import chartSchema from "../../src/lib/charts/chart.schema.json";
 
 type Json = Record<string, unknown>;
 
@@ -213,6 +216,16 @@ export async function handleDocumentsRequest(
     }
 
     if (parts[1] === "charts") {
+      if (req.method === "GET" && parts.length === 3 && (parts[2] === "catalog" || parts[2] === "schema")) {
+        sendJson(res, 200, parts[2] === "schema" ? chartSchema : chartCatalogManifest());
+        return true;
+      }
+      if (req.method === "GET" && parts.length === 4 && parts[2] === "runtime" && parts[3] === "gl") {
+        const source = await chartRuntimeSource("gl");
+        res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "private, max-age=300" });
+        res.end(source);
+        return true;
+      }
       if (req.method === "GET" && parts[2] === "artifacts" && parts[3]) {
         if (parts.length === 5 && parts[4] === "snapshot") {
           sendJson(res, 200, await service.chartArtifactSnapshot(parts[3]));

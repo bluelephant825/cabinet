@@ -15,6 +15,7 @@ import { build as bundle } from "esbuild";
 import fs from "node:fs";
 import path from "node:path";
 import { CHART_WORKER_EXTERNALS, stageChartRuntimeAssets } from "./chart-runtime-assets.mjs";
+import { echartsGlShim } from "./echarts-gl-shim.mjs";
 
 const projectRoot = process.cwd();
 const distDir = path.join(projectRoot, "dist");
@@ -53,6 +54,8 @@ const common = {
   logLevel: "warning",
 };
 
+const chartGlRuntimeOut = process.env.CHART_GL_RUNTIME_OUT
+  || (process.env.CHART_RUNTIME_OUT ? path.join(path.dirname(process.env.CHART_RUNTIME_OUT), "chart-gl-runtime.js") : path.join(distDir, "chart-gl-runtime.js"));
 await bundle({
   ...common,
   entryPoints: [path.join(projectRoot, "scripts", "document-tool.ts")],
@@ -99,7 +102,16 @@ await bundle({
 });
 console.log(`[chart-runtime] bundled → ${process.env.CHART_RUNTIME_OUT || path.join(distDir, "chart-runtime.js")}`);
 
+await bundle({
+  ...common,
+  platform: "browser", format: "iife", target: "es2020",
+  plugins: [atAlias, echartsGlShim(projectRoot)],
+  entryPoints: [path.join(projectRoot, "src", "lib", "charts", "gl-runtime.ts")],
+  outfile: chartGlRuntimeOut,
+});
+console.log(`[chart-gl-runtime] bundled → ${chartGlRuntimeOut}`);
+
 const standaloneDir = path.join(projectRoot, ".next", "standalone");
 if (!process.env.CHART_RUNTIME_OUT && fs.existsSync(path.join(standaloneDir, "server.js"))) {
-  await stageChartRuntimeAssets(projectRoot, standaloneDir);
+  await stageChartRuntimeAssets(projectRoot, standaloneDir, undefined, chartGlRuntimeOut);
 }

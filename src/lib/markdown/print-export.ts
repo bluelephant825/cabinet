@@ -9,6 +9,7 @@ import { parseChartSource } from "@/lib/charts/parse";
 import { chartTableRows } from "@/lib/charts/table";
 import { DEFAULT_CHART_HEIGHT } from "@/lib/charts/themes";
 import type { ChartInput } from "@/lib/charts/types";
+import { isGlType } from "@/lib/charts/gallery-types";
 
 export const PRINT_ROOT_ID = "cabinet-pdf-print-root";
 export const PRINT_STYLE_ID = "cabinet-pdf-page-style";
@@ -151,18 +152,19 @@ async function replaceChartNodes(
       const chart = snapshots[index].chart;
       const requestedHeight = entry.mdxHeight ?? chart.options?.height ?? DEFAULT_CHART_HEIGHT;
       const heightPx = Math.max(60, Math.min(requestedHeight, Math.floor(printableHeightPx)));
+      const format = isGlType(chart.type) ? "png" : "svg";
       const { bytes } = await renderChartStatic(
         {
           input: chart as ChartInput,
           documentPath: context.documentPath,
-          format: "svg",
+          format,
           width: widthPx,
           height: heightPx,
           theme: "light",
         },
         controller.signal,
       );
-      const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "image/svg+xml" }));
+      const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: format === "png" ? "image/png" : "image/svg+xml" }));
       blobUrls.push(url);
       const image = document.createElement("img");
       image.src = url;

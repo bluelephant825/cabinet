@@ -58,7 +58,7 @@ export async function documentExportOp(args: DocumentExportArgs): Promise<Export
   const preparedDir = path.dirname(args.preparedPath);
   if (args.format === "html") {
     const { renderHtmlExport } = await import("../export-html");
-    return renderHtmlExport(parsed, args.outputPath);
+    return renderHtmlExport(parsed, args.outputPath, preparedDir);
   }
   if (args.format === "markdown") {
     const { renderMarkdownBundle } = await import("./markdown-bundle");

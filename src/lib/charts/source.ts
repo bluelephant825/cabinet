@@ -1,23 +1,29 @@
 import { validateChartQuery, type ChartQuery } from "./query";
 import type { ChartType, ChartValidationError } from "./types";
 
-export type ChartSourceKind = "csv" | "json" | "markdown-table";
+export type ChartSourceKind = "csv" | "json" | "markdown-table" | "json-data";
 
 export interface ChartGeometrySource {
   path: string;
   nameProperty?: string;
 }
 
-export interface ChartDataSource {
-  kind: ChartSourceKind;
-  path: string;
-  pointer?: string;
-  heading?: string;
-  tableIndex?: number;
-  bindings: Record<string, string | string[]>;
-  query?: ChartQuery;
-  geometry?: ChartGeometrySource;
-}
+export type ChartDataSource =
+  | {
+      kind: "csv" | "json" | "markdown-table";
+      path: string;
+      pointer?: string;
+      heading?: string;
+      tableIndex?: number;
+      bindings: Record<string, string | string[]>;
+      query?: ChartQuery;
+      geometry?: ChartGeometrySource;
+    }
+  | {
+      kind: "json-data";
+      path: string;
+      pointer?: string;
+    };
 
 const PATH_LIMIT = 1000;
 const BINDING_LIMIT = 64;
@@ -67,10 +73,22 @@ export function validateChartDataSource(input: unknown, path: string, errors: Ch
     }
   }
   const kind = input.kind;
-  if (kind !== "csv" && kind !== "json" && kind !== "markdown-table") {
-    errors.push({ path: `${path}.kind`, code: "invalid", message: 'kind must be "csv", "json" or "markdown-table"' });
+  if (kind !== "csv" && kind !== "json" && kind !== "markdown-table" && kind !== "json-data") {
+    errors.push({ path: `${path}.kind`, code: "invalid", message: 'kind must be "csv", "json", "markdown-table" or "json-data"' });
   }
   validateChartRelativePath(input.path, `${path}.path`, errors);
+
+  if (kind === "json-data") {
+    for (const key of ["heading", "tableIndex", "bindings", "query", "geometry"] as const) {
+      if (input[key] !== undefined) {
+        errors.push({ path: `${path}.${key}`, code: "invalid", message: `${key} is not allowed on a json-data source` });
+      }
+    }
+    if (input.pointer !== undefined && (typeof input.pointer !== "string" || (input.pointer.length > 0 && !input.pointer.startsWith("/")))) {
+      errors.push({ path: `${path}.pointer`, code: "invalid", message: "pointer must be a JSON Pointer starting with \"/\"" });
+    }
+    return;
+  }
 
   if (input.pointer !== undefined) {
     if (typeof input.pointer !== "string" || (input.pointer.length > 0 && !input.pointer.startsWith("/"))) {
@@ -109,7 +127,7 @@ export function validateChartDataSource(input: unknown, path: string, errors: Ch
       errors.push({ path: `${path}.query`, code: "invalid", message: err instanceof Error ? err.message : "invalid query" });
     }
   }
-  if (chartType === "map") {
+  if (chartType === "map" || chartType === "map3D" || chartType === "geoScatter" || chartType === "geoLines") {
     if (input.geometry === undefined) {
       errors.push({ path: `${path}.geometry`, code: "required", message: "map data sources require local GeoJSON geometry" });
     }

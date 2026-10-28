@@ -25,19 +25,15 @@ import { isDataUrl } from "./charts/document-export";
 import { assertMystExportCompatible, maskChartRanges } from "./charts/myst-input";
 import { injectDocxChartSnapshots } from "./charts/docx-snapshot";
 import { renderChartPng } from "./charts/png";
+import { chartContentWidthPx } from "./charts/export-layout";
+import { chartRenderContext } from "./charts/context";
+import { readPreparedChartImage } from "./charts/prepared-image";
 import type { ExportFormat } from "./charts/document-export";
 import {
   findExecutable, runDocumentCommand, type CommandRunResult,
 } from "./command-runner";
 
-const TWIPS_PER_INCH = 1440;
 const PX_PER_INCH = 96;
-const MARGIN_TWIPS = 1440;
-
-const PAGE_TWIPS: Record<"a4" | "letter", { width: number; height: number }> = {
-  a4: { width: 11906, height: 16838 },
-  letter: { width: 12240, height: 15840 },
-};
 
 export interface MystExportOptions {
   preparedDir: string;
@@ -64,10 +60,7 @@ const CONTENT_TYPES: Record<string, string> = {
 };
 
 function contentWidthPx(paperSize: "a4" | "letter", orientation: "portrait" | "landscape" | "auto"): number {
-  const page = PAGE_TWIPS[paperSize];
-  const wide = resolvedFixedOrientation(orientation) === "landscape";
-  const twips = (wide ? page.height : page.width) - 2 * MARGIN_TWIPS;
-  return Math.floor((twips / TWIPS_PER_INCH) * PX_PER_INCH);
+  return chartContentWidthPx(paperSize, orientation);
 }
 
 function mystBinPath(): string {
@@ -444,7 +437,10 @@ export async function runMystExport(
   for (const entry of prepared.charts) {
     const chart = entry.snapshot.chart;
     const height = entry.height ?? chart.options?.height ?? Math.round(widthPx * 0.55);
-    const png = await renderChartPng(chart, { width: widthPx, height, theme: "light" });
+    const context = chartRenderContext(chart, { width: widthPx, height, theme: "light" });
+    const png = entry.image
+      ? await readPreparedChartImage(entry.image, opts.preparedDir, entry.snapshot.id, context)
+      : await renderChartPng(chart, context);
     chartPngs.set(entry.index, png);
     const rel = `assets/chart-${entry.index}.png`;
     await fs.writeFile(path.join(workdir, rel), png);

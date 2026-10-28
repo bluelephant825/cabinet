@@ -443,3 +443,50 @@ test("a containing document symlinked into a named room is rejected for root cal
     await fsp.rm(path.join(DATA_DIR, "anchored.md"), { force: true });
   }
 });
+
+test("json-data resolves natural graph data via pointer", async () => {
+  await write("data/network.json", JSON.stringify({
+    network: {
+      nodes: [{ id: "a", name: "API" }, { id: "b", name: "DB" }],
+      links: [{ source: "a", target: "b", value: 4 }],
+    },
+  }));
+  const snap = await resolveChart({
+    input: { version: 1, type: "graph", dataSource: { kind: "json-data", path: "data/network.json", pointer: "/network" } },
+    documentPath: "report.mdx",
+  });
+  assert.deepEqual(snap.chart.data, {
+    nodes: [{ id: "a", name: "API" }, { id: "b", name: "DB" }],
+    links: [{ source: "a", target: "b", value: 4 }],
+  });
+  assert.deepEqual(snap.sources.map((s) => s.path), ["data/network.json"]);
+});
+
+test("json-data rejects missing pointers, invalid data and bindings", async () => {
+  await expectDocError(
+    resolveChart({
+      input: { version: 1, type: "graph", dataSource: { kind: "json-data", path: "data/network.json", pointer: "/missing" } },
+      documentPath: "report.mdx",
+    }),
+    ["invalid"],
+  );
+  await expectDocError(
+    resolveChart({
+      input: { version: 1, type: "graph", dataSource: { kind: "json-data", path: "data/records.json" } },
+      documentPath: "report.mdx",
+    }),
+    ["invalid"],
+  );
+  const v = validateChart({ version: 1, type: "graph", dataSource: { kind: "json-data", path: "a.json", bindings: { a: "b" } } });
+  assert.equal(v.ok, false);
+});
+
+test("json-data escapes and unsafe pointers are rejected", async () => {
+  const bad = (pointer: string) =>
+    resolveChart({
+      input: { version: 1, type: "graph", dataSource: { kind: "json-data", path: "data/network.json", pointer } },
+      documentPath: "report.mdx",
+    });
+  await expectDocError(bad("/~x"), ["invalid"]);
+  await expectDocError(bad("/__proto__"), ["invalid"]);
+});

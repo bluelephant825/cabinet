@@ -1372,6 +1372,11 @@ export async function runOp(
       return listFontsOp();
     case "pdfCompositionRender": {
       const { renderComposition } = await import("./pdf-generation");
+      if (typeof args.chartImagesPath === "string") {
+        const images = JSON.parse(await readFile(args.chartImagesPath, "utf8"));
+        if (!images || typeof images !== "object" || Array.isArray(images)) throw new DocumentError("invalid", "Prepared chart images are malformed");
+        args = { ...args, chartImages: images, chartImageRoot: path.dirname(args.chartImagesPath) };
+      }
       if (typeof args.chartSnapshotsPath === "string") {
         const parsed: unknown = JSON.parse(await readFile(args.chartSnapshotsPath, "utf8"));
         if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {

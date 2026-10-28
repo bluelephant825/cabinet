@@ -6,7 +6,7 @@ import { listRooms } from "@/lib/cabinets/rooms";
 import { ROOT_CABINET_PATH } from "@/lib/cabinets/paths";
 import { validateChart } from "@/lib/charts/schema";
 import {
-  chartDataFromTable, tableFromCsv, tableFromJson, tableFromMarkdown,
+  chartDataFromTable, jsonPointerSelect, tableFromCsv, tableFromJson, tableFromMarkdown,
 } from "@/lib/charts/data";
 import { applyChartQuery } from "@/lib/charts/query";
 import { canonicalizeChartJson, stableHashHex } from "@/lib/charts/snapshot";
@@ -14,6 +14,7 @@ import type { ChartDataSource } from "@/lib/charts/source";
 import type {
   ChartInput, ChartResolveRequest, ChartSnapshot, ChartSpec, ResolvedChart,
 } from "@/lib/charts/types";
+import { chartTextureSize } from "@/lib/charts/texture";
 import { DocumentError } from "@/lib/documents/errors";
 import { authorizeCompositionPath } from "@/lib/documents/policy";
 import { DATA_DIR } from "@/lib/storage/path-utils";
@@ -252,6 +253,29 @@ async function resolveSpec(
   spec: ChartSpec,
   baseVirtualPath: string,
 ): Promise<ResolvedChart> {
+  const chart = await resolveSpecData(ctx, spec, baseVirtualPath);
+  if (chart.type === "globe" && chart.data.texture && "path" in chart.data.texture) {
+    const reference = chart.data.texture.path;
+    const target = await resolveChartSourceReference(baseVirtualPath, reference, ctx.document.roomPath, ctx.rooms);
+    const bytes = await readSource(ctx, target, 600_000);
+    const png = bytes.subarray(0, 8).toString("hex") === "89504e470d0a1a0a";
+    const jpeg = bytes.subarray(0, 3).toString("hex") === "ffd8ff";
+    if (!png && !jpeg) throw new DocumentError("invalid", "Globe textures must contain PNG or JPEG bytes");
+    try { chartTextureSize(bytes); } catch (error) {
+      throw new DocumentError("invalid", error instanceof Error ? error.message : "Invalid globe texture");
+    }
+    chart.data.texture = { dataUrl: `data:image/${png ? "png" : "jpeg"};base64,${bytes.toString("base64")}` };
+    const result = validateChart(chart);
+    if (!result.ok) throw new DocumentError("too-large", "Resolved globe texture exceeds chart limits");
+  }
+  return chart;
+}
+
+async function resolveSpecData(
+  ctx: ResolutionContext,
+  spec: ChartSpec,
+  baseVirtualPath: string,
+): Promise<ResolvedChart> {
   if ("data" in spec && spec.data !== undefined) {
     return JSON.parse(JSON.stringify(spec)) as ResolvedChart;
   }
@@ -260,6 +284,31 @@ async function resolveSpec(
     throw new DocumentError("invalid", "Chart spec must carry data or dataSource");
   }
   const tableBytes = await resolveSourceTable(ctx, dataSource, baseVirtualPath);
+  if (dataSource.kind === "json-data") {
+    let selected: unknown;
+    try {
+      selected = jsonPointerSelect(JSON.parse(decodeUtf8(tableBytes, dataSource.path)), dataSource.pointer ?? "");
+    } catch (err) {
+      if (err instanceof DocumentError) throw err;
+      throw new DocumentError(
+        "invalid",
+        `JSON data source could not be parsed: ${dataSource.path} (${err instanceof Error ? err.message : String(err)})`,
+      );
+    }
+    const jsonCandidate = { ...(spec as unknown as Record<string, unknown>) };
+    delete jsonCandidate.dataSource;
+    jsonCandidate.data = selected;
+    const jsonResult = validateChart(jsonCandidate);
+    if (!jsonResult.ok || !("data" in jsonResult.value)) {
+      const detail = jsonResult.ok
+        ? "unresolved chart input"
+        : jsonResult.errors.map((e) => `${e.path}: ${e.message}`).join("; ");
+      throw new DocumentError("invalid", `Resolved chart failed validation: ${detail}`, {
+        errors: jsonResult.ok ? [] : jsonResult.errors,
+      });
+    }
+    return jsonResult.value as unknown as ResolvedChart;
+  }
   const table = (() => {
     try {
       if (dataSource.kind === "csv") return tableFromCsv(decodeUtf8(tableBytes, dataSource.path));

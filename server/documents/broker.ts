@@ -53,6 +53,7 @@ export interface DocumentJob {
   worker?: WorkerHandle;
   /** Set while the job performs its atomic commit: cancel is refused. */
   committing?: boolean;
+  onCancel?: () => void;
   outputPaths?: string[];
 }
 
@@ -228,6 +229,7 @@ export class DocumentBroker {
       return this.jobInfo(jobId);
     }
     job.status = "cancelled";
+    job.onCancel?.();
     job.error = { code: "cancelled", message: "Cancelled" };
     this.onJobChange?.(job);
     if (job.worker) {

@@ -6,6 +6,10 @@ import os from "node:os";
 import path from "node:path";
 
 import { CHART_TYPES } from "../src/lib/charts/catalog";
+import { isGlType } from "../src/lib/charts/gallery-types";
+
+const GL_COUNT = CHART_TYPES.filter((type) => isGlType(type)).length;
+const SVG_COUNT = CHART_TYPES.length - GL_COUNT;
 import { createChartSpec } from "../src/lib/charts/templates";
 import { bootCabinet } from "../test/support/harness";
 
@@ -71,7 +75,8 @@ async function main() {
       if (await evaluate(tab, expression)) return;
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
-    throw new Error(`Timed out waiting for ${label}`);
+    const state = await evaluate(tab, "JSON.stringify(Array.from(document.querySelectorAll('[data-cabinet-chart-source]')).slice(9).map(h=>(h.textContent||'').slice(0,120)).concat(Array.from(document.querySelectorAll('.cabinet-chart')).map(n=>[n.getAttribute('data-chart-type'),!!n.querySelector('svg'),!!n.querySelector('canvas'),(n.textContent||'').slice(0,60)])))").catch(() => "unavailable");
+    throw new Error(`Timed out waiting for ${label}: ${state}`);
   }
   async function open(url: string) {
     const result = await (await daemon("tabs", { url })).json() as {
@@ -132,8 +137,8 @@ async function main() {
     await selectFile(tab, "Chart Browser Smoke");
     await waitFor(
       tab,
-      "document.querySelectorAll('[data-cabinet-chart-source] .cabinet-chart svg').length===10",
-      "all ten chart families",
+      `document.querySelectorAll('[data-cabinet-chart-source] .cabinet-chart svg').length===${SVG_COUNT}&&document.querySelectorAll('[data-cabinet-chart-source] .cabinet-chart canvas').length>=${GL_COUNT}`,
+      "all chart families",
     );
     assert.deepEqual(
       await evaluate(
@@ -169,7 +174,7 @@ async function main() {
     await selectFile(tab, "Chart Browser Smoke");
     await waitFor(
       tab,
-      "document.documentElement.classList.contains('dark')&&document.querySelectorAll('.cabinet-chart svg').length===10&&Array.from(document.querySelectorAll('.cabinet-chart svg text')).some(t=>getComputedStyle(t).fill==='rgb(229, 231, 235)')",
+      `document.documentElement.classList.contains('dark')&&document.querySelectorAll('.cabinet-chart svg').length===${SVG_COUNT}&&Array.from(document.querySelectorAll('.cabinet-chart svg text')).some(t=>getComputedStyle(t).fill==='rgb(229, 231, 235)')`,
       "dark charts",
     );
     await screenshot(tab, "charts-dark.png");
@@ -281,8 +286,13 @@ async function main() {
     const offlineTab = await open(`http://127.0.0.1:${address.port}`);
     await waitFor(
       offlineTab,
-      "document.querySelectorAll('.cabinet-chart-hydrated svg').length===10",
+      `document.querySelectorAll('.cabinet-chart-hydrated svg').length===${SVG_COUNT}`,
       "offline HTML hydration",
+    );
+    await waitFor(
+      offlineTab,
+      `document.querySelectorAll('.cabinet-chart:not(.cabinet-chart-hydrated)').length===0`,
+      "offline GL hydration",
     );
     await evaluate(
       offlineTab,
@@ -299,12 +309,12 @@ async function main() {
       offlineTab,
       "window.dispatchEvent(new Event('afterprint'));true",
     );
-    assert.equal(
+    assert.deepEqual(
       await evaluate(
         offlineTab,
-        "document.querySelectorAll('.cabinet-chart-hydrated').length",
+        "Array.from(document.querySelectorAll('.cabinet-chart:not(.cabinet-chart-hydrated)')).map(n=>n.getAttribute('data-chart-index')+':'+(n.getAttribute('data-chart-gl-error')||''))",
       ),
-      10,
+      [],
     );
     const aloha = (await (
       await daemon("automation/call", {

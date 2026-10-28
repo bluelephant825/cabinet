@@ -17,6 +17,7 @@ import { EventEmitter } from "node:events";
 import fsp from "node:fs/promises";
 import { dirname } from "node:path";
 import type { CDPClient } from "./cdp-client";
+import { isOwnedTarget } from "./owned-targets";
 import { BrowserError, type BrowserTab } from "./types";
 import { browserStatePath } from "./paths";
 import { WEBSTORE_HOOK_SCRIPT } from "./webstore-hook";
@@ -36,6 +37,7 @@ type TargetInfo = {
   url: string;
   title: string;
   attached?: boolean;
+  browserContextId?: string;
 };
 
 /** The host pane's size as reported by the shell — the one input that can
@@ -99,13 +101,13 @@ export class BrowserSession extends EventEmitter {
 
     this.cdp.onEvent("Target.targetCreated", (event) => {
       const info = event.params?.targetInfo as TargetInfo | undefined;
-      if (!info || info.type !== "page") return;
+      if (!info || info.type !== "page" || isOwnedTarget(this.cdp, info)) return;
       this.targets.set(info.targetId, { ...info });
       this.emitTab("tab-created", info.targetId);
     });
     this.cdp.onEvent("Target.targetInfoChanged", (event) => {
       const info = event.params?.targetInfo as TargetInfo | undefined;
-      if (!info || info.type !== "page") return;
+      if (!info || info.type !== "page" || isOwnedTarget(this.cdp, info)) return;
       this.targets.set(info.targetId, { ...(this.targets.get(info.targetId) ?? info), ...info });
       this.emitTab("tab-updated", info.targetId);
     });
@@ -116,7 +118,7 @@ export class BrowserSession extends EventEmitter {
     this.cdp.onEvent("Target.attachedToTarget", (event) => {
       const sessionId = event.params?.sessionId as string | undefined;
       const info = event.params?.targetInfo as TargetInfo | undefined;
-      if (!sessionId || !info || info.type !== "page") return;
+      if (!sessionId || !info || info.type !== "page" || isOwnedTarget(this.cdp, info)) return;
       this.sessions.set(info.targetId, sessionId);
       void this.preparePageSession(sessionId).catch(() => {});
     });
@@ -192,7 +194,7 @@ export class BrowserSession extends EventEmitter {
   }
 
   private toTab(info: TargetInfo | undefined): BrowserTab | null {
-    if (!info || isInternalTarget(info)) return null;
+    if (!info || isInternalTarget(info) || isOwnedTarget(this.cdp, info)) return null;
     return {
       id: info.targetId,
       targetId: info.targetId,
@@ -206,6 +208,7 @@ export class BrowserSession extends EventEmitter {
     targetId: string,
     preparePage = true,
   ): Promise<string> {
+    if (isOwnedTarget(this.cdp, { targetId })) throw new BrowserError("not-found", "Browser target is not a user tab");
     const cached = this.sessions.get(targetId);
     if (cached) return cached;
     const result = (await this.cdp.send("Target.attachToTarget", {

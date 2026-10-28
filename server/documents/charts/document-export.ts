@@ -30,6 +30,8 @@ import {
   resolveChartSourceReference,
 } from "./resolve";
 import type { ChartResolveSession } from "./resolve";
+import { chartDocumentContext } from "./export-layout";
+import { prepareChartImage } from "./prepared-image";
 
 export { EXPORT_CACHE_DIR, EXPORT_ARTIFACT_TTL_MS };
 
@@ -191,6 +193,8 @@ export interface ChartDocumentPrepareInput {
   session?: ChartResolveSession;
   signal?: AbortSignal;
   format?: ExportFormat;
+  paperSize?: "a4" | "letter";
+  orientation?: "portrait" | "landscape" | "auto";
   sourceMode?: ExportSourceMode;
 }
 
@@ -277,6 +281,12 @@ async function planMarkdownBundle(
     baseVirtualPath: string,
     zipBaseDir: string,
   ): Promise<void> => {
+    const data = spec.data as Record<string, unknown> | undefined;
+    const texture = data?.texture as { path?: string } | undefined;
+    if (texture?.path) {
+      const target = await resolveChartSourceReference(baseVirtualPath, texture.path, session.document.roomPath, rooms);
+      texture.path = path.posix.relative(zipBaseDir || ".", await stageData(target.virtualPath));
+    }
     const dataSource = spec.dataSource as Record<string, unknown> | undefined;
     if (!dataSource || typeof dataSource !== "object") return;
     if (typeof dataSource.path === "string" && dataSource.path) {
@@ -422,6 +432,7 @@ export async function prepareChartDocument(
 
   const prepared: PreparedChartDocument["charts"] = [];
   let snapshotBytes = 0;
+  let preparedImageBytes = 0;
   for (const chart of charts) {
     input.signal?.throwIfAborted();
     const snapshot = await session.resolve(chart.input, raw);
@@ -430,7 +441,13 @@ export async function prepareChartDocument(
     if (snapshotBytes > EXPORT_MAX_SNAPSHOT_BYTES) {
       throw new DocumentError("too-large", "Chart snapshots exceed the export limit");
     }
-    prepared.push({ ...chart, snapshot });
+    const image = input.format === "markdown" ? undefined : await prepareChartImage(
+      snapshot, chartDocumentContext(snapshot.chart, chart.height, input.format, input.paperSize, input.orientation),
+      path.join(input.stagingDir, `chart-${chart.index}.png`), input.signal,
+    );
+    preparedImageBytes += image?.byteLength ?? 0;
+    if (preparedImageBytes > EXPORT_MAX_ASSET_TOTAL_BYTES) throw new DocumentError("too-large", "Prepared chart images exceed the 50MB export budget");
+    prepared.push({ ...chart, snapshot, ...(image ? { image } : {}) });
   }
 
   const rooms = await listRoomPaths();
@@ -708,6 +725,8 @@ export class DocumentExportService {
           signal: controller.signal,
           format,
           sourceMode: request.sourceMode,
+          paperSize: request.paperSize,
+          orientation: request.orientation,
         });
         if (this.cancelled(job)) return;
         await fs.writeFile(preparedPath, JSON.stringify(prepared));

@@ -41,7 +41,7 @@ export function tableFromCsv(text: string): ChartTable {
   return validateChartTable({ columns, rows: rows.map((row) => row.map((value) => value === "" ? null : value)) });
 }
 
-export function tableFromJson(input: unknown, pointer = ""): ChartTable {
+export function jsonPointerSelect(input: unknown, pointer = ""): unknown {
   if (pointer !== "" && !pointer.startsWith("/")) throw new Error("Expected a JSON Pointer");
   let selected = input;
   for (const encoded of pointer === "" ? [] : pointer.slice(1).split("/")) {
@@ -51,6 +51,11 @@ export function tableFromJson(input: unknown, pointer = ""): ChartTable {
     if (!selected || typeof selected !== "object" || !Object.hasOwn(selected, key)) throw new Error("JSON Pointer does not exist");
     selected = (selected as Record<string, unknown>)[key];
   }
+  return selected;
+}
+
+export function tableFromJson(input: unknown, pointer = ""): ChartTable {
+  const selected = jsonPointerSelect(input, pointer);
   if (!Array.isArray(selected) || selected.length === 0 || !record(selected[0])) throw new Error("JSON source must select a nonempty array of records");
   const columns = Object.keys(selected[0]);
   const rows = selected.map((entry) => {
@@ -103,6 +108,11 @@ export function chartDataFromTable(
   geometry?: Record<string, unknown>,
   nameProperty?: string,
 ): ResolvedChart["data"] {
+  const aliases: Partial<Record<ChartType, ChartType>> = {
+    matrix: "heatmap", waterfall: "bar", map3D: "map", scatterGL: "scatter", linesGL: "lines",
+  };
+  const alias = aliases[type];
+  if (alias) return chartDataFromTable(alias, input, bindings, geometry, nameProperty);
   const table = validateChartTable(input);
   const binding = (key: string): string => {
     const value = bindings[key];
@@ -127,22 +137,34 @@ export function chartDataFromTable(
     if (number === null) throw new Error("This chart requires a numeric value for every row");
     return number;
   };
-  const allowed: Record<ChartType, string[]> = {
+  const allowed: Partial<Record<ChartType, string[]>> = {
     bar: ["category", "values", "value"], line: ["category", "values", "value"], area: ["category", "values", "value"],
     pie: ["category", "values", "value"], donut: ["category", "values", "value"],
     scatter: ["x", "values", "value"], radar: ["category", "max", "values", "value"],
     heatmap: ["x", "y", "value"], treemap: ["path", "value"], map: ["category", "value"],
+    candlestick: ["category", "open", "close", "low", "high"],
+    boxplot: ["category", "min", "q1", "median", "q3", "max"],
+    graph: ["source", "target", "value"], sankey: ["source", "target", "value"], chord: ["source", "target", "value"],
+    gauge: ["category", "value", "min", "max"],
+    lines: ["path", "order", "x", "y"],
+    parallel: ["dimensions"],
+    themeRiver: ["date", "theme", "value"],
+    tree: ["path", "value"], sunburst: ["path", "value"],
+    funnel: ["category", "value"], pictorialBar: ["category", "value", "values"],
+    effectScatter: ["x", "value", "values"],
   };
-  if (Object.keys(bindings).some((key) => !allowed[type].includes(key))) throw new Error(`Unsupported binding for ${type}`);
+  const allowedBindings = allowed[type];
+  if (!allowedBindings) throw new Error(`${type} uses natural JSON data; select a json-data source with an optional JSON Pointer`);
+  if (Object.keys(bindings).some((key) => !allowedBindings.includes(key))) throw new Error(`Unsupported binding for ${type}`);
   if (bindings.values !== undefined && bindings.value !== undefined) throw new Error("Specify values or value, not both");
-  if (["bar", "line", "area", "pie", "donut"].includes(type)) {
+  if (["bar", "line", "area", "pie", "donut", "funnel", "pictorialBar"].includes(type)) {
     const category = column("category");
     return {
       categories: table.rows.map((row) => label(row[category])),
       series: values().map((name) => ({ name, values: table.rows.map((row) => chartNumber(row[table.columns.indexOf(name)])) })),
     };
   }
-  if (type === "scatter") {
+  if (type === "scatter" || type === "effectScatter") {
     const x = column("x");
     return { series: values().map((name) => ({
       name,
@@ -176,7 +198,7 @@ export function chartDataFromTable(
       }),
     };
   }
-  if (type === "treemap") {
+  if (type === "treemap" || type === "tree" || type === "sunburst") {
     const paths = bindings.path;
     if (!Array.isArray(paths) || !paths.length || paths.length > 8 || new Set(paths).size !== paths.length) {
       throw new Error("Treemap path must list 1 to 8 distinct hierarchy columns");
@@ -212,6 +234,133 @@ export function chartDataFromTable(
       regions: table.rows.map((row) => ({ name: label(row[category]), value: chartNumber(row[value]) })),
       geometry,
       ...(nameProperty ? { nameProperty } : {}),
+    };
+  }
+  if (type === "candlestick") {
+    const category = column("category");
+    const open = column("open");
+    const close = column("close");
+    const low = column("low");
+    const high = column("high");
+    return {
+      categories: table.rows.map((row) => label(row[category])),
+      series: [{ name: "Values", values: table.rows.map((row) => ({
+        open: requiredNumber(row[open]),
+        close: requiredNumber(row[close]),
+        low: requiredNumber(row[low]),
+        high: requiredNumber(row[high]),
+      })) }],
+    };
+  }
+  if (type === "boxplot") {
+    const category = column("category");
+    const min = column("min");
+    const q1 = column("q1");
+    const median = column("median");
+    const q3 = column("q3");
+    const max = column("max");
+    return {
+      categories: table.rows.map((row) => label(row[category])),
+      series: [{ name: "Values", values: table.rows.map((row) => ({
+        min: requiredNumber(row[min]),
+        q1: requiredNumber(row[q1]),
+        median: requiredNumber(row[median]),
+        q3: requiredNumber(row[q3]),
+        max: requiredNumber(row[max]),
+      })) }],
+    };
+  }
+  if (type === "graph" || type === "sankey" || type === "chord") {
+    const source = column("source");
+    const target = column("target");
+    const weight = bindings.value;
+    if ((type === "sankey" || type === "chord") && typeof weight !== "string") {
+      throw new Error(`${type} requires a value binding for link weights`);
+    }
+    const value = typeof weight === "string" ? column("value") : -1;
+    const nodeIds = new Map<string, number>();
+    const nodes: { id: string; name: string }[] = [];
+    const addNode = (cell: ChartCell) => {
+      const id = label(cell);
+      if (!nodeIds.has(id)) {
+        nodeIds.set(id, nodes.length);
+        nodes.push({ id, name: id });
+      }
+    };
+    const links = table.rows.map((row) => {
+      addNode(row[source]);
+      addNode(row[target]);
+      return {
+        source: label(row[source]),
+        target: label(row[target]),
+        value: value >= 0 ? requiredNumber(row[value]) : 1,
+      };
+    });
+    return { nodes, links };
+  }
+  if (type === "gauge") {
+    const category = column("category");
+    const value = column("value");
+    const minCol = column("min");
+    const maxCol = column("max");
+    let min: number | null = null;
+    let max: number | null = null;
+    const values = table.rows.map((row, i) => {
+      const rowMin = requiredNumber(row[minCol]);
+      const rowMax = requiredNumber(row[maxCol]);
+      if (i === 0) { min = rowMin; max = rowMax; }
+      else if (rowMin !== min || rowMax !== max) {
+        throw new Error("Gauge min/max must be identical on every row");
+      }
+      return { name: label(row[category]), value: requiredNumber(row[value]) };
+    });
+    return { min: min ?? 0, max: max ?? 100, values };
+  }
+  if (type === "lines") {
+    const path = column("path");
+    const order = column("order");
+    const x = column("x");
+    const y = column("y");
+    const grouped = new Map<string, { order: number; point: [number, number] }[]>();
+    const orders = new Map<string, Set<number>>();
+    for (const row of table.rows) {
+      const name = label(row[path]);
+      const ord = requiredNumber(row[order]);
+      const seen = orders.get(name) ?? new Set<number>();
+      if (seen.has(ord)) throw new Error(`Duplicate order ${ord} for path "${name}"`);
+      seen.add(ord);
+      orders.set(name, seen);
+      const list = grouped.get(name) ?? [];
+      list.push({ order: ord, point: [requiredNumber(row[x]), requiredNumber(row[y])] });
+      grouped.set(name, list);
+    }
+    return {
+      paths: [...grouped.entries()].map(([name, entries]) => ({
+        name,
+        points: entries.sort((a, b) => a.order - b.order).map((e) => e.point),
+      })),
+    };
+  }
+  if (type === "parallel") {
+    const dims = bindings.dimensions;
+    if (!Array.isArray(dims) || dims.length === 0 || new Set(dims).size !== dims.length || dims.some((d) => !table.columns.includes(d))) {
+      throw new Error("dimensions must name distinct source columns");
+    }
+    return {
+      dimensions: dims.map((name) => ({ name, type: "value" as const })),
+      series: [{ name: "Values", rows: table.rows.map((row) => dims.map((d) => requiredNumber(row[table.columns.indexOf(d)]))) }],
+    };
+  }
+  if (type === "themeRiver") {
+    const date = column("date");
+    const theme = column("theme");
+    const value = column("value");
+    return {
+      values: table.rows.map((row) => ({
+        date: label(row[date]),
+        name: label(row[theme]),
+        value: requiredNumber(row[value]),
+      })),
     };
   }
   throw new Error(`Unsupported chart type ${type}`);

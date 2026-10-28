@@ -269,6 +269,7 @@ Patch ops (--ops is a JSON array; one example per kind):
   [{"kind":"pdfImageOp","op":{"kind":"deleteImage","pageIndex":0,"oldRect":[x0,y0,x1,y1]}}]
 
 Charts (Cabinet version-1 chart JSON — see docs/CHARTS.md for the schema):
+  charts catalog | chart-catalog             Discover chart families, presets and export capabilities.
   chart-create --path FILE.chart.json --spec <json|@file>
                                              Create a reusable chart asset; fails if the file exists.
   chart-update --path FILE.chart.json --spec <json|@file> --base-revision REV
@@ -360,7 +361,9 @@ async function waitForExport(jobId: string): Promise<JobInfo> {
 
 async function main(): Promise<void> {
   const [rawCmd, ...rest] = process.argv.slice(2);
-  const cmd = COMMAND_ALIASES[rawCmd ?? ""] ?? rawCmd;
+  const nestedChartCommand = rawCmd === "charts" && rest[0] === "catalog";
+  if (nestedChartCommand) rest.shift();
+  const cmd = nestedChartCommand ? "chart-catalog" : COMMAND_ALIASES[rawCmd ?? ""] ?? rawCmd;
   if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
     process.stdout.write(HELP);
     return;
@@ -368,6 +371,8 @@ async function main(): Promise<void> {
   const { flags, bools } = parseArgs(rest);
 
   switch (cmd) {
+    case "chart-catalog":
+      return print(await api("charts/catalog"));
     case "inspect": {
       const virtualPath = requiredPath(flags);
       return print(await api("inspect", { body: { virtualPath, actor: actor() } }));
