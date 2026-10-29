@@ -205,7 +205,7 @@ async function bundleDaemon() {
     // The wasm packages stay external: the lazy worker-ops import pulls them
     // into the module graph, but their JS is only ever require()d inside the
     // worker process — and bundling them breaks their on-disk wasm loading.
-    external: ["better-sqlite3", "node-pty", "takumi-pdf", "@takumi-rs/helpers", "@embedpdf/pdfium", "harfbuzzjs", ...CHART_WORKER_EXTERNALS],
+    external: ["better-sqlite3", "node-pty", "takumi-pdf", "@takumi-rs/helpers", "@embedpdf/pdfium", "harfbuzzjs", "zod", ...CHART_WORKER_EXTERNALS],
     // CJS bundles emit `var import_meta = {}; import_meta.url` which is
     // undefined at runtime. createRequire(undefined) and fileURLToPath(undefined)
     // both crash the daemon at startup (v0.4.0/v0.4.1 Electron bug). Polyfill
@@ -264,6 +264,7 @@ async function stageDaemonRuntime() {
       target: "node20",
       outfile: path.join(standaloneServerDir, `${tool}.mjs`),
       plugins: [toolAtAlias],
+      external: ["zod"],
       logLevel: "silent",
     });
   }
@@ -281,7 +282,7 @@ async function stageDaemonRuntime() {
     target: "node20",
     outfile: workerBundlePath,
     jsx: "automatic",
-    external: ["takumi-pdf", "@takumi-rs/helpers", "@embedpdf/pdfium", "harfbuzzjs", ...CHART_WORKER_EXTERNALS],
+    external: ["takumi-pdf", "@takumi-rs/helpers", "@embedpdf/pdfium", "harfbuzzjs", "zod", ...CHART_WORKER_EXTERNALS],
     banner: {
       js: "import { createRequire as __cabinet_cr } from 'node:module';\nconst require = __cabinet_cr(import.meta.url);",
     },
@@ -306,7 +307,10 @@ async function stageDaemonRuntime() {
 
   // Wasm-bearing runtime packages (pdfium, harfbuzz subset, takumi) must be
   // resolvable from the worker bundle — stage them as real node_modules.
-  for (const pkgName of ["takumi-pdf", "@takumi-rs/helpers", "@embedpdf/pdfium", "harfbuzzjs"]) {
+  // zod also stays external: bundling v3-compat + v4 together creates a
+  // circular-init bug (ZodCustom referenced before its class initializer
+  // runs — "Class2 is not a constructor" at daemon startup).
+  for (const pkgName of ["takumi-pdf", "@takumi-rs/helpers", "@embedpdf/pdfium", "harfbuzzjs", "zod"]) {
     await copyDirectory(
       path.join(projectRoot, "node_modules", pkgName),
       path.join(standaloneNodeModulesDir, pkgName)
