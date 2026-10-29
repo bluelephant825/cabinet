@@ -48,7 +48,7 @@ import {
 } from "./host-extension";
 import { getAppOrigin } from "../../src/lib/runtime/runtime-config";
 
-export const PINNED_CHROME_BUILD = "153.0.8010.47";
+export const PINNED_CHROME_BUILD = "156.0.8078.73";
 
 export type DownloadProgress = { downloadedBytes: number; totalBytes: number };
 

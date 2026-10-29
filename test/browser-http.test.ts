@@ -22,7 +22,7 @@ function fakeBrowser(overrides: Partial<BrowserFacade> = {}): BrowserFacade & {
     bundleId: () => null,
     hostMode: () => false,
     hostExtension: () => ({ enabled: false, id: null }),
-    version: () => "153.0.8010.47",
+    version: () => "156.0.8078.73",
     downloadProgress: () => null,
     isAvailable: (origin) => !origin || ["http://127.0.0.1:4000", "http://localhost:4000"].includes(origin),
     launch: async () => (calls.push("launch"), {}),
@@ -123,7 +123,7 @@ test("GET /browser/status shape", async () => {
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.status, "running");
-  assert.equal(body.version, "153.0.8010.47");
+  assert.equal(body.version, "156.0.8078.73");
   assert.equal(body.executablePath, "/bin/chrome");
   assert.equal(body.available, true);
   assert.equal(body.eligible, true);
