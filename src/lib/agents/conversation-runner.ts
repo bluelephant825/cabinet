@@ -1023,7 +1023,7 @@ async function processPostActions(
   for (const action of actions) {
     try {
       if (action.action === "git_commit") {
-        const simpleGit = (await import("simple-git")).default;
+        const { simpleGit } = await import("simple-git");
         const git = simpleGit(DATA_DIR);
         await git.add(".");
         await git.commit(

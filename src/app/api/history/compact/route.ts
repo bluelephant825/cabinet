@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
-import simpleGit from "simple-git";
+import { simpleGit } from "simple-git";
 import { DATA_DIR } from "@/lib/storage/path-utils";
 import { discoverCabinetPaths } from "@/lib/cabinets/discovery";
 

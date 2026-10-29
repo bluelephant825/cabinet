@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "fs/promises";
 import path from "path";
 import matter from "gray-matter";
-import simpleGit from "simple-git";
+import { simpleGit } from "simple-git";
 import { DATA_DIR, DATA_PARENT_DIR } from "@/lib/storage/path-utils";
 import { getActiveCabinetName } from "@/lib/runtime/runtime-config";
 import { fileExists } from "@/lib/storage/fs-operations";

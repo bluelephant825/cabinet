@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import simpleGit, { SimpleGit } from "simple-git";
+import { simpleGit, type SimpleGit } from "simple-git";
 import { DATA_DIR } from "@/lib/storage/path-utils";
 import { CABINET_MANIFEST_FILE } from "@/lib/cabinets/files";
 import { readWikiCabinet } from "@/lib/llm-wiki/config";

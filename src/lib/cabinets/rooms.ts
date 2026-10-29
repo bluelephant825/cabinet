@@ -1,7 +1,7 @@
 import fs from "fs/promises";
 import path from "path";
 import yaml from "js-yaml";
-import simpleGit from "simple-git";
+import { simpleGit } from "simple-git";
 import { DATA_DIR, DATA_PARENT_DIR } from "@/lib/storage/path-utils";
 import { fileExists } from "@/lib/storage/fs-operations";
 import { CABINET_MANIFEST_FILE } from "@/lib/cabinets/files";

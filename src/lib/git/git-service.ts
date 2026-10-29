@@ -1,4 +1,4 @@
-import simpleGit, { SimpleGit } from "simple-git";
+import { simpleGit, type SimpleGit } from "simple-git";
 import { DATA_DIR } from "@/lib/storage/path-utils";
 import { fileExists } from "@/lib/storage/fs-operations";
 import path from "path";

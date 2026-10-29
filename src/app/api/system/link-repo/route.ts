@@ -1,7 +1,7 @@
 import fs from "fs/promises";
 import path from "path";
 import yaml from "js-yaml";
-import simpleGit from "simple-git";
+import { simpleGit } from "simple-git";
 import { NextRequest, NextResponse } from "next/server";
 import { CABINET_LINK_META_FILE } from "@/lib/cabinets/files";
 import {

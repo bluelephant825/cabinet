@@ -3,7 +3,7 @@
  * Server-side only.
  */
 
-import nodemailer from "nodemailer";
+import nodemailer, { type SendMailOptions } from "nodemailer";
 import { getCredentials } from "@/lib/gmail/imap-client";
 
 // Hardcoded intentionally — never user-configurable.
@@ -39,7 +39,7 @@ export async function sendEmail(options: SendEmailOptions): Promise<SendResult> 
   const creds = getCredentials();
   const transport = createTransport();
 
-  const mailOptions: nodemailer.SendMailOptions = {
+  const mailOptions: SendMailOptions = {
     from: creds.email,
     to: Array.isArray(options.to) ? options.to.join(", ") : options.to,
     subject: options.subject,

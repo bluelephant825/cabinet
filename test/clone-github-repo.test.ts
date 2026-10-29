@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "fs/promises";
 import path from "path";
 import yaml from "js-yaml";
-import simpleGit from "simple-git";
+import { simpleGit } from "simple-git";
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/system/clone-github-repo/route";
 import { DATA_DIR } from "@/lib/storage/path-utils";

@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import fsm from "node:fs";
 import path from "node:path";
 import { NextRequest } from "next/server";
-import simpleGit from "simple-git";
+import { simpleGit } from "simple-git";
 
 import { DATA_DIR } from "../src/lib/storage/path-utils";
 import { buildBlankDocx } from "../src/vendor/genoffice/packages/docx-engine/src/blank";

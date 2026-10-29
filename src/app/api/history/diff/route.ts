@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import path from "path";
-import simpleGit from "simple-git";
+import { simpleGit } from "simple-git";
 import fs from "fs";
 import { DATA_DIR } from "@/lib/storage/path-utils";
 
