@@ -10,7 +10,7 @@ import { markdownToHtml } from "@/lib/markdown/to-html";
 import { htmlToMarkdown } from "@/lib/markdown/to-markdown";
 import { toEChartsOption } from "@/lib/charts/options";
 import { validateChart } from "@/lib/charts/schema";
-import { CHART_GROUPS, CHART_TYPES } from "@/lib/charts/catalog";
+import { CHART_CATALOG, CHART_GROUPS, CHART_TYPES } from "@/lib/charts/catalog";
 import { applyChartPreset, changeChartType, CHART_PRESETS, filterChartTypes } from "@/lib/charts/editor-model";
 import type { ChartRenderContext } from "@/lib/charts/types";
 import type { Editor } from "@tiptap/core";
@@ -473,6 +473,130 @@ function clickEl(window: Window & typeof globalThis, el: Element) {
   el.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
 }
 
+async function mountChartNode(format: "fence" | "mdx") {
+  const { window } = new JSDOM("<div id='root'></div>", { url: "http://localhost" });
+  const restore = setupJsdomGlobals(window);
+  const React = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { Editor } = await import("@tiptap/core");
+  const { EditorContent, ReactNodeViewRenderer } = await import("@tiptap/react");
+  const StarterKit = (await import("@tiptap/starter-kit")).default;
+  const CodeBlock = (await import("@tiptap/extension-code-block")).default;
+  const { ChartCodeBlockView } = await import("@/components/editor/extensions/chart-codeblock");
+  const { ChartMdx } = await import("@/components/editor/extensions/chart-mdx");
+  const source = format === "fence"
+    ? JSON.stringify({ version: 1, src: "charts/revenue.chart.json" })
+    : serializeChartMdx({ version: 1, src: "charts/revenue.chart.json" });
+  const editor = new Editor({
+    editorProps: { handleScrollToSelection: () => true },
+    extensions: [
+      StarterKit.configure({ codeBlock: false }),
+      CodeBlock.extend({
+        addNodeView() { return ReactNodeViewRenderer(ChartCodeBlockView); },
+      }),
+      ChartMdx,
+    ],
+    content: {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "before" }] },
+        format === "fence"
+          ? { type: "codeBlock", attrs: { language: "echarts" }, content: [{ type: "text", text: source }] }
+          : { type: "chartMdx", attrs: { source } },
+        { type: "paragraph", content: [{ type: "text", text: "after" }] },
+      ],
+    },
+  });
+  const container = window.document.getElementById("root")!;
+  const root = createRoot(container);
+  await React.act(async () => {
+    root.render(React.createElement(EditorContent, { editor }));
+  });
+  return {
+    window, React, container, editor,
+    async cleanup() {
+      await React.act(async () => { root.unmount(); editor.destroy(); });
+      window.close();
+      restore();
+    },
+  };
+}
+
+for (const format of ["fence", "mdx"] as const) {
+  for (const key of ["Backspace", "Delete"]) {
+    test(`chart ${format}: preview selection supports ${key} and undo`, async () => {
+      const m = await mountChartNode(format);
+      try {
+        const original = m.editor.getJSON();
+        const preview = m.container.querySelector(`[data-cabinet-chart-format="${format}"] .p-4`)!;
+        assert.ok(preview, "preview rendered");
+        await m.React.act(async () => {
+          preview.dispatchEvent(new m.window.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        });
+        const { NodeSelection } = await import("@tiptap/pm/state");
+        assert.ok(m.editor.state.selection instanceof NodeSelection, "preview click selects the chart block");
+        assert.equal(m.editor.isFocused, true);
+        await m.React.act(async () => {
+          m.editor.view.dom.dispatchEvent(new m.window.KeyboardEvent("keydown", {
+            key, keyCode: key === "Backspace" ? 8 : 46, bubbles: true, cancelable: true,
+          }));
+        });
+        const remaining: string[] = [];
+        m.editor.state.doc.forEach((node) => remaining.push(node.textContent));
+        assert.deepEqual(remaining, ["before", "after"]);
+        await m.React.act(async () => { m.editor.commands.undo(); });
+        assert.deepEqual(m.editor.getJSON(), original, "undo restores the chart source and surrounding text");
+      } finally {
+        await m.cleanup();
+      }
+    });
+  }
+
+  test(`chart ${format}: explicit selector works and read-only preview does not select`, async () => {
+    const m = await mountChartNode(format);
+    try {
+      const selector = m.container.querySelector('button[aria-label="Select chart"]')!;
+      assert.ok(selector);
+      await m.React.act(async () => { clickEl(m.window, selector); });
+      const { NodeSelection } = await import("@tiptap/pm/state");
+      assert.ok(m.editor.state.selection instanceof NodeSelection);
+      await m.React.act(async () => { m.editor.commands.setTextSelection(1); });
+      const preview = m.container.querySelector(`[data-cabinet-chart-format="${format}"] .p-4`)!;
+      await m.React.act(async () => {
+        preview.dispatchEvent(new m.window.MouseEvent("mousedown", { button: 2, bubbles: true, cancelable: true }));
+      });
+      assert.equal(m.editor.state.selection.from, 1, "right click does not move selection");
+      await m.React.act(async () => {
+        m.editor.setEditable(false);
+      });
+      await m.React.act(async () => {
+        preview.dispatchEvent(new m.window.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      });
+      assert.equal(m.editor.state.selection.from, 1);
+    } finally {
+      await m.cleanup();
+    }
+  });
+}
+
+test("chart fence: source mode remains text-editable rather than selecting the chart", async () => {
+  const m = await mountChartNode("fence");
+  try {
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Source")); });
+    const source = m.container.querySelector("pre")!;
+    assert.ok(!source.classList.contains("hidden"));
+    await m.React.act(async () => {
+      m.editor.commands.setTextSelection(m.editor.state.doc.firstChild!.nodeSize + 1);
+      m.editor.commands.insertContent(" ");
+    });
+    const { TextSelection } = await import("@tiptap/pm/state");
+    assert.ok(m.editor.state.selection instanceof TextSelection);
+    assert.equal(m.editor.state.doc.child(1).textContent[0], " ");
+  } finally {
+    await m.cleanup();
+  }
+});
+
 function findButton(container: HTMLElement, text: string): HTMLButtonElement {
   const btn = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes(text));
   assert.ok(btn, `button "${text}" not found`);
@@ -508,12 +632,84 @@ test("mounted: switching bar to scatter applies a valid scatter spec", async () 
   try {
     const typeSelect = findLabeledField(m.container, "Chart type") as HTMLSelectElement;
     await m.React.act(async () => { setFieldValue(m.window, typeSelect, "scatter"); });
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Use template data")); });
     await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Apply")); });
     assert.equal(m.applied.length, 1);
     const out = m.applied[0];
     assert.ok("type" in out && out.type === "scatter");
     const check = validateChart(out);
     assert.ok(check.ok, `applied spec must validate: ${JSON.stringify(!check.ok && check.errors)}`);
+  } finally {
+    await m.unmount();
+    m.restore();
+  }
+});
+
+test("mounted: every chart type is reachable from the default bar without native confirmation", async () => {
+  for (const type of CHART_TYPES) {
+    const m = await mountChartEditor(createChartSpec("bar"));
+    m.window.confirm = () => { throw new Error("native confirmations are unavailable in the host shell"); };
+    try {
+      const picker = findLabeledField(m.container, "Chart type") as HTMLSelectElement;
+      assert.ok([...picker.options].some((option) => option.value === type), `${type} is listed`);
+      await m.React.act(async () => { setFieldValue(m.window, picker, type); });
+      const replacesData = changeChartType(createChartSpec("bar"), type).replacesData;
+      if (replacesData) {
+        assert.equal(picker.value, "bar", "old chart stays intact until confirmation");
+        assert.ok(m.container.querySelector('[role="alert"]')?.textContent?.includes(CHART_CATALOG[type].label));
+        assert.ok(findButton(m.container, "Apply").disabled);
+        await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Use template data")); });
+      } else {
+        assert.equal(m.container.querySelector('[role="alert"]'), null, "compatible switches need no confirmation");
+      }
+      assert.equal(picker.value, type);
+      await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Apply")); });
+      assert.equal(m.applied.length, 1, `${type} can apply`);
+      assert.ok("type" in m.applied[0] && m.applied[0].type === type);
+      assert.ok(validateChart(m.applied[0]).ok, `${type} applies a valid chart`);
+    } finally {
+      await m.unmount();
+      m.restore();
+    }
+  }
+});
+
+test("mounted: cancelling cross-family replacement preserves edited chart data and metadata", async () => {
+  const spec = createChartSpec("bar");
+  const m = await mountChartEditor(spec);
+  try {
+    await m.React.act(async () => {
+      setFieldValue(m.window, findLabeledField(m.container, "Title"), "My edited chart");
+      setFieldValue(m.window, findLabeledField(m.container, "Chart type"), "scatter");
+    });
+    const prompt = m.container.querySelector('[role="alert"]')!.parentElement!;
+    await m.React.act(async () => { clickEl(m.window, findButton(prompt, "Cancel")); });
+    assert.equal(m.isCancelled(), 0, "only cancels the type switch, not the editor");
+    assert.equal((findLabeledField(m.container, "Chart type") as HTMLSelectElement).value, "bar");
+    assert.equal(m.container.querySelector('[role="alert"]'), null);
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Apply")); });
+    const applied = m.applied[0];
+    assert.ok("type" in applied && applied.type === "bar");
+    assert.deepEqual("data" in applied && applied.data, spec.data);
+    assert.equal("title" in applied && applied.title, "My edited chart");
+  } finally {
+    await m.unmount();
+    m.restore();
+  }
+});
+
+test("mounted: leaving Design dismisses pending type replacement without changing the chart", async () => {
+  const m = await mountChartEditor(createChartSpec("bar"));
+  try {
+    await m.React.act(async () => {
+      setFieldValue(m.window, findLabeledField(m.container, "Chart type"), "surface");
+    });
+    assert.ok(findButton(m.container, "Apply").disabled);
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "JSON")); });
+    assert.equal(findButton(m.container, "Apply").disabled, false);
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Design")); });
+    assert.equal(m.container.querySelector('[role="alert"]'), null);
+    assert.equal((findLabeledField(m.container, "Chart type") as HTMLSelectElement).value, "bar");
   } finally {
     await m.unmount();
     m.restore();
@@ -593,6 +789,7 @@ test("mounted: searching types retains the selected type and filters grouped alt
     const picker = findLabeledField(m.container, "Chart type") as HTMLSelectElement;
     assert.deepEqual([...picker.options].map((option) => option.value), ["bar", "candlestick"]);
     await m.React.act(async () => { setFieldValue(m.window, picker, "candlestick"); });
+    await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Use template data")); });
     await m.React.act(async () => { clickEl(m.window, findButton(m.container, "Apply")); });
     assert.equal(m.applied.length, 1);
     assert.ok("type" in m.applied[0] && m.applied[0].type === "candlestick");

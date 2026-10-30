@@ -21,6 +21,9 @@ import blankPdfTemplate from "@/lib/documents/pdf-templates/blank.json";
 import invoicePdfTemplate from "@/lib/documents/pdf-templates/invoice.json";
 import reportPdfTemplate from "@/lib/documents/pdf-templates/report.json";
 import { compositionFromBlock } from "@/lib/documents/pdf-block-catalog";
+import { createChartSpec } from "@/lib/charts/templates";
+import { isChartType } from "@/lib/charts/catalog";
+import { assertWritablePath, ReadOnlySourceError } from "@/lib/knowledge-sources/store";
 
 export const dynamic = "force-dynamic";
 
@@ -50,6 +53,7 @@ interface CreateFileRequest {
   googleUrl?: string;
   /** pdfComposition only: which catalog template to start from. */
   template?: string;
+  chartType?: string;
 }
 
 const PDF_TEMPLATES: Record<string, PdfComposition> = {
@@ -142,6 +146,42 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, path: virtualPath, isPage: true });
     }
 
+    if (type === "chart") {
+      const chartType = body.chartType ?? "bar";
+      if (!isChartType(chartType)) {
+        return NextResponse.json({ error: "Unknown chart type" }, { status: 400 });
+      }
+      const base = sanitizeBaseName(rawName.replace(/\.chart\.json$/i, "")) || "untitled";
+      const parentResolved = resolveContentPath(parentPath);
+      const { filename } = await uniqueFilePath(parentResolved, base, ".chart.json");
+      const virtualPath = parentPath ? `${parentPath}/${filename}` : filename;
+      await assertWritablePath(virtualPath);
+      const spec = { ...createChartSpec(chartType), title: base };
+      // The chart service validates and authorizes before creating directories
+      // and atomically committing the asset, including collision protection.
+      const res = await documentsDaemonFetch("/documents/charts/create", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ virtualPath, spec }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        return NextResponse.json(
+          { error: data?.error || `Create failed (${res.status})` },
+          { status: res.status },
+        );
+      }
+      try {
+        const order = await appendOrder(parentPath);
+        await setEntryOrder(parentPath, filename, order);
+      } catch (err) {
+        console.error("Failed to assign order to created chart:", err);
+      }
+      invalidateTreeCache();
+      autoCommit(virtualPath, "Add");
+      return NextResponse.json({ ok: true, path: virtualPath, isPage: false });
+    }
+
     // ── PDF composition source: validated creation through the daemon so
     // the document service's authorization/read-only guards apply. ────────
     if (type === "pdfComposition") {
@@ -217,6 +257,9 @@ export async function POST(req: NextRequest) {
     autoCommit(virtualPath, "Add");
     return NextResponse.json({ ok: true, path: virtualPath, isPage: false });
   } catch (error) {
+    if (error instanceof ReadOnlySourceError) {
+      return NextResponse.json({ error: error.message }, { status: 403 });
+    }
     const message = error instanceof Error ? error.message : "Unknown error";
     return NextResponse.json({ error: message }, { status: 500 });
   }

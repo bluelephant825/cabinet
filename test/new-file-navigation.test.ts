@@ -78,7 +78,8 @@ function createHarness(type: string, isPage: boolean, succeeds = true) {
   const sections: unknown[] = [];
   const expanded: string[] = [];
   let closed = false;
-  const path = `My Study/Notes/new.${type === "markdown" ? "md" : type}`;
+  const path = `My Study/Notes/new.${type === "markdown" ? "md" : type === "chart" ? "chart.json" : type}`;
+  const requests: Array<Record<string, unknown>> = [];
   const run = evaluate(createHandler, {
     name: "new",
     selected: type,
@@ -86,14 +87,19 @@ function createHarness(type: string, isPage: boolean, succeeds = true) {
     ext: ".ts",
     googleUrl: "",
     pdfTemplate: "blank",
+    chartType: "surface",
     parentPath: "My Study/Notes",
     contextCabinetPath: "My Study",
     setCreating: (value: boolean) => creating.push(value),
     setError: (value: string) => errors.push(value),
-    fetch: async () => ({
-      ok: succeeds,
-      json: async () => succeeds ? { path, isPage } : { error: "Creation failed" },
-    }),
+    fetch: async (url: string, init: { body: string }) => {
+      assert.equal(url, "/api/system/create-file");
+      requests.push(JSON.parse(init.body));
+      return {
+        ok: succeeds,
+        json: async () => succeeds ? { path, isPage } : { error: "Creation failed" },
+      };
+    },
     expandPath: (value: string) => expanded.push(value),
     loadTree: async () => {
       // Simulate switching back to Browse while the tree refresh is in flight.
@@ -112,11 +118,11 @@ function createHarness(type: string, isPage: boolean, succeeds = true) {
     CustomEvent: class { constructor(public type: string) {} },
     t: (key: string) => key,
   }) as () => Promise<void>;
-  return { run, path, events, loaded, selected, errors, creating, sections, expanded, closed: () => closed };
+  return { run, path, requests, events, loaded, selected, errors, creating, sections, expanded, closed: () => closed };
 }
 
 for (const [type, isPage] of [
-  ["mermaid", false], ["markdown", true], ["code", false], ["docx", false], ["gdoc", true],
+  ["mermaid", false], ["markdown", true], ["code", false], ["docx", false], ["gdoc", true], ["chart", false],
 ] as const) {
   test(`creating ${type} opens the file in Cabinet mode without forcing AI chat`, async () => {
     const previous = useAppStore.getState();
@@ -134,6 +140,11 @@ for (const [type, isPage] of [
       assert.deepEqual(harness.expanded, ["My Study/Notes"]);
       assert.deepEqual(harness.creating, [true, false]);
       assert.equal(harness.closed(), true);
+      if (type === "chart") {
+        assert.equal(harness.requests[0].type, "chart");
+        assert.equal(harness.requests[0].chartType, "surface");
+        assert.equal(harness.requests[0].parentPath, "My Study/Notes");
+      }
     } finally {
       useAppStore.setState(previous);
     }
@@ -154,4 +165,19 @@ test("failed creation keeps the dialog open without navigating or opening chat",
   } finally {
     useAppStore.setState(previous);
   }
+});
+
+test("New File offers a native chart asset with the compound .chart.json suffix", () => {
+  const definition = findNode(dialogSource, (node) =>
+    ts.isObjectLiteralExpression(node) &&
+    node.properties.some((property) =>
+      ts.isPropertyAssignment(property) &&
+      property.name.getText(dialogSource) === "id" &&
+      property.initializer.getText(dialogSource) === '"chart"',
+    ),
+  );
+  const chart = evaluate(definition, { BarChart3: "chart-icon" });
+  assert.equal(chart.group, "native");
+  assert.equal(chart.ext, ".chart.json");
+  assert.equal(chart.icon, "chart-icon");
 });

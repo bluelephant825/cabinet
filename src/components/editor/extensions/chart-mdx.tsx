@@ -17,7 +17,7 @@ import { useLocale } from "@/i18n/use-locale";
 import { useEditorStore } from "@/stores/editor-store";
 import type { ChartInput } from "@/lib/charts/types";
 
-function ChartMdxView({ node, updateAttributes, editor, selected }: NodeViewProps) {
+function ChartMdxView({ node, updateAttributes, editor, getPos, selected }: NodeViewProps) {
   const { t } = useLocale();
   const { resolvedTheme } = useTheme();
   const { currentPath, content } = useEditorStore();
@@ -38,6 +38,13 @@ function ChartMdxView({ node, updateAttributes, editor, selected }: NodeViewProp
     if (next && !next.error && next.input) setEditing(false);
   };
 
+  const selectBlock = () => {
+    const pos = getPos();
+    if (editor.isEditable && typeof pos === "number") {
+      editor.chain().setNodeSelection(pos).focus(undefined, { scrollIntoView: false }).run();
+    }
+  };
+
   return (
     <NodeViewWrapper
       className={`chart-mdx-block my-3 overflow-hidden rounded-lg border border-border bg-card ${selected ? "ring-2 ring-primary" : ""}`}
@@ -45,10 +52,15 @@ function ChartMdxView({ node, updateAttributes, editor, selected }: NodeViewProp
       data-cabinet-chart-format="mdx"
     >
       <div className="flex items-center justify-between border-b border-border px-3 py-1.5" contentEditable={false}>
-        <span className="inline-flex items-center gap-1.5 font-mono text-xs text-primary">
+        <button
+          type="button"
+          onClick={selectBlock}
+          className="inline-flex items-center gap-1.5 rounded font-mono text-xs text-primary hover:bg-accent"
+          aria-label={t("chartEditor:selectChart")}
+        >
           <BarChart3 className="h-3.5 w-3.5" />
           {"<Chart />"}
-        </span>
+        </button>
         <button
           type="button"
           onClick={() => {
@@ -104,7 +116,19 @@ function ChartMdxView({ node, updateAttributes, editor, selected }: NodeViewProp
           </div>
         </div>
       ) : (
-        <div className="p-4" contentEditable={false} onPointerDown={(e) => e.stopPropagation()}>
+        <div
+          className="p-4"
+          contentEditable={false}
+          onPointerDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            if (e.button !== 0 || !editor.isEditable ||
+                (e.target as Element).closest("button, input, textarea, select, a")) return;
+            // Keep native caret placement from replacing the block selection.
+            e.preventDefault();
+            selectBlock();
+          }}
+        >
           {match?.input ? (
             <ResolvedChartView
               input={match.input}

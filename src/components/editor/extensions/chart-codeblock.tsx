@@ -47,7 +47,7 @@ export function ChartCodeBlockView({ node, editor, getPos, selected }: NodeViewP
 
   const selectBlock = () => {
     const pos = getPos();
-    if (typeof pos === "number") {
+    if (editor.isEditable && typeof pos === "number") {
       editor.chain().setNodeSelection(pos).focus(undefined, { scrollIntoView: false }).run();
     }
   };
@@ -60,7 +60,7 @@ export function ChartCodeBlockView({ node, editor, getPos, selected }: NodeViewP
       data-cabinet-chart-format="fence"
     >
       <div
-        className="absolute right-2 top-2 z-10 inline-flex items-center overflow-hidden rounded-md border border-border text-xs opacity-0 transition-opacity group-hover:opacity-100"
+        className="absolute right-2 top-2 z-10 inline-flex items-center overflow-hidden rounded-md border border-border text-xs opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
         contentEditable={false}
       >
         <button
@@ -99,7 +99,14 @@ export function ChartCodeBlockView({ node, editor, getPos, selected }: NodeViewP
           className="p-4"
           contentEditable={false}
           onPointerDown={(e) => e.stopPropagation()}
-          onMouseDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            if (e.button !== 0 || !editor.isEditable ||
+                (e.target as Element).closest("button, input, textarea, select, a")) return;
+            // Keep native caret placement from replacing the block selection.
+            e.preventDefault();
+            selectBlock();
+          }}
         >
           {parsed.ok ? (
             <ResolvedChartView

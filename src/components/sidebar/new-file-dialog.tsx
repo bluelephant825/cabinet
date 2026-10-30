@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
+  BarChart3,
   Code,
   FileSpreadsheet,
   FileText,
@@ -27,6 +28,8 @@ import { useEditorStore } from "@/stores/editor-store";
 import { useAppStore } from "@/stores/app-store";
 import { useLocale } from "@/i18n/use-locale";
 import { PDF_BLOCKS } from "@/lib/documents/pdf-block-catalog";
+import { CHART_CATALOG, CHART_GROUPS } from "@/lib/charts/catalog";
+import type { ChartType } from "@/lib/charts/types";
 
 interface NewFileDialogProps {
   open: boolean;
@@ -53,6 +56,7 @@ const FILE_TYPES: FileTypeDef[] = [
   { id: "code", group: "native", icon: Code, color: "text-violet-400" },
   { id: "mermaid", group: "native", icon: Workflow, color: "text-teal-400", ext: ".mermaid" },
   { id: "csv", group: "native", icon: Table, color: "text-green-400", ext: ".csv" },
+  { id: "chart", group: "native", icon: BarChart3, color: "text-blue-400", ext: ".chart.json" },
   { id: "pdfComposition", group: "native", icon: LayoutTemplate, color: "text-rose-400", ext: ".pdf.source.json" },
   { id: "docx", group: "office", icon: FileText, color: "text-blue-400", ext: ".docx" },
   { id: "xlsx", group: "office", icon: FileSpreadsheet, color: "text-green-500", ext: ".xlsx" },
@@ -87,6 +91,7 @@ export function NewFileDialog({
   const [ext, setExt] = useState(".ts");
   const [googleUrl, setGoogleUrl] = useState("");
   const [pdfTemplate, setPdfTemplate] = useState<string>("blank");
+  const [chartType, setChartType] = useState<ChartType>("bar");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
 
@@ -97,6 +102,7 @@ export function NewFileDialog({
       setExt(".ts");
       setGoogleUrl("");
       setPdfTemplate("blank");
+      setChartType("bar");
       setError("");
       setCreating(false);
     }
@@ -125,6 +131,7 @@ export function NewFileDialog({
           ext: selected === "code" ? ext : undefined,
           googleUrl: selectedDef.google ? googleUrl.trim() || undefined : undefined,
           template: selected === "pdfComposition" ? pdfTemplate : undefined,
+          chartType: selected === "chart" ? chartType : undefined,
         }),
       });
       const data = await res.json().catch(() => null);
@@ -255,6 +262,25 @@ export function NewFileDialog({
                 ext: selected === "code" ? ext : selectedDef.ext,
               })}
             </p>
+          )}
+
+          {selected === "chart" && (
+            <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">
+              {t("chartEditor:type")}
+              <select
+                className="h-8 w-full rounded border border-input bg-background px-2 text-xs"
+                value={chartType}
+                onChange={(e) => setChartType(e.target.value as ChartType)}
+              >
+                {CHART_GROUPS.map((group) => (
+                  <optgroup key={group.id} label={t(`chartEditor:groups.${group.id}`)}>
+                    {group.types.map((type) => (
+                      <option key={type} value={type}>{CHART_CATALOG[type].label}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            </label>
           )}
 
           {selected === "pdfComposition" && (

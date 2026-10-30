@@ -111,6 +111,7 @@ export function ChartEditor({ value, onApply, onCancel, documentPath, documentCo
   const [showTable, setShowTable] = useState(false);
   const [showSourcePreview, setShowSourcePreview] = useState(false);
   const [typeQuery, setTypeQuery] = useState("");
+  const [pendingType, setPendingType] = useState<ChartType | null>(null);
 
   const chartForPreview = useMemo(() => resolvedInlineChart(spec), [spec]);
   const info = CHART_CATALOG[spec.type];
@@ -155,6 +156,7 @@ export function ChartEditor({ value, onApply, onCancel, documentPath, documentCo
   const switchTab = (next: EditorTab) => {
     if (next === tab) return;
     if (draftError !== null) return;
+    setPendingType(null);
     if (next === "json") {
       if (!jsonDirty) setJsonText(JSON.stringify(compactDraft(spec), null, 2));
       setTab("json");
@@ -168,6 +170,7 @@ export function ChartEditor({ value, onApply, onCancel, documentPath, documentCo
     if (next === mode) return;
     if (draftError !== null) return;
     if (!syncJsonDraft()) return;
+    setPendingType(null);
     setMode(next);
   };
 
@@ -196,16 +199,14 @@ export function ChartEditor({ value, onApply, onCancel, documentPath, documentCo
     setJsonDirty(false);
   };
 
-  const switchType = (next: ChartType) => {
-    if (next === spec.type) return;
+  const switchType = (next: ChartType, replaceData = false) => {
     if (draftError !== null) return;
     const change = changeChartType(spec, next);
-    if (change.replacesData) {
-      const ok = typeof window === "undefined"
-        ? true
-        : window.confirm(t("chartEditor:confirmReplaceData"));
-      if (!ok) return;
+    if (change.replacesData && !replaceData) {
+      setPendingType(next);
+      return;
     }
+    setPendingType(null);
     setSpec(compactDraft(change.value) as ResolvedChart);
     setJsonDirty(false);
   };
@@ -514,6 +515,31 @@ export function ChartEditor({ value, onApply, onCancel, documentPath, documentCo
               })}
             </select>
           </label>
+          {pendingType && (
+            <div className="rounded-md border border-border bg-muted/30 p-3 text-xs">
+              <p role="alert">
+                {t("chartEditor:switchType", { type: CHART_CATALOG[pendingType].label })}
+                {" "}{t("chartEditor:confirmReplaceData")}
+              </p>
+              <div className="mt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingType(null)}
+                  className="rounded-md border border-border px-3 py-1.5 text-muted-foreground hover:bg-accent"
+                >
+                  {t("chartEditor:cancel")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchType(pendingType, true)}
+                  disabled={draftError !== null}
+                  className="rounded-md bg-primary px-3 py-1.5 text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                >
+                  {t("chartEditor:replaceData")}
+                </button>
+              </div>
+            </div>
+          )}
           {presets.length > 0 && (
             <label className={labelClass}>
               {t("chartEditor:preset")}
@@ -738,7 +764,7 @@ export function ChartEditor({ value, onApply, onCancel, documentPath, documentCo
         <button
           type="button"
           onClick={apply}
-          disabled={draftError !== null || assetBusy}
+          disabled={draftError !== null || assetBusy || pendingType !== null}
           className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground hover:opacity-90 disabled:opacity-50"
         >
           {t("chartEditor:apply")}
