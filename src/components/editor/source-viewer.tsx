@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import { ExternalLink, Download, WrapText, Copy, Check, Save, Code2, FileCode, Eye } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ViewerToolbar } from "@/components/layout/viewer-toolbar";
@@ -9,6 +9,8 @@ import { HtmlHighlighter } from "./html-highlighter";
 import Editor, { loader } from "@monaco-editor/react";
 import { useTheme } from "@/components/theme-provider";
 import { useEditorSettings } from "@/hooks/use-editor-settings";
+import { ResolvedChartView } from "@/components/charts/resolved-chart";
+import { parseChartSource } from "@/lib/charts/parse";
 
 if (typeof window !== "undefined") {
   loader.config({ paths: { vs: "/monaco/vs" } });
@@ -55,6 +57,7 @@ export function SourceViewer({ path }: SourceViewerProps) {
   const settings = useEditorSettings();
   const filename = path.split("/").pop() || path;
   const isHtml = filename.toLowerCase().endsWith(".html");
+  const isChart = filename.toLowerCase().endsWith(".chart.json");
 
   const [content, setContent] = useState<string | null>(null);
   const [rawText, setRawText] = useState("");
@@ -69,6 +72,10 @@ export function SourceViewer({ path }: SourceViewerProps) {
 
   const assetUrl = `/api/assets/${path.split("/").map(encodeURIComponent).join("/")}`;
   const language = detectLanguage(filename);
+  const chartPreview = useMemo(
+    () => isChart && !sourceMode ? parseChartSource(rawText) : null,
+    [isChart, sourceMode, rawText],
+  );
 
   const editorTheme = settings.theme === "app"
     ? (resolvedTheme === "dark" ? "vs-dark" : "light")
@@ -125,7 +132,7 @@ export function SourceViewer({ path }: SourceViewerProps) {
       setSourceMode(false);
       return;
     }
-    setRawText(content || "");
+    if (!isChart) setRawText(content || "");
     setSourceMode(true);
   };
 
@@ -138,7 +145,7 @@ export function SourceViewer({ path }: SourceViewerProps) {
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
-      <ViewerToolbar path={path} badge={formatBadge(filename)} sublabel={language || undefined}>
+      <ViewerToolbar path={path} badge={isChart ? "CHART" : formatBadge(filename)} sublabel={language || undefined}>
         {dirty && (
           <Button
             variant="ghost"
@@ -253,7 +260,7 @@ export function SourceViewer({ path }: SourceViewerProps) {
               <Code2 className="h-3 w-3" />
               {sourceMode ? "Preview" : "Edit"}
             </button>
-            {!sourceMode && (
+            {!sourceMode && !isChart && (
               <Button
                 variant="ghost"
                 size="sm"
@@ -403,6 +410,25 @@ export function SourceViewer({ path }: SourceViewerProps) {
                 automaticLayout: true,
               }}
             />
+          </div>
+        ) : chartPreview ? (
+          <div className="flex-1 min-h-0 overflow-auto p-4">
+            {chartPreview.ok ? (
+              <ResolvedChartView
+                input={chartPreview.value}
+                documentPath={path}
+                theme={resolvedTheme ?? "light"}
+              />
+            ) : (
+              <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+                <p>{t("chartEditor:invalidSource")}</p>
+                <ul className="mt-1 list-disc pl-4">
+                  {chartPreview.errors.map((error, index) => (
+                    <li key={index}>{error.path ? `${error.path}: ` : ""}{error.message}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         ) : (
           <div className="relative h-full min-h-0 overflow-hidden p-0">
