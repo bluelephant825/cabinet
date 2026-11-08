@@ -7,7 +7,7 @@ const { MakerZIP } = require("@electron-forge/maker-zip");
 const { MakerDMG } = require("@electron-forge/maker-dmg");
 const { MakerSquirrel } = require("@electron-forge/maker-squirrel");
 const { AutoUnpackNativesPlugin } = require("@electron-forge/plugin-auto-unpack-natives");
-const { PublisherGithub } = require("@electron-forge/publisher-github");
+const { PublisherGitHub } = require("@electron-forge/publisher-github");
 
 const PACKAGER_IGNORE = [
   /^\/\.git(?:\/|$)/,
@@ -96,9 +96,8 @@ async function pruneLocaleDirectory(resourceDir) {
   );
 }
 
-function codesignNativeBinaries(buildPath, electronVersion, platform, arch, done) {
+function codesignNativeBinaries({ buildPath, platform }) {
   if (platform !== "darwin" || process.env.APPLE_ID) {
-    done();
     return;
   }
 
@@ -124,37 +123,30 @@ function codesignNativeBinaries(buildPath, electronVersion, platform, arch, done
   try {
     execFileSync("codesign", ["--force", "--deep", "--sign", "-", appPath]);
   } catch {}
-
-  done();
 }
 
-function pruneMacLocales(buildPath, electronVersion, platform, arch, done) {
-  void (async () => {
-    if (platform !== "darwin" || process.env.APPLE_ID) {
-      done();
-      return;
-    }
+async function pruneMacLocales({ buildPath, platform }) {
+  if (platform !== "darwin" || process.env.APPLE_ID) {
+    return;
+  }
 
-    const appBundles = await collectAppBundles(buildPath);
-    await Promise.all(
-      appBundles.flatMap((appPath) => [
-        pruneLocaleDirectory(path.join(appPath, "Contents", "Resources")),
-        pruneLocaleDirectory(
-          path.join(
-            appPath,
-            "Contents",
-            "Frameworks",
-            "Electron Framework.framework",
-            "Versions",
-            "A",
-            "Resources"
-          )
-        ),
-      ])
-    );
-
-    done();
-  })().catch(done);
+  const appBundles = await collectAppBundles(buildPath);
+  await Promise.all(
+    appBundles.flatMap((appPath) => [
+      pruneLocaleDirectory(path.join(appPath, "Contents", "Resources")),
+      pruneLocaleDirectory(
+        path.join(
+          appPath,
+          "Contents",
+          "Frameworks",
+          "Electron Framework.framework",
+          "Versions",
+          "A",
+          "Resources"
+        )
+      ),
+    ])
+  );
 }
 
 module.exports = {
@@ -220,7 +212,7 @@ module.exports = {
   ],
   plugins: [new AutoUnpackNativesPlugin({})],
   publishers: [
-    new PublisherGithub({
+    new PublisherGitHub({
       repository: {
         owner: "cabinetai",
         name: "cabinet",

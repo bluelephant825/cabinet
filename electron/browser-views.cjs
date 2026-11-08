@@ -29,6 +29,7 @@ const {
   session,
   shell,
   ipcMain,
+  clipboard,
 } = require("electron");
 
 const BROWSER_VIEW_PARTITION = "persist:cabinet-browser";
@@ -37,6 +38,8 @@ const BROWSER_VIEW_PARTITION = "persist:cabinet-browser";
 let getMainWindow = () => null;
 let getBaseAppUrl = () => null;
 let isDev = false;
+// webContents of the live toast window; gates the toast-copy IPC below.
+let toastWebContents = null;
 
 const browserViews = new Map();
 let nextBrowserViewId = 1;
@@ -679,6 +682,16 @@ function registerHandlers() {
       }
     } catch {}
   });
+
+  // Copy the toast message from the main process — Electron 42 removed
+  // `clipboard` from renderers, and the data: URL toast is not a secure
+  // context for navigator.clipboard either.
+  ipcMain.on("cabinet:toast-copy", (event, message) => {
+    if (!toastWebContents || event.sender !== toastWebContents) return;
+    try {
+      clipboard.writeText(String(message ?? ""));
+    } catch {}
+  });
 }
 
 /**
@@ -763,7 +776,7 @@ function showNativeToast(win, { kind, message, durationMs }) {
   </div>
   <script>
     document.querySelector('.copy-btn').addEventListener('click', () => {
-      try { require('electron').clipboard.writeText(${JSON.stringify(String(message))}); } catch(e) {}
+      try { require('electron').ipcRenderer.send('cabinet:toast-copy', ${JSON.stringify(String(message))}); } catch(e) {}
       var btn = document.querySelector('.copy-btn');
       btn.classList.add('copied');
       setTimeout(function() { btn.classList.remove('copied'); }, 1500);
@@ -801,6 +814,12 @@ function showNativeToast(win, { kind, message, durationMs }) {
       nodeIntegration: true,
       contextIsolation: false,
     },
+  });
+
+  const toastContents = toastWin.webContents;
+  toastWebContents = toastContents;
+  toastContents.once("destroyed", () => {
+    if (toastWebContents === toastContents) toastWebContents = null;
   });
 
   toastWin.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
