@@ -9,8 +9,8 @@ const DocxEditorFrame = dynamic(
   () => import("@/components/editor/documents/docx-editor-frame"),
   { ssr: false },
 );
-const PdfEditorFrame = dynamic(
-  () => import("@/components/editor/documents/pdf-editor-frame"),
+const PdfFrame = dynamic(
+  () => import("@/components/editor/documents/pdf-frame"),
   { ssr: false },
 );
 const XlsxSpikeFrame = dynamic(
@@ -39,7 +39,7 @@ export default function DocumentEditorPage() {
       <link rel="stylesheet" href="/document-editor/fonts/fonts.css" />
       <link rel="stylesheet" href="/document-editor/tokens.css" />
       {format === "pdf" ? (
-        <PdfEditorFrame />
+        <PdfFrame />
       ) : format === "xlsx" ? (
         <XlsxSpikeFrame />
       ) : format === "pptx" ? (

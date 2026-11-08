@@ -2371,12 +2371,14 @@
     "unsaved": "Unsaved changes"
   },
   "pdfEditor": {
+    "backToViewer": "Back to viewer",
     "bold": "Bold",
     "cancel": "Cancel",
     "convertHint": "Convert to Word for larger changes.",
     "deleteImage": "Delete",
     "dismissHint": "Dismiss hint",
     "done": "Done",
+    "editContent": "Edit content",
     "font": "Font",
     "fontSize": "Size",
     "hintImages": "Images mode is on — click an image to move, resize, replace, or delete it.",

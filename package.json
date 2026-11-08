@@ -49,6 +49,7 @@
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
     "@embedpdf/pdfium": "^2.15.0",
+    "@embedpdf/viewer-react": "3.0.0",
     "@emoji-mart/data": "^1.2.1",
     "@excalidraw/excalidraw": "^0.18.1",
     "@google/model-viewer": "^4.3.1",

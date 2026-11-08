@@ -208,7 +208,7 @@ function rectsOverlap(a: readonly number[], b: readonly number[]): number {
   return w > 0 && h > 0 ? w * h : 0;
 }
 
-export default function PdfEditorFrame() {
+export default function PdfEditorFrame({ onExit }: { onExit?: () => void } = {}) {
   const { t } = useLocale();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const imageFileRef = useRef<HTMLInputElement | null>(null);
@@ -1166,6 +1166,19 @@ export default function PdfEditorFrame() {
       )}
       <div className="pdf-frame-toolbar">
         <div className="pdf-frame-tools">
+          {onExit && (
+            <button
+              type="button"
+              onClick={() => {
+                void doSaveRef
+                  .current("flush")
+                  .then(() => onExit())
+                  .catch((e: Error) => sendState({ error: e.message }));
+              }}
+            >
+              {t("pdfEditor:backToViewer")}
+            </button>
+          )}
           <button
             type="button"
             className={tool === "select" ? "active" : ""}

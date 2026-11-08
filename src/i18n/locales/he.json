@@ -2320,12 +2320,14 @@
     "tpVAlignTop": ""
   },
   "pdfEditor": {
+    "backToViewer": "",
     "bold": "",
     "cancel": "",
     "convertHint": "",
     "deleteImage": "",
     "dismissHint": "",
     "done": "",
+    "editContent": "",
     "font": "",
     "fontSize": "",
     "hintImages": "",

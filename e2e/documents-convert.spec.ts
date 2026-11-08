@@ -67,10 +67,10 @@ async function openDocument(page: Page, name: string) {
 test("pdf → convert to Word → opens in the DOCX editor", async ({ page }) => {
   await openDocument(page, "convertme.pdf");
 
-  // Wait for the PDF viewer/editor to mount, then open the convert dialog.
+  // Wait for the EmbedPDF viewer to mount, then open the convert dialog.
   const pdfFrame = page.frameLocator('iframe[title="Document editor"]');
-  await expect(pdfFrame.locator(".pdf-page canvas").first()).toBeVisible({
-    timeout: 45_000,
+  await expect(pdfFrame.locator("embedpdf-viewer img").first()).toBeVisible({
+    timeout: 60_000,
   });
   await page.getByRole("button", { name: "Convert", exact: true }).click();
   await page.getByRole("menuitem", { name: "Convert to Word" }).click();
@@ -101,8 +101,8 @@ test("pdf → convert to Markdown → opens in the Markdown editor", async ({ pa
   await openDocument(page, "markpdf.pdf");
 
   const pdfFrame = page.frameLocator('iframe[title="Document editor"]');
-  await expect(pdfFrame.locator(".pdf-page canvas").first()).toBeVisible({
-    timeout: 45_000,
+  await expect(pdfFrame.locator("embedpdf-viewer img").first()).toBeVisible({
+    timeout: 60_000,
   });
   await page.getByRole("button", { name: "Convert", exact: true }).click();
   await page.getByRole("menuitem", { name: "Convert to Markdown" }).click();

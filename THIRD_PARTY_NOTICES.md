@@ -25,6 +25,8 @@ GenOffice NOTICE text:
 | `takumi-pdf` | MIT OR Apache-2.0 | PDFCN renderer (wasm) |
 | `@takumi-rs/helpers` | MIT | takumi helpers |
 | `@embedpdf/pdfium` | MIT (bundles PDFium, BSD-style — see `LICENSE.pdfium` in the package) | PDF read/edit engine (wasm) |
+| `@embedpdf/viewer-react` (+ `@embedpdf/*` viewer/engine packages) | Apache-2.0 | in-app PDF viewer and annotator (PDFium wasm emitted into `.next/static`, served by Next) |
+| `@embedpdf/default-signature-fonts` | SIL Open Font License 1.1 | typed-signature fonts inside the EmbedPDF viewer |
 | `harfbuzzjs` | MIT (HarfBuzz, ISC-style) | font subsetting (wasm) |
 | `pdfjs-dist` (PDF.js) | Apache-2.0 | in-app PDF rendering |
 | `pdf-lib` | MIT | PDF inspection in tests/tools |

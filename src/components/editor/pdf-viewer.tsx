@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useEffect, useState } from "react";
 import { FilePenLine } from "lucide-react";
 import { OfficeChrome } from "./office/office-chrome";
@@ -49,8 +50,10 @@ interface PdfViewerProps {
   title: string;
 }
 
-/** Browser-native PDF render — the fallback when editing is unavailable. */
-function BrowserPdfFallback({ path, title, reason }: { path: string; title: string; reason?: string }) {
+const PdfEmbedView = dynamic(() => import("./documents/pdf-embed-view"), { ssr: false });
+
+/** Read-only EmbedPDF render — the fallback when editing is unavailable. */
+function BrowserPdfFallback({ path, reason }: { path: string; reason?: string }) {
   const pdfSrc = `/api/assets/${path}`;
   return (
     <div className="flex-1 min-h-0 flex flex-col">
@@ -59,7 +62,7 @@ function BrowserPdfFallback({ path, title, reason }: { path: string; title: stri
           {reason}
         </div>
       )}
-      <iframe src={pdfSrc} className="flex-1 w-full border-0" title={title} />
+      <PdfEmbedView src={pdfSrc} />
     </div>
   );
 }
@@ -110,7 +113,7 @@ export function PdfViewer({ path, title }: PdfViewerProps) {
           path={path}
           onStatus={setStatus}
           fallback={(reason) => (
-            <BrowserPdfFallback path={path} title={title} reason={reason} />
+            <BrowserPdfFallback path={path} reason={reason} />
           )}
         />
       </div>

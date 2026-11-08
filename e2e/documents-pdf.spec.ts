@@ -1,5 +1,5 @@
 import { test, expect, type Page, type FrameLocator } from "@playwright/test";
-import { PDFDocument, StandardFonts } from "pdf-lib";
+import { PDFArray, PDFDocument, PDFName, StandardFonts } from "pdf-lib";
 
 import { bootCabinet, type CabinetInstance } from "../test/support/harness";
 
@@ -40,7 +40,8 @@ async function putDocument(pathname: string, bytes: Buffer, baseRevision?: strin
   });
 }
 
-async function openPdf(page: Page, pathname: string): Promise<FrameLocator> {
+/** Open the PDF and stay in the default EmbedPDF viewer surface. */
+async function openPdfViewer(page: Page, pathname: string): Promise<FrameLocator> {
   await page.addInitScript(() => {
     window.localStorage.setItem("cabinet.dataDirConfirmed", "silent");
     window.localStorage.setItem("cabinet.wizard-done", "1");
@@ -50,8 +51,17 @@ async function openPdf(page: Page, pathname: string): Promise<FrameLocator> {
   const stem = pathname.replace(/\.[^.]+$/, "");
   await page.getByRole("button", { name: stem, exact: true }).first().click();
   const frame = page.frameLocator('iframe[title="Document editor"]');
-  // `ready` is a bridge message — rendered page canvases are its observable
-  // side effect.
+  // `ready` is a bridge message — the rendered EmbedPDF canvas is its
+  // observable side effect.
+  // EmbedPDF v3 renders pages as tiled <img> elements inside the shadow DOM.
+  await expect(frame.locator("embedpdf-viewer img").first()).toBeVisible({ timeout: 60_000 });
+  return frame;
+}
+
+/** Open the PDF and switch into the GenOffice "Edit content" mode. */
+async function openPdf(page: Page, pathname: string): Promise<FrameLocator> {
+  const frame = await openPdfViewer(page, pathname);
+  await frame.getByRole("button", { name: "Edit content" }).click();
   await expect(frame.locator(".pdf-page canvas").first()).toBeVisible({ timeout: 45_000 });
   return frame;
 }
@@ -386,4 +396,79 @@ test("unmatchable pending edit surfaces diagnostics and keeps edits pending", as
 
   // Pending edits are kept, not dropped.
   await expect(frame.locator(".pdf-textedit-preview").first()).toBeVisible();
+});
+
+test("embedpdf shape annotation saves to the document on disk", async ({ page, request }) => {
+  const res = await putDocument("annotate.pdf", await makePdf("Annotate me"));
+  expect(res.ok).toBe(true);
+
+  const frame = await openPdfViewer(page, "annotate.pdf");
+
+  // Draw a rectangle: Shapes mode, Rectangle tool, drag on the page. The
+  // page tiles sit centered inside the viewer element.
+  await frame.getByRole("button", { name: "Shapes" }).click();
+  await frame.getByRole("button", { name: "Rectangle" }).click();
+  const viewer = frame.locator("embedpdf-viewer");
+  const box = await viewer.boundingBox();
+  if (!box) throw new Error("embedpdf viewer has no box");
+  await page.mouse.move(box.x + 150, box.y + 150);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 400, box.y + 350, { steps: 10 });
+  await page.waitForTimeout(300);
+  await page.mouse.up();
+  // Let the annotation plugin commit the shape into the document model
+  // before download() snapshots the bytes for the save.
+  await page.waitForTimeout(1500);
+
+  await expect(page.getByText("Unsaved changes")).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+s" : "Control+s");
+  await expect(page.getByText("Unsaved changes")).toBeHidden({ timeout: 30_000 });
+  // A change committed mid-save triggers a follow-up save; wait for the
+  // cycle to fully settle before reading the file.
+  await expect(page.getByText("Saving")).toBeHidden({ timeout: 30_000 });
+  await page.waitForTimeout(500);
+
+  // The committed bytes carry a real annotation on page 1.
+  const saved = await request.get(`${cabinet.appUrl}/api/documents/asset?path=annotate.pdf`);
+  expect(saved.ok()).toBe(true);
+  const pdf = await PDFDocument.load(await saved.body());
+  const annots = pdf.getPage(0).node.lookup(PDFName.of("Annots"));
+  const count = annots instanceof PDFArray ? annots.size() : annots ? 1 : 0;
+  expect(count, "page 1 has no /Annots entries").toBeGreaterThan(0);
+});
+
+test("edit content round trip flushes on the way back to the viewer", async ({
+  page,
+  request,
+}) => {
+  const res = await putDocument("roundtrip.pdf", await makePdf("Roundtrip base line"));
+  expect(res.ok).toBe(true);
+
+  // openPdf already sits in "Edit content" mode.
+  const frame = await openPdf(page, "roundtrip.pdf");
+  await enableEditText(frame, page);
+  await clickFirstTextLine(frame, page);
+  const input = frame.locator(".pdf-textedit-input").first();
+  await expect(input).toBeVisible({ timeout: 10_000 });
+  await input.fill("Roundtrip EDITED line");
+  await frame.locator(".pdf-frame-toolbar").click();
+  await expect(page.getByText("Unsaved changes")).toBeVisible();
+
+  // Back to viewer flushes the GenOffice save first, then remounts EmbedPDF.
+  await frame.getByRole("button", { name: "Back to viewer" }).click();
+  await expect(page.getByText("Unsaved changes")).toBeHidden({ timeout: 30_000 });
+  await expect(frame.locator("embedpdf-viewer img").first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText("Unsaved changes")).toBeHidden();
+
+  // The committed text made it into the file.
+  const inspected = await (
+    await request.post(`${cabinet.appUrl}/api/documents/inspect`, {
+      data: { virtualPath: "roundtrip.pdf" },
+    })
+  ).json();
+  const allText = inspected.pages
+    .flatMap((p: { textLines: { text: string }[] }) => p.textLines)
+    .map((l: { text: string }) => l.text)
+    .join("\n");
+  expect(allText).toContain("EDITED");
 });
