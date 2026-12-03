@@ -19,6 +19,8 @@
 
 # production
 /build
+# MyST (mystmd) generated build/cache residue
+/_build/
 
 # misc
 .DS_Store
@@ -53,8 +55,9 @@ next-env.d.ts
 /data-backup-*/
 /data copy/
 
-# claude code
+# claude code / devin local agent state
 .claude/
+.devin/
 
 # cabinetai CLI
 cabinetai/dist/
