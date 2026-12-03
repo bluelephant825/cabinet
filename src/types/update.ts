@@ -1,8 +1,6 @@
 export type InstallKind =
   | "source-managed"
   | "source-custom"
-  | "electron-macos"
-  | "electron-windows"
   | "chromium-macos"
   | "chromium-windows";
 
@@ -40,18 +38,6 @@ export interface ReleaseManifest {
   createCabinetVersion?: string;
   cabinetaiPackage?: string;
   cabinetaiVersion?: string;
-  electron?: {
-    macos?: {
-      zipAssetName?: string;
-      dmgAssetName?: string;
-    };
-    windows?: {
-      zipAssetName?: string;
-      setupExeAssetName?: string;
-      nupkgAssetName?: string;
-      releasesAssetName?: string;
-    };
-  };
 }
 
 export interface InstallMetadata {

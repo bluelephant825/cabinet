@@ -25,7 +25,7 @@ const stagedNodePtyDir = path.join(stagedNativeDir, "node-pty");
 const tracedNodeModulesDir = path.join(standaloneDir, ".next", "node_modules");
 const stagedSeedDir = path.join(standaloneDir, ".seed");
 const targetPlatform =
-  process.env.CABINET_ELECTRON_TARGET_PLATFORM ||
+  process.env.CABINET_TARGET_PLATFORM ||
   process.env.npm_config_platform ||
   process.argv.find((arg) => arg.startsWith("--platform="))?.split("=", 2)[1] ||
   process.platform;
@@ -44,7 +44,6 @@ const STANDALONE_PRUNE_PATHS = [
   "cli",
   "coverage",
   "data",
-  "electron",
   "out",
   "scripts",
   "src",
@@ -62,7 +61,6 @@ const STANDALONE_PRUNE_PATHS = [
   "README.md",
   "components.json",
   "eslint.config.mjs",
-  "forge.config.cjs",
   "next-env.d.ts",
   "next.config.ts",
   "package-lock.json",
@@ -111,8 +109,8 @@ async function removePath(targetPath) {
 }
 
 // After we delete a traced module's real dir (e.g. node-pty), Next's hashed
-// dedup symlink to it dangles, and electron-packager crashes stat-ing the dead
-// link. Sweep any now-dangling symlinks in the traced node_modules dir.
+// dedup symlink to it dangles, and packaging crashes stat-ing the dead link.
+// Sweep any now-dangling symlinks in the traced node_modules dir.
 async function removeDanglingTracedSymlinks(dir) {
   let entries;
   try {
@@ -208,9 +206,9 @@ async function bundleDaemon() {
     external: ["better-sqlite3", "node-pty", "takumi-pdf", "@takumi-rs/helpers", "@embedpdf/pdfium", "harfbuzzjs", "zod", ...CHART_WORKER_EXTERNALS],
     // CJS bundles emit `var import_meta = {}; import_meta.url` which is
     // undefined at runtime. createRequire(undefined) and fileURLToPath(undefined)
-    // both crash the daemon at startup (v0.4.0/v0.4.1 Electron bug). Polyfill
-    // by declaring a top-level helper in a banner and rewriting all
-    // `import.meta.url` references to point at it.
+    // both crash the daemon at startup. Polyfill by declaring a top-level
+    // helper in a banner and rewriting all `import.meta.url` references to
+    // point at it.
     banner: {
       js: "var __cabinet_self_url = require('url').pathToFileURL(__filename).href;",
     },
@@ -334,10 +332,10 @@ async function stageDaemonRuntime() {
   );
 
   // Stage node-pty into .native/ (NOT node_modules/) so it ships inside the
-  // app bundle but is not resolvable by require(). On macOS main.cjs copies it
-  // to userData for Gatekeeper; on Windows/Linux the packaged .native directory
-  // is used directly via NODE_PATH — also how the zero-install standalone
-  // bundle resolves it, with no npm install.
+  // app bundle but is not resolvable by require(). On macOS cabinet-launcher.cjs
+  // copies it to userData for Gatekeeper; on Windows/Linux the packaged .native
+  // directory is used directly via NODE_PATH — also how the zero-install
+  // standalone bundle resolves it, with no npm install.
   await Promise.all([
     copyDirectory(path.join(rootNodePtyDir, "lib"), path.join(stagedNodePtyDir, "lib")),
     copyFile(path.join(rootNodePtyDir, "package.json"), path.join(stagedNodePtyDir, "package.json")),
@@ -440,9 +438,9 @@ async function main() {
     stdio: "inherit",
     env: {
       ...process.env,
-      CABINET_ELECTRON_TARGET_PLATFORM: targetPlatform,
-      CABINET_ELECTRON_TARGET_ARCH:
-        process.env.CABINET_ELECTRON_TARGET_ARCH || process.env.npm_config_arch || process.arch,
+      CABINET_TARGET_PLATFORM: targetPlatform,
+      CABINET_TARGET_ARCH:
+        process.env.CABINET_TARGET_ARCH || process.env.npm_config_arch || process.arch,
     },
   });
   execFileSync(process.execPath, [path.join(projectRoot, "scripts", "stage-genoffice-cli.mjs")], {

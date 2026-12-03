@@ -25,7 +25,7 @@
  *     [--out /path/to/Cabinet.app] \
  *     [--no-build]
  *
- * By default this runs `npm run build` + `npm run electron:prep` first so the
+ * By default this runs `npm run build` + `npm run package:prep` first so the
  * staged .next/standalone tree always matches the current sources — a stale
  * standalone silently ships an outdated daemon (host-mode args and all).
  * --no-build skips that for iteration when the tree is already current.
@@ -98,7 +98,7 @@ function plistDelete(plist, key) {
 if (!skipBuild) {
   console.log("==> building Next standalone + daemon bundle");
   sh("npm", ["run", "build"]);
-  sh("npm", ["run", "electron:prep"]);
+  sh("npm", ["run", "package:prep"]);
 }
 
 // --- verify inputs ----------------------------------------------------------
@@ -113,7 +113,7 @@ for (const rel of [
   join("bin", "node"),
 ]) {
   if (!existsSync(join(standalone, rel))) {
-    die(`standalone tree missing ${rel} — run npm run build && npm run electron:prep`);
+    die(`standalone tree missing ${rel} — run npm run build && npm run package:prep`);
   }
 }
 // Staleness guard: the packaged daemon must understand browser host mode.
@@ -124,7 +124,7 @@ if (!daemonBundle.includes("cabinet-ui-url")) {
   die("staged cabinet-daemon.cjs lacks host-mode support — the standalone build is stale; drop --no-build");
 }
 if (!existsSync(join(standalone, ".native", "node-pty"))) {
-  die("standalone tree missing .native/node-pty — run npm run electron:prep");
+  die("standalone tree missing .native/node-pty — run npm run package:prep");
 }
 
 // --- assemble ---------------------------------------------------------------
@@ -244,8 +244,6 @@ for (const entry of readdirSync(stagedApp, { recursive: true, withFileTypes: tru
   }
 }
 
-// resources/ — not electron/: the icon belongs to the packaged app, and the
-// electron shell is slated for removal.
 const icon = join(projectRoot, "resources", "icons", "cabinet-icon.icns");
 if (existsSync(icon)) {
   cpSync(icon, join(contents, "Resources", "cabinet-icon.icns"));

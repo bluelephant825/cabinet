@@ -22,7 +22,6 @@ import {
   Tags,
   Trash2,
   X,
-  Bug,
 } from "lucide-react";
 import type { IconNode } from "lucide-react";
 import {
@@ -59,12 +58,8 @@ import {
 } from "@/lib/browser/sidecar-client";
 import {
   getHost,
-  type ElectronHostExtras,
-  type HostBookmarkMenuItem,
   type HostContentBounds,
   type HostExclusion,
-  type HostRect,
-  type HostWindowGeometry,
 } from "@/lib/host";
 
 type ThreeJsEditorWindow = Window & {
@@ -134,25 +129,6 @@ function normalizeBookmarkUrl(value: string): string {
   if (!trimmed) return "about:blank";
   if (/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(trimmed) || trimmed.startsWith("//")) return trimmed;
   return `https://${trimmed}`;
-}
-
-function toBridgeBookmarkMenuItems(nodes: BookmarkNode[]): HostBookmarkMenuItem[] {
-  return normalizeBookmarkNodes(nodes).map((node) => {
-    if (node.type === "folder") {
-      return {
-        id: node.id,
-        name: node.name,
-        type: "folder",
-        children: toBridgeBookmarkMenuItems(node.children),
-      };
-    }
-    return {
-      id: node.id,
-      name: node.name,
-      type: "url",
-      url: node.url,
-    };
-  });
 }
 
 const TAG_CLOUD_DATA_URL_PREFIX = "data:text/html;cabinet-tag-cloud=1;charset=utf-8,";
@@ -623,13 +599,8 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
   const { t } = useLocale();
   const host = getHost();
   // The chromium fork hosts the app inside the browser window itself: real
-  // tabs are positioned in-window via host.layout, and there is no
-  // WebContentsView, geometry feed, or second window to keep in sync.
+  // tabs are positioned in-window via host.layout.
   const isChromiumHost = host.kind === "chromium";
-  // Electron-only extras (WebContentsView surface + window geometry feed),
-  // absent on chromium and web; every use below stays behind browserMode or
-  // method-presence guards, so the empty partial is never exercised there.
-  const bridge: Partial<ElectronHostExtras> = host.electron ?? {};
   const url = useAppStore((s) => s.browseUrl);
   const setAppMode = useAppStore((s) => s.setAppMode);
   const navigationRequest = useAppStore((s) => s.browseNavigationRequest);
@@ -639,13 +610,6 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
   const selectedPath = useTreeStore((s) => s.selectedPath);
   const initialSessionRef = useRef<BrowserSessionState>(loadBrowserSessionState());
   const [addressValue, setAddressValue] = useState(toAddressBarValue(url ?? initialSessionRef.current.url ?? ""));
-  const [browserMode, setBrowserMode] = useState<"initializing" | "electron" | "iframe">(
-    // Only the electron host exposes the WebContentsView surface; on
-    // chromium the native engine is the iframe (external pages become real
-    // in-window tabs via host.layout) and web was always iframe.
-    () => (host.electron ? "initializing" : "iframe"),
-  );
-  const [initAttempt, setInitAttempt] = useState(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const bookmarksMenuRef = useRef<HTMLDivElement | null>(null);
   const bookmarksTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -656,12 +620,8 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
   const iframeHistoryRef = useRef<string[]>(initialSessionRef.current.history);
   const iframeHistoryIndexRef = useRef<number>(initialSessionRef.current.index);
   const iframeNavActionRef = useRef<"back" | "forward" | null>(null);
-  const suppressNextElectronLoadRef = useRef(false);
   const [iframeReloadKey, setIframeReloadKey] = useState(0);
-  const viewIdRef = useRef<string | null>(null);
-  const updateBoundsRef = useRef<() => void>(() => {});
   const [iframeFailure, setIframeFailure] = useState<string | null>(null);
-  const [electronFailure, setElectronFailure] = useState<string | null>(null);
   const [iframePolicyBlocked, setIframePolicyBlocked] = useState(false);
   const [bookmarks, setBookmarks] = useState<BookmarkFile | null>(null);
   const [bookmarksLoading, setBookmarksLoading] = useState(false);
@@ -694,7 +654,6 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
   // ----- Cabinet Browser sidecar -----
   const [sidecarStatus, setSidecarStatus] = useState<SidecarStatus | null>(null);
   const [sidecarStatusLoaded, setSidecarStatusLoaded] = useState(false);
-  const [preferNative, setPreferNative] = useState(false);
   const [sidecarFailedUrl, setSidecarFailedUrl] = useState<string | null>(null);
   const [sidecarTabs, setSidecarTabs] = useState<SidecarTab[]>([]);
   const sidecarPaneRef = useRef<HTMLDivElement | null>(null);
@@ -714,29 +673,19 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
   // Last url we sent openTab() for while the browser was not yet running, so a
   // status flicker cannot fire the lazy launch twice for the same url.
   const pendingSidecarOpenRef = useRef<string | null>(null);
-  // Pending "park the sidecar window" timeout from the init effect cleanup.
-  // React StrictMode mounts, cleans up, and remounts in dev, and the daemon's
-  // macOS hide is applied seconds late — an unparked hide can then land after
-  // the remount's visible:true and hide Chromium while the user is browsing.
-  // Deferring the park lets a remount cancel it.
+  // Pending "park the sidecar window" timeout from the unmount cleanup.
+  // Deferring the park lets a dev StrictMode remount cancel it instead of
+  // hiding Chromium mid-browse.
   const sidecarParkTimerRef = useRef<number | null>(null);
-  const windowGeometryRef = useRef<HostWindowGeometry | null>(null);
   const boundsThrottleRef = useRef<number | null>(null);
   const fitWidthTimersRef = useRef<number[]>([]);
   const boundsTrailingRef = useRef(false);
-  const isDialogOpenRef = useRef(false);
   sidecarStatusRef.current = sidecarStatus;
   sidecarTabsRef.current = sidecarTabs;
 
-  // The floating sidecar window — and its own tab strip as the UI — exists
-  // only on the electron host. On web the strip below is the controller,
-  // and on chromium the fork hides its native tabstrip for shell-hosted
-  // tabs, so the in-app strip is needed there too.
-  const isDesktopBridge = host.kind === "electron";
   const activeEngine: "sidecar" | "native" =
     (isSidecarUrl(url) || sidecarTabs.some((tab) => tab.active && tab.url === url)) &&
     sidecarStatus?.eligible === true &&
-    !preferNative &&
     sidecarFailedUrl !== url
       ? "sidecar"
       : "native";
@@ -844,12 +793,10 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
   };
 
   const resolveCurrentPageTitle = async (currentUrl: string): Promise<string> => {
-    if (browserMode === "iframe") {
-      try {
-        const iframeTitle = iframeRef.current?.contentDocument?.title?.trim();
-        if (iframeTitle) return iframeTitle;
-      } catch {}
-    }
+    try {
+      const iframeTitle = iframeRef.current?.contentDocument?.title?.trim();
+      if (iframeTitle) return iframeTitle;
+    } catch {}
     try {
       const response = await fetch("/api/browser/bookmarks", {
         method: "POST",
@@ -959,57 +906,6 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
     setAddressValue(toAddressBarValue(node.url));
   };
 
-  const setElectronOverlayVisibility = async (visible: boolean) => {
-    if (browserMode !== "electron") return;
-    const viewId = viewIdRef.current;
-    const setBrowserViewVisible = bridge.setBrowserViewVisible;
-    if (!viewId || !setBrowserViewVisible) return;
-    try {
-      const result = await setBrowserViewVisible(viewId, visible);
-      if (visible) {
-        updateBoundsRef.current();
-      }
-      if (visible && !result?.ok) {
-        setInitAttempt((value) => value + 1);
-      }
-    } catch {
-      if (visible) {
-        setInitAttempt((value) => value + 1);
-      }
-    }
-  };
-
-  const openBookmarksNativeMenu = async () => {
-    const trigger = bookmarksTriggerRef.current;
-    if (!trigger) return;
-    const showBrowserBookmarksMenu = bridge.showBrowserBookmarksMenu;
-    if (!showBrowserBookmarksMenu) {
-      setBookmarksMenuOpen((open) => !open);
-      return;
-    }
-    if (!bookmarks) {
-      return;
-    }
-
-    const rect = trigger.getBoundingClientRect();
-    const x = Math.max(0, Math.round(rect.right - 4));
-    const y = Math.max(0, Math.round(rect.bottom + 6));
-    const items = toBridgeBookmarkMenuItems([
-      ...bookmarks.roots.bookmark_bar.children,
-      ...bookmarks.roots.other.children,
-    ]);
-
-    const result = await showBrowserBookmarksMenu({ x, y, items });
-    if (!result?.ok || result.cancelled) return;
-    if (typeof result.id === "string") {
-      await markBookmarkUsed(result.id);
-    }
-    if (typeof result.url === "string" && result.url.trim().length > 0) {
-      setAppMode("browse", result.url);
-      setAddressValue(toAddressBarValue(result.url));
-    }
-  };
-
   const openTagsCloud = () => {
     const entries = bookmarks
       ? collectBookmarkTagEntries([
@@ -1074,32 +970,11 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
       iframeNavActionRef.current = "back";
       setAppMode("browse", iframeHistoryRef.current[nextIndex] || "about:blank");
     };
-    if (browserMode === "electron") {
-      const viewId = viewIdRef.current;
-      if (viewId && bridge.browserViewGoBack) {
-        iframeNavActionRef.current = "back";
-        void bridge.browserViewGoBack(viewId)
-          .then((result) => {
-            if (result?.ok && !result.skipped) return;
-            iframeNavActionRef.current = null;
-            applyAppHistoryBack();
-          })
-          .catch(() => {
-            iframeNavActionRef.current = null;
-            applyAppHistoryBack();
-          });
-        return;
-      }
-      applyAppHistoryBack();
+    try {
+      iframeRef.current?.contentWindow?.history.back();
       return;
-    }
-    if (browserMode === "iframe") {
-      try {
-        iframeRef.current?.contentWindow?.history.back();
-        return;
-      } catch {
-        applyAppHistoryBack();
-      }
+    } catch {
+      applyAppHistoryBack();
     }
   };
 
@@ -1128,28 +1003,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
       iframeNavActionRef.current = "forward";
       setAppMode("browse", iframeHistoryRef.current[nextIndex] || "about:blank");
     };
-    if (browserMode === "electron") {
-      const viewId = viewIdRef.current;
-      if (viewId && bridge.browserViewGoForward) {
-        iframeNavActionRef.current = "forward";
-        void bridge.browserViewGoForward(viewId)
-          .then((result) => {
-            if (result?.ok && !result.skipped) return;
-            iframeNavActionRef.current = null;
-            applyAppHistoryForward();
-          })
-          .catch(() => {
-            iframeNavActionRef.current = null;
-            applyAppHistoryForward();
-          });
-        return;
-      }
-      applyAppHistoryForward();
-      return;
-    }
-    if (browserMode === "iframe") {
-      applyAppHistoryForward();
-    }
+    applyAppHistoryForward();
   };
 
   const reloadPage = () => {
@@ -1160,65 +1014,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
         return;
       }
     }
-    const applyReloadFallback = () => {
-      setIframeReloadKey((k) => k + 1);
-    };
-    if (browserMode === "electron") {
-      const viewId = viewIdRef.current;
-      if (!viewId) {
-        applyReloadFallback();
-        return;
-      }
-      if (bridge.browserViewReload) {
-        void bridge.browserViewReload(viewId)
-          .then((result) => {
-            if (result?.ok && !result.skipped) return;
-            if (bridge.loadBrowserViewUrl) {
-              void bridge.loadBrowserViewUrl(viewId, "__cabinet_nav_reload__")
-                .then((fallbackResult) => {
-                  if (fallbackResult?.ok && !fallbackResult.skipped) return;
-                  applyReloadFallback();
-                })
-                .catch(() => {
-                  applyReloadFallback();
-                });
-              return;
-            }
-            applyReloadFallback();
-          })
-          .catch(() => {
-            if (bridge.loadBrowserViewUrl) {
-              void bridge.loadBrowserViewUrl(viewId, "__cabinet_nav_reload__")
-                .then((fallbackResult) => {
-                  if (fallbackResult?.ok && !fallbackResult.skipped) return;
-                  applyReloadFallback();
-                })
-                .catch(() => {
-                  applyReloadFallback();
-                });
-              return;
-            }
-            applyReloadFallback();
-          });
-        return;
-      }
-      if (bridge.loadBrowserViewUrl) {
-        void bridge.loadBrowserViewUrl(viewId, "__cabinet_nav_reload__")
-          .then((result) => {
-            if (result?.ok && !result.skipped) return;
-            applyReloadFallback();
-          })
-          .catch(() => {
-            applyReloadFallback();
-          });
-        return;
-      }
-      applyReloadFallback();
-      return;
-    }
-    if (browserMode === "iframe") {
-      applyReloadFallback();
-    }
+    setIframeReloadKey((k) => k + 1);
   };
 
   useEffect(() => {
@@ -1226,117 +1022,14 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
       window.clearTimeout(sidecarParkTimerRef.current);
       sidecarParkTimerRef.current = null;
     }
-    let cancelled = false;
-    let retries = 0;
-    const maxRetries = 20;
-    let retryTimer: number | null = null;
-
-    const cleanup = () => {
-      if (retryTimer !== null) {
-        window.clearTimeout(retryTimer);
-        retryTimer = null;
-      }
-    };
-
-    const failToIframe = () => {
-      setBrowserMode("iframe");
-    };
-
-    const hasElectronBrowserBridge = () => {
-      const bridge: Partial<ElectronHostExtras> = getHost().electron ?? {};
-      return !!bridge.createBrowserView && !!bridge.destroyBrowserView;
-    };
-
-    const attemptInit = () => {
-      if (cancelled) return;
-      const bridge: Partial<ElectronHostExtras> = getHost().electron ?? {};
-      if (!hasElectronBrowserBridge()) {
-        retries += 1;
-        if (retries >= maxRetries) {
-          failToIframe();
-          return;
-        }
-        retryTimer = window.setTimeout(attemptInit, 100);
-        return;
-      }
-      const createBrowserView = bridge.createBrowserView;
-      const destroyBrowserView = bridge.destroyBrowserView;
-      const loadBrowserViewUrl = bridge.loadBrowserViewUrl;
-      if (!createBrowserView || !destroyBrowserView) {
-        failToIframe();
-        return;
-      }
-      void createBrowserView(useAppStore.getState().browseUrl || "about:blank")
-        .then((result) => {
-          if (cancelled) {
-            return result?.viewId ? destroyBrowserView(result.viewId) : undefined;
-          }
-          if (!result?.ok || !result.viewId) {
-            failToIframe();
-            return;
-          }
-          setBrowserMode("electron");
-          setElectronFailure(null);
-          viewIdRef.current = result.viewId;
-          updateBoundsRef.current();
-          const activeUrl = useAppStore.getState().browseUrl || "about:blank";
-          // Sidecar-eligible URLs are routed by the url effect once the
-          // sidecar status is known — skip the initial native load for them.
-          if (loadBrowserViewUrl && !isSidecarUrl(activeUrl)) {
-            void loadBrowserViewUrl(result.viewId, activeUrl)
-              .then((navResult) => {
-                if (!navResult?.ok) {
-                  setElectronFailure(navResult?.primaryError || navResult?.error || "load-failed");
-                }
-              })
-              .catch(() => {
-                setElectronFailure("load-failed");
-              });
-          }
-        })
-        .catch(() => {
-          if (!cancelled) failToIframe();
-        });
-    };
-
-    const existing = viewIdRef.current;
-    if (existing) {
-      const bridge: Partial<ElectronHostExtras> = getHost().electron ?? {};
-      const destroyBrowserView = bridge.destroyBrowserView;
-      const setBrowserViewVisible = bridge.setBrowserViewVisible;
-      viewIdRef.current = null;
-      if (setBrowserViewVisible) {
-        void setBrowserViewVisible(existing, false).catch(() => {});
-      }
-      if (destroyBrowserView) {
-        void destroyBrowserView(existing);
-      }
-    }
-
-    setBrowserMode(hasElectronBrowserBridge() ? "initializing" : "iframe");
-    attemptInit();
 
     return () => {
-      cancelled = true;
-      cleanup();
       const host = getHost();
-      const bridge: Partial<ElectronHostExtras> = host.electron ?? {};
-      const destroyBrowserView = bridge.destroyBrowserView;
-      const setBrowserViewVisible = bridge.setBrowserViewVisible;
-      const current = viewIdRef.current;
-      viewIdRef.current = null;
-      if (current && setBrowserViewVisible) {
-        void setBrowserViewVisible(current, false).catch(() => {});
-      }
-      if (current && destroyBrowserView) {
-        void destroyBrowserView(current);
-      }
       // Leaving browse mode: hide the browser surface if it is up. On the
       // chromium host the tab content shares this window, so dropping the
-      // in-window bounds is enough and no deferred park is needed. On
-      // electron the sidecar window park is deferred so a dev StrictMode
-      // remount (or an initAttempt re-run) cancels it instead of hiding
-      // Chromium mid-browse.
+      // in-window bounds is enough and no deferred park is needed. On web the
+      // sidecar window park is deferred so a dev StrictMode remount cancels it
+      // instead of hiding Chromium mid-browse.
       if (sidecarStatusRef.current?.status === "running") {
         if (host.kind === "chromium") {
           void host.layout.setContentBounds(null).catch(() => {});
@@ -1345,142 +1038,12 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
             sidecarParkTimerRef.current = null;
             if (sidecarStatusRef.current?.status !== "running") return;
             void setSidecarWindowBounds({ visible: false }).catch(() => {});
-            // Hiding Chromium needs Automation permission it may not have;
-            // raising Cabinet above it is permission-free, so do both.
             void host.windows.focus().catch(() => {});
           }, 400);
         }
       }
     };
-  }, [initAttempt]);
-
-  useEffect(() => {
-    const bridge: Partial<ElectronHostExtras> = getHost().electron ?? {};
-    const subscribe = bridge.onBrowserViewLoadFailed;
-    if (!subscribe) return;
-    const unsubscribe = subscribe((payload) => {
-      const activeViewId = viewIdRef.current;
-      if (!activeViewId || payload?.viewId !== activeViewId) return;
-      const detail = [
-        payload?.errorDescription,
-        payload?.validatedUrl,
-        payload?.primaryError,
-        payload?.fallbackError,
-      ]
-        .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
-        .join(" | ");
-      setElectronFailure(detail || "load-failed");
-    });
-    return () => {
-      unsubscribe();
-    };
   }, []);
-
-  useEffect(() => {
-    const bridge: Partial<ElectronHostExtras> = getHost().electron ?? {};
-    const subscribe = bridge.onBrowserViewNavigateRequest;
-    if (!subscribe) return;
-    const unsubscribe = subscribe((payload) => {
-      const targetUrl = payload?.url;
-      if (!targetUrl) return;
-      // Navigate the browser view to the requested URL (e.g. extension settings page)
-      const viewId = viewIdRef.current;
-      if (viewId && bridge.loadBrowserViewUrl) {
-        void bridge.loadBrowserViewUrl(viewId, targetUrl);
-        setAddressValue(toAddressBarValue(targetUrl));
-      } else {
-        setAppMode("browse", targetUrl);
-        setAddressValue(toAddressBarValue(targetUrl));
-      }
-    });
-    return () => {
-      unsubscribe();
-    };
-  }, [setAppMode]);
-
-  useEffect(() => {
-    const bridge: Partial<ElectronHostExtras> = getHost().electron ?? {};
-    const subscribe = bridge.onBrowserViewClosed;
-    if (!subscribe) return;
-    const unsubscribe = subscribe((payload) => {
-      const activeViewId = viewIdRef.current;
-      if (!activeViewId || payload?.viewId !== activeViewId) return;
-      setAppMode("edit");
-    });
-    return () => {
-      unsubscribe();
-    };
-  }, [setAppMode]);
-
-  const handleAutoImportGlb = async (viewId: string, filePath: string) => {
-    const bridge: Partial<ElectronHostExtras> = getHost().electron ?? {};
-    if (!bridge.executeBrowserViewJavaScript) return;
-
-    try {
-      // 1. Fetch the file content from the local API asset route
-      const response = await fetch(`/api/assets/${filePath.split("/").map(encodeURIComponent).join("/")}`);
-      if (!response.ok) return;
-
-      const blob = await response.blob();
-      
-      // 2. Convert the file contents to Base64
-      const reader = new FileReader();
-      reader.onloadend = async () => {
-        const base64Str = reader.result as string;
-        const filename = filePath.split("/").pop() || "model.glb";
-
-        // 3. Construct the script to execute inside Three.js editor
-        const code = `
-          (async () => {
-            const checkReady = () => {
-              return window.editor && window.editor.loader && typeof window.editor.loader.loadFiles === 'function';
-            };
-
-            const run = async () => {
-              try {
-                // Prevent duplicate imports of the same file
-                if (window.__lastImportedFile === ${JSON.stringify(filename)}) {
-                  return;
-                }
-                window.__lastImportedFile = ${JSON.stringify(filename)};
-
-                const base64Data = ${JSON.stringify(base64Str)};
-                const response = await fetch(base64Data);
-                const blob = await response.blob();
-                const file = new File([blob], ${JSON.stringify(filename)}, { type: "model/gltf-binary" });
-                
-                // Clear existing editor scene first to make it a clean import
-                if (typeof window.editor.clear === 'function') {
-                  window.editor.clear();
-                }
-
-                window.editor.loader.loadFiles([file]);
-              } catch (err) {
-                console.error("Auto-import failed:", err);
-              }
-            };
-
-            if (checkReady()) {
-              run();
-            } else {
-              const interval = setInterval(() => {
-                if (checkReady()) {
-                  clearInterval(interval);
-                  run();
-                }
-              }, 100);
-            }
-          })();
-        `;
-
-        // 4. Inject script into the electron browser view
-        await bridge.executeBrowserViewJavaScript!(viewId, code);
-      };
-      reader.readAsDataURL(blob);
-    } catch (err) {
-      console.error("Failed to read/encode GLB file for auto-import", err);
-    }
-  };
 
   const handleIframeAutoImportGlb = async (iframe: HTMLIFrameElement, filePath: string) => {
     if (!filePath) return;
@@ -1532,11 +1095,10 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
   };
 
   /**
-   * Session-history bookkeeping shared by the Electron WebContentsView
-   * navigation events and the sidecar's browser:tab echoes. Records the URL
-   * in the app-level history (consuming any pending back/forward action),
-   * persists it, and mirrors it into the address bar. Callers decide whether
-   * to also push the URL into the app store.
+   * Session-history bookkeeping for the sidecar's browser:tab echoes. Records
+   * the URL in the app-level history (consuming any pending back/forward
+   * action), persists it, and mirrors it into the address bar. Callers decide
+   * whether to also push the URL into the app store.
    */
   const recordNavigation = (nextUrl: string) => {
     const history = iframeHistoryRef.current;
@@ -1588,48 +1150,16 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
     setAddressValue(toAddressBarValue(nextUrl));
   };
 
-  useEffect(() => {
-    const bridge: Partial<ElectronHostExtras> = getHost().electron ?? {};
-    const subscribe = bridge.onBrowserViewNavigated;
-    if (!subscribe) return;
-    const unsubscribe = subscribe((payload) => {
-      const activeViewId = viewIdRef.current;
-      if (!activeViewId || payload?.viewId !== activeViewId) return;
-      const nextUrl = normalizeSessionUrl(payload?.url || "about:blank");
-
-      // Auto-import GLB/GLTF model if loading Three.js editor
-      if (nextUrl.includes("/threejs-editor/") && selectedPath && (selectedPath.toLowerCase().endsWith(".glb") || selectedPath.toLowerCase().endsWith(".gltf"))) {
-        handleAutoImportGlb(activeViewId, selectedPath);
-      }
-
-      recordNavigation(nextUrl);
-      if (useAppStore.getState().browseUrl !== nextUrl) {
-        suppressNextElectronLoadRef.current = true;
-        syncBrowseUrl(nextUrl);
-      }
-    });
-    return () => {
-      unsubscribe();
-    };
-  }, [syncBrowseUrl, selectedPath]);
-
   // Load model when selectedPath changes while Three.js editor is active
   useEffect(() => {
     const is3dModel = selectedPath && (selectedPath.toLowerCase().endsWith(".glb") || selectedPath.toLowerCase().endsWith(".gltf"));
     if (!is3dModel || !url?.includes("/threejs-editor/")) return;
 
-    if (browserMode === "electron") {
-      const activeViewId = viewIdRef.current;
-      if (activeViewId) {
-        handleAutoImportGlb(activeViewId, selectedPath);
-      }
-    } else if (browserMode === "iframe") {
-      const iframe = iframeRef.current;
-      if (iframe) {
-        handleIframeAutoImportGlb(iframe, selectedPath);
-      }
+    const iframe = iframeRef.current;
+    if (iframe) {
+      handleIframeAutoImportGlb(iframe, selectedPath);
     }
-  }, [selectedPath, url, browserMode]);
+  }, [selectedPath, url]);
 
   // ----- Cabinet Browser sidecar wiring -----
   // Status comes from GET /api/browser/status once and then the "browser"
@@ -1855,7 +1385,6 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
       sidecarStatus?.status === "error" &&
       sidecarStatus.eligible &&
       isSidecarUrl(url) &&
-      !preferNative &&
       sidecarFailedUrl !== url
     ) {
       window.dispatchEvent(
@@ -1868,12 +1397,12 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
       );
       setSidecarFailedUrl(url ?? null);
     }
-  }, [sidecarStatus, url, preferNative, sidecarFailedUrl]);
+  }, [sidecarStatus, url, sidecarFailedUrl]);
 
   // Leaving sidecar for a native URL: park the browser surface but keep the
-  // engine alive so the next external page restores instantly. On electron
-  // that means hiding the floating Chromium window; on the chromium host
-  // the tab shares this window, so it is a single in-window layout call.
+  // engine alive so the next external page restores instantly. On the
+  // chromium host the tab shares this window, so it is a single in-window
+  // layout call.
   const prevEngineRef = useRef<"sidecar" | "native">(activeEngine);
   useEffect(() => {
     const prev = prevEngineRef.current;
@@ -1895,12 +1424,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
 
   // Bounds sync. On the chromium host the app IS the browser window: the
   // fork positions the active tab's WebContents at the pane's
-  // viewport-relative CSS-px rect via host.layout.setContentBounds — no
-  // second window, no geometry IPC, no hide/focus dance. On electron the
-  // separate Chromium window floats over the pane, so every pane rect
-  // change and window move/resize is forwarded in screen coordinates. Blur
-  // never hides the window — blur is exactly what happens when the user
-  // clicks into Chromium.
+  // viewport-relative CSS-px rect via host.layout.setContentBounds.
   useEffect(() => {
     const host = getHost();
     if (activeEngine !== "sidecar") return;
@@ -1922,9 +1446,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
       // them out — the page stays visible around the floating UI and its
       // pixels show through the holes. When coverage can't be attributed
       // to a specific element rect (unknown overlay shape) or the pane is
-      // fully covered, null bounds hide the overlay entirely. The Electron
-      // build never needed this: clicking a shell control raised Cabinet's
-      // window above the separate Chromium window.
+      // fully covered, null bounds hide the overlay entirely.
       const OVERLAY_SELECTOR =
         '[role="dialog"], [role="menu"], [role="listbox"], [role="tooltip"], ' +
         '[data-radix-popper-content-wrapper], [class*="z-"]';
@@ -2204,98 +1726,6 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
         void host.layout.setContentBounds(null).catch(() => {});
       };
     }
-
-    const bridge: Partial<ElectronHostExtras> = host.electron ?? {};
-    if (typeof bridge.getWindowGeometry !== "function" || typeof bridge.onWindowGeometryChanged !== "function") {
-      return;
-    }
-
-    const sendBounds = () => {
-      if (sidecarStatusRef.current?.status !== "running") return;
-      const geometry = windowGeometryRef.current;
-      const pane = sidecarPaneRef.current ?? containerRef.current;
-      if (!geometry?.contentBounds || !pane) return;
-      const rect = pane.getBoundingClientRect();
-      if (rect.width < 8 || rect.height < 8) return;
-      const visible =
-        !geometry.minimized &&
-        geometry.visible !== false &&
-        activeEngineRef.current === "sidecar";
-      void setSidecarWindowBounds({
-        x: Math.round(geometry.contentBounds.x + rect.left),
-        y: Math.round(geometry.contentBounds.y + rect.top),
-        width: Math.round(rect.width),
-        height: Math.round(rect.height),
-        visible,
-      }).catch(() => {});
-    };
-
-    const scheduleSendBounds = () => {
-      if (boundsThrottleRef.current !== null) {
-        boundsTrailingRef.current = true;
-        return;
-      }
-      sendBounds();
-      boundsThrottleRef.current = window.setTimeout(() => {
-        boundsThrottleRef.current = null;
-        if (boundsTrailingRef.current) {
-          boundsTrailingRef.current = false;
-          scheduleSendBounds();
-        }
-      }, 50);
-    };
-
-    let focusTimer: number | null = null;
-    const unsubscribeGeometry = bridge.onWindowGeometryChanged((payload) => {
-      windowGeometryRef.current = payload ?? null;
-      scheduleSendBounds();
-      // Focus protocol: when Cabinet regains focus while the sidecar is up,
-      // hand focus back to Chromium unless the user is typing in Cabinet or a
-      // dialog is open.
-      if (
-        payload?.focused &&
-        sidecarStatusRef.current?.status === "running" &&
-        activeEngineRef.current === "sidecar"
-      ) {
-        if (focusTimer !== null) window.clearTimeout(focusTimer);
-        focusTimer = window.setTimeout(() => {
-          focusTimer = null;
-          if (activeEngineRef.current !== "sidecar") return;
-          const active = document.activeElement;
-          const editing =
-            active instanceof HTMLElement &&
-            (active.tagName === "INPUT" ||
-              active.tagName === "TEXTAREA" ||
-              active.isContentEditable);
-          if (!editing && !isDialogOpenRef.current) {
-            void focusSidecarWindow().catch(() => {});
-          }
-        }, 150);
-      }
-    });
-    void bridge
-      .getWindowGeometry()
-      .then((geometry) => {
-        windowGeometryRef.current = geometry ?? null;
-        scheduleSendBounds();
-      })
-      .catch(() => {});
-
-    const pane = sidecarPaneRef.current ?? containerRef.current;
-    const observer = new ResizeObserver(scheduleSendBounds);
-    if (pane) observer.observe(pane);
-    scheduleSendBounds();
-
-    return () => {
-      unsubscribeGeometry();
-      observer.disconnect();
-      if (focusTimer !== null) window.clearTimeout(focusTimer);
-      if (boundsThrottleRef.current !== null) {
-        window.clearTimeout(boundsThrottleRef.current);
-        boundsThrottleRef.current = null;
-      }
-      boundsTrailingRef.current = false;
-    };
   }, [activeEngine, sidecarStatus?.status, scheduleFitWidthCheck]);
 
   const focusSidecar = () => {
@@ -2334,138 +1764,6 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
   };
 
   useEffect(() => {
-    const bridge: Partial<ElectronHostExtras> = getHost().electron ?? {};
-    const viewId = viewIdRef.current;
-    if (!bridge.createBrowserView || !bridge.destroyBrowserView || !viewId || browserMode !== "electron") {
-      return;
-    }
-    // External URLs belong to the sidecar once its status is known; until
-    // then, hold off on loading them into the WebContentsView so a potentially
-    // eligible URL does not flash in the fallback view first.
-    if (activeEngine === "sidecar") return;
-    if (isSidecarUrl(url) && !sidecarStatusLoaded) return;
-    if (suppressNextElectronLoadRef.current) {
-      suppressNextElectronLoadRef.current = false;
-      return;
-    }
-    const loadBrowserViewUrl = bridge.loadBrowserViewUrl;
-    if (!loadBrowserViewUrl) return;
-    void loadBrowserViewUrl(viewId, url || "about:blank")
-      .then((result) => {
-        if (!result?.ok) {
-          setElectronFailure(result?.primaryError || result?.error || "load-failed");
-        } else {
-          setElectronFailure(null);
-        }
-      })
-      .catch(() => {
-        setElectronFailure("load-failed");
-      });
-  }, [url, browserMode, activeEngine, sidecarStatusLoaded]);
-
-  useEffect(() => {
-    const bridge: Partial<ElectronHostExtras> = getHost().electron ?? {};
-    if (!bridge.createBrowserView || !bridge.destroyBrowserView || browserMode !== "electron") return;
-    const setBrowserViewBounds = bridge.setBrowserViewBounds;
-    if (!setBrowserViewBounds) return;
-    const updateBounds = () => {
-      const viewId = viewIdRef.current;
-      const el = containerRef.current;
-      if (!viewId || !el) return;
-      const rect = el.getBoundingClientRect();
-      const x = Math.max(0, Math.round(rect.left));
-      const y = Math.max(0, Math.round(rect.top));
-      const width = Math.max(0, Math.round(rect.width));
-      const height = Math.max(0, Math.round(rect.height));
-      if (width < 64 || height < 64) return;
-      void setBrowserViewBounds(viewId, { x, y, width, height });
-    };
-    updateBoundsRef.current = updateBounds;
-    const ro = new ResizeObserver(updateBounds);
-    const el = containerRef.current;
-    if (el) ro.observe(el);
-    window.addEventListener("resize", updateBounds);
-    updateBounds();
-    const timer = window.setTimeout(updateBounds, 120);
-    return () => {
-      window.clearTimeout(timer);
-      updateBoundsRef.current = () => {};
-      ro.disconnect();
-      window.removeEventListener("resize", updateBounds);
-    };
-  }, [browserMode]);
-
-  // In Electron browse mode, the native WebContentsView sits above all DOM
-  // content — CSS z-index can't raise toasts above it. Intercept toast events
-  // and forward them to the Electron main process, which renders a native
-  // Menu.popup() above the BrowserView (same pattern as the extensions menu).
-  useEffect(() => {
-    if (browserMode !== "electron") return;
-    const host = getHost();
-    // host.system.showToast falls back to re-dispatching "cabinet:toast"
-    // when a shell has no native toast surface; the flag lets that
-    // re-dispatched event through instead of intercepting it forever.
-    let forwarding = false;
-    const handler = (event: Event) => {
-      if (forwarding) return;
-      const detail = (event as CustomEvent).detail as
-        | { kind?: string; message?: string; durationMs?: number }
-        | undefined;
-      if (!detail?.message) return;
-      event.preventDefault();
-      forwarding = true;
-      try {
-        void host.system.showToast({
-          kind: detail.kind,
-          message: detail.message,
-          durationMs: detail.durationMs,
-        });
-      } finally {
-        forwarding = false;
-      }
-    };
-    window.addEventListener("cabinet:toast", handler);
-    return () => window.removeEventListener("cabinet:toast", handler);
-  }, [browserMode]);
-
-  const isDialogOpen = managerOpen || bookmarkDialogOpen || managerEditDialogOpen;
-  isDialogOpenRef.current = isDialogOpen;
-
-  useEffect(() => {
-    const bridge: Partial<ElectronHostExtras> = getHost().electron ?? {};
-    const viewId = viewIdRef.current;
-    if (!bridge.createBrowserView || !bridge.destroyBrowserView || !viewId || browserMode !== "electron") {
-      return;
-    }
-    const setBrowserViewVisible = bridge.setBrowserViewVisible;
-    if (!setBrowserViewVisible) return;
-    const shouldShow = !isDialogOpen && activeEngine === "native";
-    if (shouldShow) {
-      updateBoundsRef.current();
-    }
-    void setBrowserViewVisible(viewId, shouldShow)
-      .then((result) => {
-        if (shouldShow) {
-          window.setTimeout(() => {
-            updateBoundsRef.current();
-          }, 24);
-        }
-        if (shouldShow && !result?.ok) {
-          setInitAttempt((value) => value + 1);
-        }
-      })
-      .catch(() => {
-        if (shouldShow) {
-          setInitAttempt((value) => value + 1);
-        }
-      });
-  }, [browserMode, isDialogOpen, activeEngine]);
-
-  useEffect(() => {
-    if (browserMode !== "iframe") {
-      setIframePolicyBlocked(false);
-      return;
-    }
     if (!url || url === "about:blank") {
       setIframePolicyBlocked(false);
       return;
@@ -2503,13 +1801,9 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
     return () => {
       cancelled = true;
     };
-  }, [browserMode, url]);
+  }, [url]);
 
   useEffect(() => {
-    if (browserMode !== "iframe") {
-      setIframeFailure(null);
-      return;
-    }
     if (!url || url === "about:blank") {
       setIframeFailure(null);
       return;
@@ -2565,7 +1859,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
     return () => {
       window.clearTimeout(timer);
     };
-  }, [browserMode, url, iframeLoadedToken, iframePolicyBlocked]);
+  }, [url, iframeLoadedToken, iframePolicyBlocked]);
 
   useEffect(() => {
     void fetchBookmarks();
@@ -2808,22 +2102,6 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
             >
               <RefreshCw className="h-3.5 w-3.5" />
             </button>
-            {browserMode === "electron" && activeEngine === "native" && (
-              <button
-                type="button"
-                onClick={() => {
-                  const viewId = viewIdRef.current;
-                  if (viewId && bridge.openBrowserViewDevTools) {
-                    void bridge.openBrowserViewDevTools(viewId);
-                  }
-                }}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-foreground hover:border-border hover:bg-muted"
-                aria-label="Toggle DevTools"
-                title="Toggle DevTools — inspect the browser page and see content script errors"
-              >
-                <Bug className="h-3.5 w-3.5" />
-              </button>
-            )}
           </div>
           <div className="flex items-center gap-2">
             <input
@@ -2834,9 +2112,6 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
                 if (event.key !== "Enter") return;
                 event.preventDefault();
                 const nextUrl = normalizeEnteredUrl(addressValue);
-                // Consume any pending echo suppression so a queued tab echo
-                // cannot swallow this explicit navigation.
-                suppressNextElectronLoadRef.current = false;
                 setAppMode("browse", nextUrl);
                 setAddressValue(toAddressBarValue(nextUrl));
                 if (activeEngine === "sidecar") {
@@ -2858,9 +2133,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
             <button
               type="button"
               onClick={() => {
-                void setElectronOverlayVisibility(false).then(() => {
-                  setManagerOpen(true);
-                });
+                setManagerOpen(true);
               }}
               className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-transparent text-foreground hover:border-border hover:bg-muted"
               title="Bookmark manager"
@@ -2872,7 +2145,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
               ref={bookmarksTriggerRef}
               type="button"
               onClick={() => {
-                void openBookmarksNativeMenu();
+                setBookmarksMenuOpen((open) => !open);
               }}
               className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-transparent text-foreground hover:border-border hover:bg-muted"
               title="Bookmarks"
@@ -2987,11 +2260,10 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
             </div>
           </div>
         ) : null}
-        {/* On electron the real Chromium window covers this pane and its
-            own tab strip is the UI. This strip is the controller on web
-            (free-floating window) and on the chromium fork, which hides
-            its native tabstrip for shell-hosted tabs. */}
-        {!isDesktopBridge && (activeEngine === "sidecar" || (sidecarStatus?.status === "running" && sidecarTabs.length > 0)) && (
+        {/* In-app tab strip: drives the real browser engine's tabs on both
+            web (separate window) and the chromium fork (which hides its native
+            tabstrip for shell-hosted tabs). */}
+        {(activeEngine === "sidecar" || (sidecarStatus?.status === "running" && sidecarTabs.length > 0)) && (
           <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/70 bg-muted/40 px-2 py-1">
             {sidecarTabs.map((tab) => (
               <div
@@ -3103,9 +2375,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
                   ) : (
                   <div className="space-y-3">
                     <div className="text-sm text-muted-foreground">
-                      {isDesktopBridge
-                        ? "The page is shown in the Cabinet Browser window"
-                        : "The Cabinet Browser is open in a separate window"}
+                      The Cabinet Browser is open in a separate window
                     </div>
                     <div className="flex items-center justify-center gap-4">
                       <button
@@ -3118,18 +2388,6 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
                       >
                         Show browser
                       </button>
-                      {isDesktopBridge ? (
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setPreferNative(true);
-                          }}
-                          className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
-                        >
-                          Use built-in view
-                        </button>
-                      ) : null}
                     </div>
                   </div>
                   )
@@ -3141,7 +2399,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
                 )}
               </div>
             </div>
-          ) : browserMode === "iframe" ? (
+          ) : (
             <>
               <iframe
                 key={`${url || "about:blank"}:${iframeReloadKey}`}
@@ -3183,18 +2441,6 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
                     ) : (
                       <div className="mt-1">Use “Open externally”.</div>
                     )}
-                  </div>
-                </div>
-              ) : null}
-            </>
-          ) : (
-            <>
-              <div className="h-full w-full bg-transparent" />
-              {electronFailure ? (
-                <div className="absolute inset-0 flex items-center justify-center bg-background/85 p-6 text-center">
-                  <div className="max-w-xl rounded border border-border bg-background px-4 py-3 text-sm text-muted-foreground">
-                    <div>This page failed to load.</div>
-                    <div className="mt-1 break-all">{electronFailure}</div>
                   </div>
                 </div>
               ) : null}

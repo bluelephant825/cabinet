@@ -34,7 +34,7 @@ type RuntimePortsState = {
   };
 };
 
-function defaultElectronDataDir(): string {
+function defaultDesktopDataDir(): string {
   // User-visible defaults: Cabinet stores user-owned content (cabinets, docs,
   // conversations), so we put it where users can find and back it up — not in
   // hidden app-data dirs. macOS/Windows → ~/Documents/Cabinet, Linux → ~/Cabinet
@@ -45,20 +45,11 @@ function defaultElectronDataDir(): string {
   return path.join(/* turbopackIgnore: true */ os.homedir(), "Cabinet");
 }
 
-export function getCabinetRuntime(): "source" | "electron" | "chromium" {
-  const runtime = process.env.CABINET_RUNTIME;
-  return runtime === "electron" || runtime === "chromium" ? runtime : "source";
+export function getCabinetRuntime(): "source" | "chromium" {
+  return process.env.CABINET_RUNTIME === "chromium" ? "chromium" : "source";
 }
 
-export function isElectronRuntime(): boolean {
-  return getCabinetRuntime() === "electron";
-}
-
-/**
- * True for any packaged desktop shell — electron today, the Chromium fork
- * later. Use this for checks that mean "desktop app"; isElectronRuntime()
- * stays for checks that literally mean electron.
- */
+/** True for the packaged Chromium desktop shell. */
 export function isDesktopRuntime(): boolean {
   return getCabinetRuntime() !== "source";
 }
@@ -102,7 +93,7 @@ export function getManagedDataParentDir(): string {
 
   // 3. Platform defaults
   return resolveDataParent(isDesktopRuntime()
-    ? defaultElectronDataDir()
+    ? defaultDesktopDataDir()
     : path.join(/* turbopackIgnore: true */ PROJECT_ROOT, "data"));
 }
 

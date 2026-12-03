@@ -58,7 +58,7 @@ if (process.env.CABINET_LAUNCHER_DETACHED !== "1") {
 // ---------------------------------------------------------------------------
 
 // Inside the bundle: Contents/MacOS/Cabinet → Contents/Resources/app holds the
-// standalone Next tree staged by scripts/prepare-electron-package.mjs
+// standalone Next tree staged by scripts/prepare-standalone-package.mjs
 // (server.js, server/cabinet-daemon.cjs, bin/node, .native/, .seed/, documents/).
 // CABINET_RESOURCES_DIR lets a plain `node launcher/cabinet-launcher.cjs` run
 // against a staging dir for testing.

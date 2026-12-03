@@ -21,7 +21,7 @@ function getEndpoint(): string {
 
 function getClientVersion(): string | undefined {
   // npm_package_version is only set when running via `npm run …` — packaged
-  // CLI/electron builds don't have it. Read from the bundled package.json so
+  // CLI/desktop builds don't have it. Read from the bundled package.json so
   // the version is always present.
   return pkgVersion || process.env.npm_package_version;
 }
@@ -43,11 +43,7 @@ async function postBatch(events: QueuedEvent[]): Promise<boolean> {
     clientVersion: getClientVersion(),
     // Plain env check (not isDesktopRuntime): telemetry runs early enough that
     // pulling in runtime-config's load-time filesystem work isn't worth it.
-    platform:
-      process.env.CABINET_RUNTIME === "electron" ||
-      process.env.CABINET_RUNTIME === "chromium"
-        ? "desktop"
-        : "cli",
+    platform: process.env.CABINET_RUNTIME === "chromium" ? "desktop" : "cli",
     os: process.platform,
     arch: process.arch,
     nodeVersion: process.version,

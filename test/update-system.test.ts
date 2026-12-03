@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { assertNoArchivedApps } from "../next.config";
 import { compareVersions, isStableVersion } from "@/lib/system/version-utils";
 import { readBundledReleaseManifest } from "@/lib/system/release-manifest";
-import { detectInstallKind, inferElectronInstallKind } from "@/lib/system/install-metadata";
+import { detectInstallKind, inferChromiumInstallKind } from "@/lib/system/install-metadata";
 import type { InstallMetadata } from "@/types";
 
 const pkgVersion = JSON.parse(
@@ -88,7 +88,7 @@ test("detectInstallKind respects explicit environment hints first", () => {
   }
 });
 
-test("inferElectronInstallKind maps Windows and macOS runtimes distinctly", () => {
-  assert.equal(inferElectronInstallKind("win32"), "electron-windows");
-  assert.equal(inferElectronInstallKind("darwin"), "electron-macos");
+test("inferChromiumInstallKind maps Windows and macOS runtimes distinctly", () => {
+  assert.equal(inferChromiumInstallKind("win32"), "chromium-windows");
+  assert.equal(inferChromiumInstallKind("darwin"), "chromium-macos");
 });

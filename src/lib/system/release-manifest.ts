@@ -52,12 +52,6 @@ function buildFallbackManifest(pkg: PackageManifest): ReleaseManifest {
     createCabinetVersion: version,
     cabinetaiPackage: "cabinetai",
     cabinetaiVersion: version,
-    electron: {
-      macos: {
-        zipAssetName: `Cabinet-darwin-arm64-${version}.zip`,
-        dmgAssetName: `Cabinet-${version}-arm64.dmg`,
-      },
-    },
   };
 }
 
@@ -75,14 +69,6 @@ function normalizeReleaseManifest(input: Partial<ReleaseManifest>, fallback: Rel
       ...input.appBundles,
     },
     channel: "stable",
-    electron: {
-      ...fallback.electron,
-      ...input.electron,
-      macos: {
-        ...fallback.electron?.macos,
-        ...input.electron?.macos,
-      },
-    },
   };
 }
 

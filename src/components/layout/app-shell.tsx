@@ -1321,7 +1321,7 @@ export function AppShell() {
           BELOW the sheet, on the desk — outside the floating page. */}
       <div
         className="flex-1 flex flex-col min-w-0 overflow-hidden max-md:pb-[calc(56px+env(safe-area-inset-bottom))]"
-        style={{ '--sidebar-toggle-offset': sidebarCollapsed ? 'calc(8rem + var(--traffic-clearance, 0px))' : '0px' } as React.CSSProperties}
+        style={{ '--sidebar-toggle-offset': sidebarCollapsed ? '8rem' : '0px' } as React.CSSProperties}
       >
         <DaemonHealthBanner />
         <CloudConnectClaudeBanner />

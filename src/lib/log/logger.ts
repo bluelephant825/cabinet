@@ -16,7 +16,7 @@ import { CABINET_INTERNAL_DIR } from "@/lib/storage/path-utils";
  */
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
-export type LogProcess = "next" | "daemon" | "electron" | "renderer";
+export type LogProcess = "next" | "daemon" | "launcher" | "renderer";
 
 const LEVEL_RANK: Record<LogLevel, number> = {
   debug: 10,

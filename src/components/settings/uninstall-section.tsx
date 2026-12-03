@@ -6,20 +6,20 @@ import { Button } from "@/components/ui/button";
 import { useLocale } from "@/i18n/use-locale";
 import { getHost, type CabinetHost } from "@/lib/host";
 
-// The host is an external value injected by the shell (Electron preload or
-// the fork's cabinetHost binding): read it with useSyncExternalStore so the
-// server (and the hydration render) sees null and the client corrects after
-// mount — no setState-in-effect, no hydration mismatch. The snapshot is
-// reference-stable: getHost() returns a cached singleton.
+// The host is an external value injected by the shell (the Chromium fork's
+// cabinetHost binding): read it with useSyncExternalStore so the server (and
+// the hydration render) sees null and the client corrects after mount — no
+// setState-in-effect, no hydration mismatch. The snapshot is reference-stable:
+// getHost() returns a cached singleton.
 const emptySubscribe = () => () => {};
 
 function readHost(): CabinetHost | null {
   const host = getHost();
-  return host.kind === "electron" && host.platform === "darwin" ? host : null;
+  return host.capabilities.uninstall && host.platform === "darwin" ? host : null;
 }
 
 /**
- * Settings → About → Uninstall Cabinet (macOS Electron only).
+ * Settings → About → Uninstall Cabinet (when supported by the macOS desktop host).
  *
  * Removes the .app bundle, caches, prefs, saved state, web storage, and
  * logs. Does NOT touch user data at `~/Library/Application Support/Cabinet/

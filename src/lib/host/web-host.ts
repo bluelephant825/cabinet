@@ -160,7 +160,6 @@ export function createWebHost(): CabinetHost {
     preferredLanguages: false,
     toast: false,
     shell: false,
-    browserView: false,
     deepLinks: false,
   };
 

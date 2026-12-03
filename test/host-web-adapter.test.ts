@@ -37,16 +37,14 @@ test("web host reports kind, platform and all-false capabilities", () => {
     preferredLanguages: false,
     toast: false,
     shell: false,
-    browserView: false,
     deepLinks: false,
   });
 });
 
-test("web host leaves files, pdf and electron absent", () => {
+test("web host leaves files and pdf absent", () => {
   const host = getHost();
   assert.equal(host.files, undefined);
   assert.equal(host.pdf, undefined);
-  assert.equal(host.electron, undefined);
 });
 
 test("windows.open opens origin + path in a new tab", async () => {

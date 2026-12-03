@@ -12,7 +12,7 @@ Three processes and a data directory. Understanding the split is most of the bat
 
 **1. Next.js app
 **2. Daemon
-**3. Electron shell 
+**3. Chromium desktop shell (packaged via `launcher/` + `cabinet-chromium`)
 
 ## Browser automation
 

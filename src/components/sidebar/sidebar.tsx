@@ -380,7 +380,7 @@ export function Sidebar() {
         // the matching inline-start gap via --sidebar-toggle-offset.
         <div
           className="absolute top-2.5 z-20 flex h-10 items-center gap-1 animate-in fade-in zoom-in-95 duration-200"
-          style={{ insetInlineStart: "calc(1rem + var(--traffic-clearance, 0px))" }}
+          style={{ insetInlineStart: "1rem" }}
         >
           {/* Brand persists when the sidebar is collapsed — it otherwise
               vanishes with the 0-width rail (and full-screen leaves the corner

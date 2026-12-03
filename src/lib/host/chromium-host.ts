@@ -202,7 +202,6 @@ export function createChromiumHost(): CabinetHost {
       typeof binding?.system?.preferredLanguages === "function",
     toast: true,
     shell: true,
-    browserView: false,
     deepLinks: typeof binding?.deeplinks?.drain === "function",
   };
 

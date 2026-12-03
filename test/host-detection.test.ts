@@ -21,27 +21,14 @@ const cases: Array<{ name: string; window: unknown; expected: string }> = [
     expected: "chromium",
   },
   {
-    name: "electron when CabinetDesktop.runtime is electron",
-    window: { CabinetDesktop: { runtime: "electron", platform: "darwin" } },
-    expected: "electron",
-  },
-  {
-    name: "web when neither global exists",
+    name: "web when window.cabinetHost is absent",
     window: {},
     expected: "web",
   },
   {
-    name: "web when CabinetDesktop lacks the electron runtime marker",
-    window: { CabinetDesktop: { platform: "darwin" } },
+    name: "web when only legacy globals exist",
+    window: { CabinetDesktop: { runtime: "electron", platform: "darwin" } },
     expected: "web",
-  },
-  {
-    name: "cabinetHost takes precedence over CabinetDesktop",
-    window: {
-      cabinetHost: {},
-      CabinetDesktop: { runtime: "electron" },
-    },
-    expected: "chromium",
   },
 ];
 

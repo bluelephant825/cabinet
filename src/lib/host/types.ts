@@ -1,28 +1,26 @@
 /**
  * CabinetHost types: the renderer-side seam between the app and the shell
- * that hosts it. Three hosts implement this interface:
+ * that hosts it. Two hosts implement this interface:
  *
- *   - electron: today's desktop shell. Privileged surface arrives over the
- *     `window.CabinetDesktop` contextBridge exposed by electron/preload.cjs.
- *   - chromium: the forthcoming Chromium fork. The fork injects a
- *     `window.cabinetHost` binding into the shell WebContents only (tab
- *     WebContents never see it), which is the privilege boundary.
+ *   - chromium: the Cabinet Chromium fork (or P1 host extension). The fork
+ *     injects a `window.cabinetHost` binding into the shell WebContents only
+ *     (tab WebContents never see it), which is the privilege boundary.
  *   - web: a plain browser tab. Only the daemon-backed namespaces work.
  *
  * Privilege boundary note: tabs/extensions/browser ALWAYS go over loopback
  * HTTP to the Cabinet daemon (/api/browser/*), which drives the real browser
- * engine over CDP. That path is identical whether the engine is today's
- * Chrome-for-Testing sidecar or the fork later, so those namespaces are
- * uniform across hosts. Everything else (windows, system, files, pdf,
- * layout, the electron WebContentsView extras) is host-privileged and
- * degrades to `{ ok: false }`-shaped results when a host cannot provide it.
+ * engine over CDP. That path is identical whether the engine is the
+ * Chrome-for-Testing sidecar or the fork, so those namespaces are uniform
+ * across hosts. Everything else (windows, system, files, pdf, layout) is
+ * host-privileged and degrades to `{ ok: false }`-shaped results when a host
+ * cannot provide it.
  */
 
 import type { SidecarExtension } from "@/lib/browser/sidecar-client";
 
 export type { SidecarExtension };
 
-export type HostKind = "electron" | "chromium" | "web";
+export type HostKind = "chromium" | "web";
 export type HostPlatform = "darwin" | "win32" | "linux" | "web";
 
 export type HostCapabilities = {
@@ -34,7 +32,6 @@ export type HostCapabilities = {
   preferredLanguages: boolean; // OS-level language list beyond navigator
   toast: boolean; // native toast; adapters may fall back to the in-app cabinet:toast event
   shell: boolean; // openExternal/openPath against the OS
-  browserView: boolean; // electron WebContentsView surface exists (electron only)
   deepLinks: boolean; // host delivers OS-level cabinet:// deep links (chromium fork only)
 };
 
@@ -76,98 +73,6 @@ export type HostStatus = {
   hostExtension?: { enabled: boolean; id: string | null };
   error?: string;
   download?: { downloadedBytes: number; totalBytes: number };
-};
-
-// --- Payload shapes for the electron WebContentsView extras ---------------
-// These mirror the BrowserBridge type in src/components/layout/browser-view.tsx
-// verbatim, so call sites can move over without re-shaping data.
-
-export type HostBrowserViewNavResult = {
-  ok: boolean;
-  skipped?: boolean;
-  error?: string;
-  loadedUrl?: string;
-  primaryUrl?: string;
-  fallbackUrl?: string | null;
-  primaryError?: string;
-  fallbackError?: string;
-};
-
-export type HostBookmarkMenuItem = {
-  id: string;
-  name: string;
-  type: "url" | "folder";
-  url?: string;
-  children?: HostBookmarkMenuItem[];
-};
-
-export type HostBrowserViewLoadFailed = {
-  viewId?: string;
-  requestedUrl?: string;
-  primaryUrl?: string;
-  fallbackUrl?: string;
-  primaryError?: string;
-  fallbackError?: string;
-  errorCode?: number;
-  errorDescription?: string;
-  validatedUrl?: string;
-};
-
-export type HostWindowGeometry = {
-  ok?: boolean;
-  contentBounds?: HostRect;
-  focused?: boolean;
-  minimized?: boolean;
-  visible?: boolean;
-  fullscreen?: boolean;
-};
-
-export type ElectronHostExtras = {
-  createBrowserView: (url: string) => Promise<{ ok: boolean; viewId?: string }>;
-  loadBrowserViewUrl: (
-    viewId: string,
-    url: string,
-  ) => Promise<HostBrowserViewNavResult>;
-  setBrowserViewBounds: (
-    viewId: string,
-    bounds: HostRect,
-  ) => Promise<{ ok: boolean }>;
-  setBrowserViewVisible: (
-    viewId: string,
-    visible: boolean,
-  ) => Promise<{ ok: boolean }>;
-  browserViewGoBack: (viewId: string) => Promise<HostBrowserViewNavResult>;
-  browserViewGoForward: (viewId: string) => Promise<HostBrowserViewNavResult>;
-  browserViewReload: (viewId: string) => Promise<HostBrowserViewNavResult>;
-  showBrowserBookmarksMenu: (payload: {
-    x: number;
-    y: number;
-    items: HostBookmarkMenuItem[];
-  }) => Promise<{ ok: boolean; cancelled?: boolean; id?: string; url?: string }>;
-  destroyBrowserView: (viewId: string) => Promise<{ ok: boolean }>;
-  executeBrowserViewJavaScript?: (
-    viewId: string,
-    code: string,
-  ) => Promise<{ ok: boolean; result?: unknown; error?: string }>;
-  openBrowserViewDevTools?: (
-    viewId: string,
-  ) => Promise<{ ok: boolean; error?: string }>;
-  onBrowserViewNavigated: (
-    listener: (payload: { viewId?: string; url?: string }) => void,
-  ) => () => void;
-  onBrowserViewLoadFailed: (
-    listener: (payload: HostBrowserViewLoadFailed) => void,
-  ) => () => void;
-  onBrowserViewNavigateRequest?: (
-    listener: (payload: { url?: string }) => void,
-  ) => () => void;
-  onBrowserViewClosed?: (
-    listener: (payload: { viewId?: string }) => void,
-  ) => () => void;
-  getWindowGeometry?: () => Promise<HostWindowGeometry>;
-  onWindowGeometryChanged?: (
-    listener: (payload: HostWindowGeometry) => void,
-  ) => () => void;
 };
 
 export interface CabinetHost {
@@ -237,8 +142,7 @@ export interface CabinetHost {
 
   /**
    * Chromium only (capabilities.layout): the fork can position the active
-   * tab's WebContents inside the shell window. Electron uses the
-   * WebContentsView extras instead; web has no equivalent.
+   * tab's WebContents inside the shell window; web has no equivalent.
    */
   layout: {
     /**
@@ -250,22 +154,20 @@ export interface CabinetHost {
   };
 
   /**
-   * Shell windows. Electron: native BrowserWindow via the preload bridge.
-   * Chromium: the cabinetHost.windows binding (web fallbacks when absent).
-   * Web: window.open / location.reload equivalents.
+   * Shell windows. Chromium: the cabinetHost.windows binding (web fallbacks
+   * when absent). Web: window.open / location.reload equivalents.
    */
   windows: {
-    open(path: string): Promise<unknown>; // electron: openWindow; web: window.open
-    focus(): Promise<{ ok: boolean }>; // electron: focusAppWindow
-    relaunch(): Promise<unknown>; // electron: relaunch; web: location.reload()
+    open(path: string): Promise<unknown>; // chromium: native window; web: window.open
+    focus(): Promise<{ ok: boolean }>; // chromium: focus app window
+    relaunch(): Promise<unknown>; // chromium: daemon relaunch; web: location.reload()
     onFullscreenChanged(l: (fs: boolean) => void): () => void; // fires immediately with current state, then on change
   };
 
   /**
-   * OS-level services. Electron: the preload bridge (shell.openExternal /
-   * shell.openPath / native toast / uninstall flow). Chromium: the
-   * cabinetHost.system binding with web fallbacks. Web: navigator +
-   * cabinet:toast only; openPath and uninstall are unsupported.
+   * OS-level services. Chromium: the cabinetHost.system binding with web
+   * fallbacks. Web: navigator + cabinet:toast only; openPath and uninstall
+   * are unsupported.
    */
   system: {
     openExternal(url: string): Promise<{ ok: boolean }>;
@@ -291,8 +193,8 @@ export interface CabinetHost {
 
   /**
    * Local file read/write of cabinet content. Present only when
-   * capabilities.files: electron uses the preload bridge; chromium uses
-   * /api/assets over loopback HTTP; web leaves it absent.
+   * capabilities.files: chromium uses /api/assets over loopback HTTP; web
+   * leaves it absent.
    */
   files?: {
     read(
@@ -315,11 +217,4 @@ export interface CabinetHost {
       orientation: "portrait" | "landscape";
     }): Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>;
   };
-
-  /**
-   * Electron-only extras: the WebContentsView browse-mode surface and shell
-   * window-geometry feed, passed through verbatim from window.CabinetDesktop.
-   * Present only when kind === "electron".
-   */
-  electron?: ElectronHostExtras;
 }

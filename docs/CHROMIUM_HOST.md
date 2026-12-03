@@ -13,9 +13,8 @@ Every privileged call from the renderer goes through `getHost()`, which
 returns a `CabinetHost` for the detected runtime:
 
 ```
-window.cabinetHost                       -> "chromium"  (fork binding)
-window.CabinetDesktop.runtime "electron" -> "electron"  (preload bridge)
-otherwise                                -> "web"
+window.cabinetHost -> "chromium"  (fork binding)
+otherwise          -> "web"
 ```
 
 ```ts
@@ -28,18 +27,15 @@ interface CabinetHost {
                  tab's WebContents inside the shell window
   windows     -> open/focus/relaunch/onFullscreenChanged
   system      -> openExternal/openPath/preferredLanguages/showToast/uninstall
-  files?      -> content-root read/write (electron bridge, or /api/assets
-                 over loopback on chromium; absent on web)
+  files?      -> content-root read/write (/api/assets over loopback on
+                 chromium; absent on web)
   pdf?        -> native printToPDF + save dialog (absent -> window.print())
-  electron?   -> Electron-only extras (WebContentsView surface + window
-                 geometry), present only when kind === "electron"
 }
 ```
 
-Call sites check `host.capabilities.*` (or optional namespaces) instead of
-sniffing `window.CabinetDesktop`. Event streams that already have a channel
-(daemon `browser` events) stay on `useDaemonChannel` — the host covers
-commands and queries only.
+Call sites check `host.capabilities.*` (or optional namespaces). Event streams
+that already have a channel (daemon `browser` events) stay on `useDaemonChannel`
+— the host covers commands and queries only.
 
 ## Why the fork, and what it replaces
 
@@ -216,4 +212,4 @@ up. Windows/Linux second-instance forwarding
    `cabinet-chromium/docs/UPGRADE.md`.
 5. **P4:** launcher + packaging (port `startEmbeddedCabinet()` to a bundled
    Node launcher; codesign/notarize; DMG/ZIP replace Forge).
-6. **P5:** Electron removal.
+6. **P5 (done):** Electron removal.

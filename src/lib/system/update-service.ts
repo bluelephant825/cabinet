@@ -11,17 +11,10 @@ function buildInstructions(installKind: InstallKind, updateAvailable: boolean, d
     return ["You already have the latest Cabinet release this install can see."];
   }
 
-  if (installKind === "electron-macos") {
+  if (installKind === "chromium-macos" || installKind === "chromium-windows") {
     return [
-      "Electron downloads supported updates in the background.",
-      "When the update is ready, Cabinet will ask the user to restart the desktop app.",
-    ];
-  }
-
-  if (installKind === "electron-windows") {
-    return [
-      "Windows portable Electron builds do not auto-update yet.",
-      "Download the latest portable zip and replace the desktop app files manually after backing up your data.",
+      "Download the latest Cabinet desktop release from the release notes.",
+      "Replace the installed Cabinet app after backing up your data.",
     ];
   }
 
@@ -53,10 +46,10 @@ export async function getUpdateCheckResult(): Promise<UpdateCheckResult> {
     readUpdateStatus(),
   ]);
 
-  // A persisted status written by a different install kind (e.g. an old
-  // Electron install's update-status.json carried over in the data dir) does
-  // not describe this app — normalize to idle so the update dialog is not
-  // pinned open by a restart-required it can never act on.
+  // A persisted status written by a different install kind (e.g. a previous
+  // install's update-status.json carried over in the data dir) does not
+  // describe this app — normalize to idle so the update dialog is not pinned
+  // open by a restart-required it can never act on.
   const effectiveUpdateStatus =
     updateStatus.installKind && updateStatus.installKind !== installState.installKind
       ? { state: "idle" as const }

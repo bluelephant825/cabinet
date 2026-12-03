@@ -251,13 +251,11 @@ export function StatusBar() {
   const [showServerPopup, setShowServerPopup] = useState(false);
 
   // Restart affordance for non-technical installs: only where a supervisor
-  // exists to bring the process back (Electron main respawns children; the
-  // cloud container's restart policy relaunches everything). Source installs
-  // keep the textual command tips below.
+  // exists to bring the process back (the desktop launcher respawns children;
+  // the cloud container's restart policy relaunches everything). Source
+  // installs keep the textual command tips below.
   const isCloudEdition = useIsCloud() === true;
   const isDesktopInstall =
-    installKind === "electron-macos" ||
-    installKind === "electron-windows" ||
     installKind === "chromium-macos" ||
     installKind === "chromium-windows";
   const canRestartBackend = isCloudEdition || isDesktopInstall;

@@ -42,9 +42,8 @@ function getManagedDataDir() {
   return path.join(PROJECT_ROOT, "data");
 }
 
-// Electron dev resolves userData to these platform dirs (app name "cabinet");
-// pinning the same path lets the dev daemon share the real Cabinet Browser
-// profile/extensions with `npm run electron:start`.
+// Platform userData dir for dev (app name "cabinet"); pinning a stable path
+// keeps the Cabinet Browser profile/extensions across dev runs.
 function defaultUserDataDir() {
   if (process.platform === "darwin") {
     return path.join(os.homedir(), "Library", "Application Support", "cabinet");

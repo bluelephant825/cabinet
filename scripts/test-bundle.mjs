@@ -8,7 +8,7 @@
  * actually come up and serve health.
  *
  * Prerequisite: a runnable bundle must already exist at .next/standalone.
- *   npm run build && npm run electron:prep
+ *   npm run build && npm run package:prep
  *
  * What this tests:
  *   - `cabinetai run` resolves/bootstraps a cabinet dir
@@ -108,7 +108,7 @@ function fail(msg) {
         "\x1b[33m  Hint: native-module ABI mismatch. The bundled bin/node and the\n" +
         "  traced better-sqlite3/node-pty were built against different Node\n" +
         "  versions. Rebuild with a single Node: `npm rebuild better-sqlite3`\n" +
-        "  then re-run `npm run build && npm run electron:prep`.\x1b[0m"
+        "  then re-run `npm run build && npm run package:prep`.\x1b[0m"
       );
     }
     console.error("\x1b[90m─── last of `cabinetai run` output ───\x1b[0m");
@@ -200,7 +200,7 @@ const missing = REQUIRED.filter((f) => !fs.existsSync(path.join(STANDALONE, f)))
 if (!fs.existsSync(STANDALONE) || missing.length > 0) {
   fail(
     `No runnable bundle (missing: ${missing.join(", ") || ".next/standalone"}).\n` +
-    "  Build one first:  npm run build && npm run electron:prep"
+    "  Build one first:  npm run build && npm run package:prep"
   );
 }
 ok("Found server.js, daemon, .next/static, and bundled node-pty");

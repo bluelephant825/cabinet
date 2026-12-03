@@ -9,8 +9,8 @@ const engine = path.join(root, "src/vendor/genoffice/apps/sheets/native/xlsx-eng
 const manifest = path.join(engine, "Cargo.toml");
 const cargoConfig = path.join(engine, ".cargo/config.toml");
 const targetDir = path.join(root, "build", "xlsx-sidecar-target");
-const platform = process.env.CABINET_ELECTRON_TARGET_PLATFORM || process.platform;
-const arch = process.env.CABINET_ELECTRON_TARGET_ARCH || process.arch;
+const platform = process.env.CABINET_TARGET_PLATFORM || process.platform;
+const arch = process.env.CABINET_TARGET_ARCH || process.arch;
 const suffix = platform === "win32" ? ".exe" : "";
 const output = path.join(
   root,

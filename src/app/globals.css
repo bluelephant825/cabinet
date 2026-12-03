@@ -1021,72 +1021,23 @@ em-emoji-picker {
 
 .source-viewer-code .hljs-symbol { color: #b5cea8; }
 
-/* Electron macOS: hidden title bar drag region + traffic light clearance.
-   titleBarStyle "hiddenInset" removes the native title bar, so the window can
-   only be moved by CSS drag regions. Every top bar is a drag handle:
-     • <header>        — dashboard, tasks, agents, task conversation, etc.
-     • .viewer-toolbar — the editor + all file viewers (a <div>, not a header)
-     • .sidebar-header — the one bar present in every view, under the lights
-   Interactive controls opt back out (below) so they stay clickable. */
-.electron-desktop header,
-.electron-desktop .viewer-toolbar,
-.electron-desktop .sidebar-header {
+/* Desktop shell: window drag regions on top bars. Interactive controls opt
+   back out below so clicks and text selection still work. */
+.chromium-desktop header,
+.chromium-desktop .viewer-toolbar,
+.chromium-desktop .sidebar-header {
   -webkit-app-region: drag;
   -webkit-user-select: none;
   user-select: none;
 }
-/* Any interactive control opts out of dragging so clicks/typing still work.
-   Scoped app-wide (not per-bar): no-drag is a harmless no-op outside a drag
-   region, and this keeps future drag handles working without re-listing. */
-.electron-desktop button,
-.electron-desktop a,
-.electron-desktop input,
-.electron-desktop select,
-.electron-desktop textarea,
-.electron-desktop [role="button"],
-.electron-desktop [contenteditable="true"] {
+.chromium-desktop button,
+.chromium-desktop a,
+.chromium-desktop input,
+.chromium-desktop select,
+.chromium-desktop textarea,
+.chromium-desktop [role="button"],
+.chromium-desktop [contenteditable="true"] {
   -webkit-app-region: no-drag;
-}
-/* The macOS traffic lights sit at the window's *physical* top-left
-   (trafficLightPosition x:16,y:18, ≈80px wide) and do NOT mirror with
-   `dir` — they are OS chrome. `--traffic-clearance` is the single token
-   that reserves room for them; it is non-zero only in LTR desktop builds
-   (in RTL the lights fall on the physical-left, handled by the
-   `main > :first-child` rule below, so the token stays 0 there).
-
-   The app shell is `flex [Sidebar][main]`, so what sits in the top-left
-   corner depends on `dir` AND whether the sidebar is collapsed:
-     • LTR, sidebar expanded — the sidebar occupies the corner; its header
-       clears the lights (`.sidebar-header`).
-     • LTR, sidebar collapsed — the sidebar is 0-width, so the MAIN column
-       slides under the lights. The clearance is folded into
-       `--sidebar-toggle-offset` (see app-shell), which every section's top
-       bar already honours, and the floating expand toggle is nudged past
-       the lights (see sidebar.tsx).
-     • RTL — the flex row flips: the MAIN column is under the lights in
-       both states, so the clearance lives on `main > :first-child`'s
-       physical-left (independent of the inline-start toggle offset). */
-html:not([dir="rtl"]).electron-desktop:not(.chromium-desktop) {
-  --traffic-clearance: 80px;
-}
-html:not([dir="rtl"]).electron-desktop .sidebar-header {
-  /* The Chromium fork reserves no traffic-light room (--traffic-clearance
-     stays 0 there), so floor the padding at the header's px-3 inset. */
-  padding-left: max(var(--traffic-clearance, 0px), 0.75rem);
-}
-html[dir="rtl"].electron-desktop:not(.chromium-desktop) main > :first-child {
-  padding-left: 80px;
-}
-/* Native macOS full-screen hides the traffic lights, so the ~80px reserved for
-   them turns into an empty gap — left of the sidebar logo (expanded) or the
-   toolbar (collapsed). Drop the reservation while full-screen. The renderer
-   toggles `.is-fullscreen` from an Electron enter/leave-full-screen event
-   (theme-initializer.tsx ← preload `onFullscreenChanged`). */
-html.electron-desktop.is-fullscreen {
-  --traffic-clearance: 0px;
-}
-html[dir="rtl"].electron-desktop.is-fullscreen main > :first-child {
-  padding-left: 0;
 }
 
 /* ── GitHub stars burst animation ── */

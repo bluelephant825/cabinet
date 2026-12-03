@@ -353,7 +353,7 @@ Release/CI (so the manifest can't lie):
 ## XLSX sidecar packaging
 
 XLSX editing requires the pinned Rust source under
-`src/vendor/genoffice/apps/sheets/native/xlsx-engine/`. `npm run electron:prep`
+`src/vendor/genoffice/apps/sheets/native/xlsx-engine/`. `npm run package:prep`
 runs `scripts/build-xlsx-sidecar.mjs` before document resources are staged.
 A native host build lands at
 `resources/documents/xlsx/<platform>-<arch>/xlsx-sidecar[.exe]`, then under
@@ -362,14 +362,14 @@ A native host build lands at
 - Native macOS arm64/x64, Windows x64/arm64 and Linux x64/arm64 runners can
   build their own target with Cargo.
 - A cross-packaging job must provide a runnable binary through
-  `CABINET_XLSX_SIDECAR_PREBUILT` and set `CABINET_ELECTRON_TARGET_PLATFORM`
-  plus `CABINET_ELECTRON_TARGET_ARCH`. Packaging fails rather than silently
+  `CABINET_XLSX_SIDECAR_PREBUILT` and set `CABINET_TARGET_PLATFORM`
+  plus `CABINET_TARGET_ARCH`. Packaging fails rather than silently
   shipping an XLSX editor that cannot save.
 - A macOS universal release binary is built in the GenOffice release process
   by compiling `x86_64-apple-darwin` and `aarch64-apple-darwin` and merging
   them with `lipo`; set `CABINET_XLSX_UNIVERSAL=1` to run that path. Cabinet may
   also pass a universal file as the prebuilt for both macOS package
-  architectures. Local `electron:prep` builds only the host
+  architectures. Local `package:prep` builds only the host
   architecture so contributors do not need both Rust targets.
 - Linux CI needs Cargo/Rust installed. Cache `build/xlsx-sidecar-target/`, but
   never commit it or the generated binaries under `resources/documents/xlsx/`.

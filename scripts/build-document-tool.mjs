@@ -8,7 +8,7 @@
  * The helper is plain HTTP + path utils — no engines, no sqlite, no vendor
  * code. The worker DOES include the vendored engines, so the packages that
  * load real files from disk at runtime (wasm) stay EXTERNAL: they are staged
- * into a node_modules dir beside the bundle by electron:prep and resolve via
+ * into a node_modules dir beside the bundle by package:prep and resolve via
  * normal Node resolution.
  */
 import { build as bundle } from "esbuild";

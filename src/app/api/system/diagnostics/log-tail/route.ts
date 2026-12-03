@@ -4,7 +4,7 @@ import { redactSecrets } from "@/lib/log/redact";
 
 export const dynamic = "force-dynamic";
 
-const PROCS: LogProcess[] = ["next", "daemon", "electron", "renderer"];
+const PROCS: LogProcess[] = ["next", "daemon", "launcher", "renderer"];
 const MAX_TAIL_BYTES = 1024 * 1024; // 1 MB hard cap (PRD §3.5)
 
 /**

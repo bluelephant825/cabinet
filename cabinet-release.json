@@ -28,18 +28,5 @@
   "npmPackage": "create-cabinet",
   "createCabinetVersion": "0.7.1",
   "cabinetaiPackage": "cabinetai",
-  "cabinetaiVersion": "0.7.1",
-  "electron": {
-    "macos": {
-      "arch": "arm64",
-      "zipAssetName": "Cabinet-darwin-arm64-0.7.1.zip",
-      "dmgAssetName": "Cabinet-0.7.1-arm64.dmg"
-    },
-    "windows": {
-      "zipAssetName": "Cabinet-win32-x64-0.7.1.zip",
-      "setupExeAssetName": "Cabinet-0.7.1.Setup.exe",
-      "nupkgAssetName": "cabinet-0.7.1-full.nupkg",
-      "releasesAssetName": "RELEASES"
-    }
-  }
+  "cabinetaiVersion": "0.7.1"
 }

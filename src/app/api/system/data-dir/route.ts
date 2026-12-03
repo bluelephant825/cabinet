@@ -6,7 +6,7 @@ import { INSTALL_CONFIG_PATH } from "@/lib/runtime/runtime-config";
 
 export const dynamic = "force-dynamic";
 
-function electronConfigPath(): string | null {
+function desktopConfigPath(): string | null {
   const userData = process.env.CABINET_USER_DATA?.trim();
   if (!userData) return null;
   return path.join(userData, "cabinet-config.json");
@@ -27,12 +27,12 @@ async function persistDataDir(newDir: string): Promise<void> {
   };
 
   // Always write to PROJECT_ROOT/.cabinet-install.json (source-mode path).
-  // In Electron mode, also write to <userData>/cabinet-config.json — that's
-  // the file the Electron main process reads at boot.
+  // In desktop mode, also write to <userData>/cabinet-config.json — that's
+  // the file the desktop launcher reads at boot.
   await writeTo(INSTALL_CONFIG_PATH).catch(() => {});
-  const electronPath = electronConfigPath();
-  if (electronPath) {
-    await writeTo(electronPath);
+  const configPath = desktopConfigPath();
+  if (configPath) {
+    await writeTo(configPath);
   }
 }
 
