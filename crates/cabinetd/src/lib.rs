@@ -16,7 +16,11 @@ use tower_http::trace::TraceLayer;
 use utoipa::{IntoParams, OpenApi, ToSchema};
 
 use cabinet_core::agents::{
-    ConversationSummary, PersonaSummary, list_conversations, list_personas,
+    AgentOkResponse, AppendTurnRequest, ConversationDetail, ConversationSummary, ConversationTurn,
+    CreateConversationRequest, PersonaDetail, PersonaSummary, UpdateConversationRequest,
+    WritePersonaRequest, append_conversation_turn, create_conversation, delete_conversation,
+    delete_persona, get_conversation, list_conversations, list_personas, read_persona,
+    update_conversation_meta, write_persona_atomic,
 };
 use cabinet_core::assets::{
     AssetDeleteResponse, AssetWriteResponse, delete_asset, mime_type_for_path, parse_byte_range,
@@ -216,6 +220,13 @@ pub struct ConversationListQuery {
     pub limit: Option<usize>,
 }
 
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct CabinetHintQuery {
+    /// Optional top-level room/cabinet slug hint.
+    pub cabinet: Option<String>,
+}
+
 #[derive(OpenApi)]
 #[openapi(
     info(
@@ -266,7 +277,15 @@ pub struct ConversationListQuery {
         update_room_v1,
         delete_room_v1,
         list_agent_personas_v1,
+        read_agent_persona_v1,
+        write_agent_persona_v1,
+        delete_agent_persona_v1,
         list_agent_conversations_v1,
+        create_agent_conversation_v1,
+        get_agent_conversation_v1,
+        update_agent_conversation_v1,
+        delete_agent_conversation_v1,
+        append_agent_conversation_turn_v1,
     ),
     components(schemas(
         ApiErrorBody,
@@ -329,7 +348,15 @@ pub struct ConversationListQuery {
         UpdateRoomRequest,
         DeleteRoomResponse,
         PersonaSummary,
+        PersonaDetail,
+        WritePersonaRequest,
         ConversationSummary,
+        ConversationTurn,
+        ConversationDetail,
+        CreateConversationRequest,
+        AppendTurnRequest,
+        UpdateConversationRequest,
+        AgentOkResponse,
     ))
 )]
 pub struct ApiDoc;
@@ -415,7 +442,26 @@ pub fn build_router(state: AppState) -> Router {
                 .delete(delete_room_v1),
         )
         .route("/v1/agents/personas", get(list_agent_personas_v1))
-        .route("/v1/agents/conversations", get(list_agent_conversations_v1))
+        .route(
+            "/v1/agents/personas/{slug}",
+            get(read_agent_persona_v1)
+                .put(write_agent_persona_v1)
+                .delete(delete_agent_persona_v1),
+        )
+        .route(
+            "/v1/agents/conversations",
+            get(list_agent_conversations_v1).post(create_agent_conversation_v1),
+        )
+        .route(
+            "/v1/agents/conversations/{id}",
+            get(get_agent_conversation_v1)
+                .patch(update_agent_conversation_v1)
+                .delete(delete_agent_conversation_v1),
+        )
+        .route(
+            "/v1/agents/conversations/{id}/turns",
+            post(append_agent_conversation_turn_v1),
+        )
         .route("/v1/events", get(events_sse_v1))
         // Drop-in compatibility alias for legacy daemon `/search`
         .route("/search", get(search_v1))
@@ -1520,6 +1566,215 @@ async fn list_agent_conversations_v1(
         include_other_rooms,
         params.limit.unwrap_or(50),
     )?))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/agents/personas/{slug}",
+    params(
+        ("slug" = String, Path, description = "Agent persona slug"),
+        CabinetHintQuery
+    ),
+    responses(
+        (status = 200, description = "Read an agent persona markdown file and parsed metadata", body = PersonaDetail),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Persona not found", body = ApiErrorBody)
+    )
+)]
+async fn read_agent_persona_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(slug): AxumPath<String>,
+    Query(params): Query<CabinetHintQuery>,
+) -> Result<Json<PersonaDetail>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(read_persona(
+        &state.config.data_dir,
+        &slug,
+        params.cabinet.as_deref(),
+    )?))
+}
+
+#[utoipa::path(
+    put,
+    path = "/v1/agents/personas/{slug}",
+    params(("slug" = String, Path, description = "Agent persona slug")),
+    request_body = WritePersonaRequest,
+    responses(
+        (status = 200, description = "Create or update an agent persona atomically", body = PersonaDetail),
+        (status = 400, description = "Invalid persona slug", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 403, description = "Path traversal rejected", body = ApiErrorBody)
+    )
+)]
+async fn write_agent_persona_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(slug): AxumPath<String>,
+    Json(payload): Json<WritePersonaRequest>,
+) -> Result<Json<PersonaDetail>, ApiError> {
+    require_auth(&state, &headers)?;
+    let detail = write_persona_atomic(&state.config.data_dir, &slug, payload)?;
+    state
+        .events
+        .publish("agents", "persona:written", Some(detail.slug.clone()));
+    Ok(Json(detail))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/v1/agents/personas/{slug}",
+    params(
+        ("slug" = String, Path, description = "Agent persona slug"),
+        CabinetHintQuery
+    ),
+    responses(
+        (status = 200, description = "Delete an agent persona file", body = AgentOkResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Persona not found", body = ApiErrorBody)
+    )
+)]
+async fn delete_agent_persona_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(slug): AxumPath<String>,
+    Query(params): Query<CabinetHintQuery>,
+) -> Result<Json<AgentOkResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let res = delete_persona(&state.config.data_dir, &slug, params.cabinet.as_deref())?;
+    state
+        .events
+        .publish("agents", "persona:deleted", Some(res.id.clone()));
+    Ok(Json(res))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/agents/conversations",
+    request_body = CreateConversationRequest,
+    responses(
+        (status = 200, description = "Create a new room-scoped agent conversation atomically", body = ConversationDetail),
+        (status = 400, description = "Invalid conversation id or agent slug", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 403, description = "Path traversal rejected", body = ApiErrorBody)
+    )
+)]
+async fn create_agent_conversation_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<CreateConversationRequest>,
+) -> Result<Json<ConversationDetail>, ApiError> {
+    require_auth(&state, &headers)?;
+    let detail = create_conversation(&state.config.data_dir, payload)?;
+    state
+        .events
+        .publish("agents", "conversation:created", Some(detail.id.clone()));
+    Ok(Json(detail))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/agents/conversations/{id}",
+    params(
+        ("id" = String, Path, description = "Conversation ID"),
+        CabinetHintQuery
+    ),
+    responses(
+        (status = 200, description = "Read full conversation metadata, prompt, transcript, and ordered turns", body = ConversationDetail),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Conversation not found", body = ApiErrorBody)
+    )
+)]
+async fn get_agent_conversation_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Query(params): Query<CabinetHintQuery>,
+) -> Result<Json<ConversationDetail>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(get_conversation(
+        &state.config.data_dir,
+        &id,
+        params.cabinet.as_deref(),
+    )?))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/v1/agents/conversations/{id}",
+    params(("id" = String, Path, description = "Conversation ID")),
+    request_body = UpdateConversationRequest,
+    responses(
+        (status = 200, description = "Atomically merge fields into conversation meta.json", body = ConversationDetail),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Conversation not found", body = ApiErrorBody)
+    )
+)]
+async fn update_agent_conversation_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(payload): Json<UpdateConversationRequest>,
+) -> Result<Json<ConversationDetail>, ApiError> {
+    require_auth(&state, &headers)?;
+    let detail = update_conversation_meta(&state.config.data_dir, &id, payload)?;
+    state
+        .events
+        .publish("agents", "conversation:updated", Some(detail.id.clone()));
+    Ok(Json(detail))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/v1/agents/conversations/{id}",
+    params(
+        ("id" = String, Path, description = "Conversation ID"),
+        CabinetHintQuery
+    ),
+    responses(
+        (status = 200, description = "Delete a conversation directory", body = AgentOkResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Conversation not found", body = ApiErrorBody)
+    )
+)]
+async fn delete_agent_conversation_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Query(params): Query<CabinetHintQuery>,
+) -> Result<Json<AgentOkResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let res = delete_conversation(&state.config.data_dir, &id, params.cabinet.as_deref())?;
+    state
+        .events
+        .publish("agents", "conversation:deleted", Some(res.id.clone()));
+    Ok(Json(res))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/agents/conversations/{id}/turns",
+    params(("id" = String, Path, description = "Conversation ID")),
+    request_body = AppendTurnRequest,
+    responses(
+        (status = 200, description = "Append a user or agent turn atomically and update meta.json", body = ConversationTurn),
+        (status = 400, description = "Invalid turn role", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Conversation not found", body = ApiErrorBody)
+    )
+)]
+async fn append_agent_conversation_turn_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(payload): Json<AppendTurnRequest>,
+) -> Result<Json<ConversationTurn>, ApiError> {
+    require_auth(&state, &headers)?;
+    let turn = append_conversation_turn(&state.config.data_dir, &id, payload)?;
+    state
+        .events
+        .publish("agents", "conversation:turn", Some(id));
+    Ok(Json(turn))
 }
 
 /// Optional static SPA host (`CABINET_STATIC_DIR`): serves built frontend files directly

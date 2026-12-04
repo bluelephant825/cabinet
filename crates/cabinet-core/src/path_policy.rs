@@ -153,7 +153,7 @@ pub fn virtual_path_for_index(data_dir: &Path, fs_path: &Path) -> Option<String>
 
 /// Top-level room slug a filesystem path lives in (first path segment under `data_dir`).
 pub fn room_of(data_dir: &Path, fs_path: &Path) -> Option<String> {
-    let rel = fs_path.strip_prefix(data_dir).ok()?;
+    let rel = strip_data_dir_prefix(data_dir, fs_path)?;
     let first = rel.components().next()?;
     match first {
         Component::Normal(seg) => {

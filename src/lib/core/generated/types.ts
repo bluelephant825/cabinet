@@ -14,9 +14,27 @@ export interface AgentHit {
   title: string;
 }
 
+export interface AgentOkResponse {
+  id: string;
+  ok: boolean;
+}
+
 export interface ApiErrorBody {
   code: string;
   error: string;
+}
+
+export interface AppendTurnRequest {
+  awaitingInput?: boolean | null;
+  cabinet?: string | null;
+  content: string;
+  error?: string | null;
+  exitCode?: number | null;
+  pending?: boolean | null;
+  role: string;
+  status?: string | null;
+  summary?: string | null;
+  turn?: number | null;
 }
 
 export interface AssetDeleteResponse {
@@ -54,6 +72,24 @@ export interface AutomationRunInfo {
   runId: string;
 }
 
+export interface ConversationDetail {
+  agent?: string | null;
+  awaitingInput?: boolean | null;
+  cabinet?: string | null;
+  completedAt?: string | null;
+  createdAt?: string | null;
+  id: string;
+  prompt: string;
+  status?: string | null;
+  summary?: string | null;
+  title?: string | null;
+  transcript?: string | null;
+  trigger?: string | null;
+  turnCount: number;
+  turns: ConversationTurn[];
+  updatedAt?: string | null;
+}
+
 export interface ConversationSummary {
   agent?: string | null;
   cabinet?: string | null;
@@ -63,6 +99,18 @@ export interface ConversationSummary {
   title?: string | null;
   turnCount: number;
   updatedAt?: string | null;
+}
+
+export interface ConversationTurn {
+  awaitingInput?: boolean | null;
+  content: string;
+  error?: string | null;
+  exitCode?: number | null;
+  id: string;
+  pending?: boolean | null;
+  role: string;
+  ts: string;
+  turn: number;
 }
 
 export interface CoreEvent {
@@ -75,6 +123,16 @@ export interface CoreEvent {
 export interface CreateAutomationRunRequest {
   hiddenOrigin?: string | null;
   runId: string;
+}
+
+export interface CreateConversationRequest {
+  agent: string;
+  cabinet?: string | null;
+  id?: string | null;
+  prompt: string;
+  status?: string | null;
+  title?: string | null;
+  trigger?: string | null;
 }
 
 export interface CreateRoomRequest {
@@ -215,6 +273,17 @@ export interface PageHit {
   matches: SearchMatch[];
   modified?: string | null;
   path: string;
+  tags: string[];
+  title: string;
+}
+
+export interface PersonaDetail {
+  cabinet?: string | null;
+  content: string;
+  department?: string | null;
+  provider?: string | null;
+  role?: string | null;
+  slug: string;
   tags: string[];
   title: string;
 }
@@ -395,6 +464,17 @@ export interface TreeNode {
   type: string;
 }
 
+export interface UpdateConversationRequest {
+  awaitingInput?: boolean | null;
+  cabinet?: string | null;
+  completedAt?: string | null;
+  errorHint?: string | null;
+  errorKind?: string | null;
+  status?: string | null;
+  summary?: string | null;
+  title?: string | null;
+}
+
 export interface UpdateRoomRequest {
   color?: string | null;
   icon?: string | null;
@@ -439,4 +519,9 @@ export interface WritePageResponse {
   path: string;
 }
 
-export type CoreApiPath = "/health" | "/v1/agents/conversations" | "/v1/agents/personas" | "/v1/assets/{path}" | "/v1/auth/status" | "/v1/auth/verify" | "/v1/browser/automation/runs" | "/v1/browser/automation/runs/{run_id}" | "/v1/browser/automation/runs/{run_id}/targets" | "/v1/browser/automation/runs/{run_id}/targets/{target_id}/can-close" | "/v1/browser/policy/validate-url" | "/v1/db/status" | "/v1/files/list" | "/v1/files/page" | "/v1/files/page/move" | "/v1/git/commit" | "/v1/git/diff" | "/v1/git/log" | "/v1/git/status" | "/v1/pty/sessions" | "/v1/pty/sessions/{id}" | "/v1/pty/sessions/{id}/input" | "/v1/pty/sessions/{id}/output" | "/v1/pty/sessions/{id}/resize" | "/v1/rooms" | "/v1/scheduler/jobs" | "/v1/scheduler/jobs/{id}" | "/v1/scheduler/jobs/{id}/trigger" | "/v1/search" | "/v1/search/reindex" | "/v1/security/ssrf-check" | "/v1/system/info" | "/v1/tree";
+export interface WritePersonaRequest {
+  cabinet?: string | null;
+  content: string;
+}
+
+export type CoreApiPath = "/health" | "/v1/agents/conversations" | "/v1/agents/conversations/{id}" | "/v1/agents/conversations/{id}/turns" | "/v1/agents/personas" | "/v1/agents/personas/{slug}" | "/v1/assets/{path}" | "/v1/auth/status" | "/v1/auth/verify" | "/v1/browser/automation/runs" | "/v1/browser/automation/runs/{run_id}" | "/v1/browser/automation/runs/{run_id}/targets" | "/v1/browser/automation/runs/{run_id}/targets/{target_id}/can-close" | "/v1/browser/policy/validate-url" | "/v1/db/status" | "/v1/files/list" | "/v1/files/page" | "/v1/files/page/move" | "/v1/git/commit" | "/v1/git/diff" | "/v1/git/log" | "/v1/git/status" | "/v1/pty/sessions" | "/v1/pty/sessions/{id}" | "/v1/pty/sessions/{id}/input" | "/v1/pty/sessions/{id}/output" | "/v1/pty/sessions/{id}/resize" | "/v1/rooms" | "/v1/scheduler/jobs" | "/v1/scheduler/jobs/{id}" | "/v1/scheduler/jobs/{id}/trigger" | "/v1/search" | "/v1/search/reindex" | "/v1/security/ssrf-check" | "/v1/system/info" | "/v1/tree";

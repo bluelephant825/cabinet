@@ -1,13 +1,18 @@
 import type {
+  AgentOkResponse,
   ApiErrorBody,
+  AppendTurnRequest,
   AssetDeleteResponse,
   AssetWriteResponse,
   AuthStatusResponse,
   AuthVerifyRequest,
   AuthVerifyResponse,
   AutomationRunInfo,
+  ConversationDetail,
   ConversationSummary,
+  ConversationTurn,
   CreateAutomationRunRequest,
+  CreateConversationRequest,
   CreateRoomRequest,
   DbStatus,
   DeletePageResponse,
@@ -22,6 +27,7 @@ import type {
   MovePageRequest,
   MovePageResponse,
   PageDocument,
+  PersonaDetail,
   PersonaSummary,
   PtyOkResponse,
   PtyOutputResponse,
@@ -38,12 +44,14 @@ import type {
   SystemInfoResponse,
   TargetPolicyCheckResponse,
   TreeNode,
+  UpdateConversationRequest,
   UpdateRoomRequest,
   UpsertScheduledJobRequest,
   ValidateTabUrlRequest,
   ValidateTabUrlResponse,
   WritePageRequest,
   WritePageResponse,
+  WritePersonaRequest,
 } from "./generated/types";
 
 export type * from "./generated/types";
@@ -466,6 +474,92 @@ export class CabinetCoreClient {
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return this.request<ConversationSummary[]>(
       `/v1/agents/conversations${suffix}`,
+    );
+  }
+
+  readPersona(slug: string, cabinet?: string): Promise<PersonaDetail> {
+    const qs = new URLSearchParams();
+    if (cabinet) qs.set("cabinet", cabinet);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request<PersonaDetail>(
+      `/v1/agents/personas/${encodeURIComponent(slug)}${suffix}`,
+    );
+  }
+
+  writePersona(
+    slug: string,
+    payload: WritePersonaRequest,
+  ): Promise<PersonaDetail> {
+    return this.request<PersonaDetail>(
+      `/v1/agents/personas/${encodeURIComponent(slug)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      },
+    );
+  }
+
+  deletePersona(slug: string, cabinet?: string): Promise<AgentOkResponse> {
+    const qs = new URLSearchParams();
+    if (cabinet) qs.set("cabinet", cabinet);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request<AgentOkResponse>(
+      `/v1/agents/personas/${encodeURIComponent(slug)}${suffix}`,
+      { method: "DELETE" },
+    );
+  }
+
+  createConversation(
+    payload: CreateConversationRequest,
+  ): Promise<ConversationDetail> {
+    return this.request<ConversationDetail>("/v1/agents/conversations", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  getConversation(id: string, cabinet?: string): Promise<ConversationDetail> {
+    const qs = new URLSearchParams();
+    if (cabinet) qs.set("cabinet", cabinet);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request<ConversationDetail>(
+      `/v1/agents/conversations/${encodeURIComponent(id)}${suffix}`,
+    );
+  }
+
+  updateConversation(
+    id: string,
+    payload: UpdateConversationRequest,
+  ): Promise<ConversationDetail> {
+    return this.request<ConversationDetail>(
+      `/v1/agents/conversations/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      },
+    );
+  }
+
+  appendConversationTurn(
+    id: string,
+    payload: AppendTurnRequest,
+  ): Promise<ConversationTurn> {
+    return this.request<ConversationTurn>(
+      `/v1/agents/conversations/${encodeURIComponent(id)}/turns`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    );
+  }
+
+  deleteConversation(id: string, cabinet?: string): Promise<AgentOkResponse> {
+    const qs = new URLSearchParams();
+    if (cabinet) qs.set("cabinet", cabinet);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request<AgentOkResponse>(
+      `/v1/agents/conversations/${encodeURIComponent(id)}${suffix}`,
+      { method: "DELETE" },
     );
   }
 

@@ -105,7 +105,10 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
     assert.ok(spec.paths["/v1/browser/automation/runs"]);
     assert.ok(spec.paths["/v1/rooms"]);
     assert.ok(spec.paths["/v1/agents/personas"]);
+    assert.ok(spec.paths["/v1/agents/personas/{slug}"]);
     assert.ok(spec.paths["/v1/agents/conversations"]);
+    assert.ok(spec.paths["/v1/agents/conversations/{id}"]);
+    assert.ok(spec.paths["/v1/agents/conversations/{id}/turns"]);
     assert.ok(spec.components.schemas.SearchResponse);
     assert.ok(spec.components.schemas.HealthResponse);
     assert.ok(spec.components.schemas.DbStatus);
@@ -119,7 +122,10 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
     assert.ok(spec.components.schemas.RoomsListResponse);
     assert.ok(spec.components.schemas.RoomMeta);
     assert.ok(spec.components.schemas.PersonaSummary);
+    assert.ok(spec.components.schemas.PersonaDetail);
     assert.ok(spec.components.schemas.ConversationSummary);
+    assert.ok(spec.components.schemas.ConversationDetail);
+    assert.ok(spec.components.schemas.ConversationTurn);
   });
 
   it("runs health, auth, tree, search, page CRUD, SSRF, and live SSE/FSEvents end-to-end", async (t) => {
@@ -659,7 +665,74 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
       assert.equal(alphaConvs[0].id, "conv-a");
       assert.equal(alphaConvs[0].turnCount, 1);
 
-      // 19. Native Rust supervisor resolves config and finds bundled cabinetd
+      // 19. Persona & multi-turn Conversation CRUD roundtrip
+      const writtenPersona = await client.writePersona("architect", {
+        cabinet: "room-alpha",
+        content:
+          "---\nslug: architect\ndisplayName: Rust Architect\nprovider: claude\n---\nSystem prompt.\n",
+      });
+      assert.equal(writtenPersona.title, "Rust Architect");
+      assert.equal(writtenPersona.cabinet, "room-alpha");
+
+      const readPersona = await client.readPersona("architect", "room-alpha");
+      assert.equal(readPersona.slug, "architect");
+
+      const createdConv = await client.createConversation({
+        id: "conv-live-5a",
+        cabinet: "room-alpha",
+        agent: "architect",
+        title: "Phase 5A Live Test",
+        prompt: "Build native conversation persistence.",
+      });
+      assert.equal(createdConv.id, "conv-live-5a");
+      assert.equal(createdConv.turns.length, 1);
+
+      const turn1Agent = await client.appendConversationTurn("conv-live-5a", {
+        cabinet: "room-alpha",
+        role: "agent",
+        content: "Turn 1 response written to transcript.txt.",
+        exitCode: 0,
+        awaitingInput: true,
+      });
+      assert.equal(turn1Agent.turn, 1);
+
+      const turn2User = await client.appendConversationTurn("conv-live-5a", {
+        cabinet: "room-alpha",
+        role: "user",
+        content: "Follow up on turn 2.",
+      });
+      assert.equal(turn2User.turn, 2);
+
+      const turn2Agent = await client.appendConversationTurn("conv-live-5a", {
+        cabinet: "room-alpha",
+        role: "agent",
+        content: "Turn 2 completed.",
+        exitCode: 0,
+        status: "completed",
+        summary: "All turns persisted atomically",
+      });
+      assert.equal(turn2Agent.turn, 2);
+
+      const convDetail = await client.getConversation("conv-live-5a");
+      assert.equal(convDetail.turns.length, 4);
+      assert.equal(convDetail.status, "completed");
+      assert.equal(convDetail.summary, "All turns persisted atomically");
+
+      const patchedConv = await client.updateConversation("conv-live-5a", {
+        title: "Phase 5A Live Test (Verified)",
+      });
+      assert.equal(patchedConv.title, "Phase 5A Live Test (Verified)");
+
+      assert.equal(
+        (await client.deleteConversation("conv-live-5a", "room-alpha")).ok,
+        true,
+      );
+      assert.equal(
+        (await client.deletePersona("architect", "room-alpha")).ok,
+        true,
+      );
+
+      // 20. Native Rust supervisor resolves config and finds bundled cabinetd
       if (fs.existsSync(SUPERVISOR_BIN)) {
         const dryRunOut = execFileSync(SUPERVISOR_BIN, ["--dry-run-config"], {
           env: {
