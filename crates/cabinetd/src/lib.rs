@@ -1,31 +1,42 @@
+use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use futures_util::stream::{self, Stream};
 use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast::error::RecvError;
 use tower_http::trace::TraceLayer;
 use utoipa::{IntoParams, OpenApi, ToSchema};
 
 use cabinet_core::config::CoreConfig;
 use cabinet_core::error::{ApiErrorBody, CoreError};
+use cabinet_core::events::{CoreEvent, EventBus};
 use cabinet_core::files::{
-    DirectoryEntry, DirectoryListing, PageDocument, WritePageRequest, WritePageResponse,
-    list_directory, read_page, write_page_atomic,
+    DeletePageResponse, DirectoryEntry, DirectoryListing, MovePageRequest, MovePageResponse,
+    PageDocument, WritePageRequest, WritePageResponse, delete_page, list_directory, move_page,
+    read_page, write_page_atomic,
 };
 use cabinet_core::markdown::FrontmatterData;
 use cabinet_core::search::{
     AgentHit, PageHit, ReindexStats, SearchEngine, SearchMatch, SearchResponse, SearchScope,
     TaskHit,
 };
+use cabinet_core::ssrf::{SsrfCheckResult, validate_public_http_url};
+use cabinet_core::tree::{TreeCache, TreeFrontmatter, TreeGoogleFrontmatter, TreeNode};
 use cabinet_core::watcher::{FileWatcherHandle, WatcherStatus};
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<CoreConfig>,
     pub search: SearchEngine,
+    pub tree: TreeCache,
+    pub events: EventBus,
     pub watcher: Arc<FileWatcherHandle>,
 }
 
@@ -36,6 +47,7 @@ pub struct HealthResponse {
     pub version: String,
     pub index_ready: bool,
     pub indexed_pages: usize,
+    pub event_subscribers: usize,
     pub watcher: WatcherStatus,
 }
 
@@ -58,6 +70,16 @@ pub struct SearchQuery {
 
 #[derive(Debug, Deserialize, IntoParams)]
 #[serde(rename_all = "camelCase")]
+pub struct TreeQuery {
+    /// Set to `1` or `true` to include dotfiles and ignored folders.
+    #[serde(alias = "showHidden")]
+    pub show_hidden: Option<String>,
+    /// Set to `1` or `true` to bypass the in-process cache and rescan disk.
+    pub fresh: Option<String>,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
 pub struct ListFilesQuery {
     /// Virtual directory path relative to the active cabinet root (empty for root).
     #[serde(default)]
@@ -69,9 +91,22 @@ pub struct ListFilesQuery {
 
 #[derive(Debug, Deserialize, IntoParams)]
 #[serde(rename_all = "camelCase")]
-pub struct ReadPageQuery {
+pub struct PagePathQuery {
     /// Virtual page path (with or without `.md`).
     pub path: String,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct EventsQuery {
+    /// Optional channel filter (`files`, `search`, `tree`, or `*` for all).
+    pub channel: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SsrfCheckRequest {
+    pub url: String,
 }
 
 #[derive(OpenApi)]
@@ -79,20 +114,25 @@ pub struct ReadPageQuery {
     info(
         title = "Cabinet Application Core API",
         version = "0.7.2",
-        description = "OpenAPI-first native Rust core API (`cabinetd`) for Cabinet file management, persistent SQLite FTS5 search, native OS file watching, and room-confined operations."
+        description = "OpenAPI-first native Rust core API (`cabinetd`) for Cabinet file management, sidebar tree, persistent SQLite FTS5 search, native OS file watching, SSE event bus, and security guards."
     ),
     paths(
         health,
         search_v1,
         reindex_v1,
+        tree_v1,
         list_files_v1,
         read_page_v1,
         write_page_v1,
+        delete_page_v1,
+        move_page_v1,
+        ssrf_check_v1,
     ),
     components(schemas(
         ApiErrorBody,
         HealthResponse,
         WatcherStatus,
+        CoreEvent,
         SearchScope,
         SearchMatch,
         PageHit,
@@ -101,11 +141,19 @@ pub struct ReadPageQuery {
         SearchResponse,
         ReindexStats,
         FrontmatterData,
+        TreeGoogleFrontmatter,
+        TreeFrontmatter,
+        TreeNode,
         DirectoryEntry,
         DirectoryListing,
         PageDocument,
         WritePageRequest,
         WritePageResponse,
+        DeletePageResponse,
+        MovePageRequest,
+        MovePageResponse,
+        SsrfCheckRequest,
+        SsrfCheckResult,
     ))
 )]
 pub struct ApiDoc;
@@ -121,8 +169,17 @@ pub fn build_router(state: AppState) -> Router {
         // Canonical OpenAPI v1 routes
         .route("/v1/search", get(search_v1))
         .route("/v1/search/reindex", post(reindex_v1))
+        .route("/v1/tree", get(tree_v1))
         .route("/v1/files/list", get(list_files_v1))
-        .route("/v1/files/page", get(read_page_v1).put(write_page_v1))
+        .route(
+            "/v1/files/page",
+            get(read_page_v1)
+                .put(write_page_v1)
+                .delete(delete_page_v1),
+        )
+        .route("/v1/files/page/move", post(move_page_v1))
+        .route("/v1/security/ssrf-check", post(ssrf_check_v1))
+        .route("/v1/events", get(events_sse_v1))
         // Drop-in compatibility alias for legacy daemon `/search`
         .route("/search", get(search_v1))
         .layer(TraceLayer::new_for_http())
@@ -165,6 +222,19 @@ fn is_truthy(raw: Option<&str>) -> bool {
     matches!(raw, Some("1" | "true" | "TRUE" | "yes"))
 }
 
+fn sync_md_vpath(state: &AppState, vpath: &str) {
+    let md_path = if vpath.ends_with(".md") || vpath.ends_with(".mdx") {
+        vpath.to_string()
+    } else {
+        format!("{vpath}.md")
+    };
+    if let Ok(fs_path) =
+        cabinet_core::path_policy::resolve_content_path(&state.config.data_dir, &md_path)
+    {
+        let _ = state.search.sync_fs_path(&fs_path);
+    }
+}
+
 #[utoipa::path(
     get,
     path = "/health",
@@ -179,6 +249,7 @@ async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, A
         version: env!("CARGO_PKG_VERSION").to_string(),
         index_ready: state.search.is_ready(),
         indexed_pages,
+        event_subscribers: state.events.subscriber_count(),
         watcher: state.watcher.status(),
     }))
 }
@@ -232,7 +303,31 @@ async fn reindex_v1(
 ) -> Result<Json<ReindexStats>, ApiError> {
     require_auth(&state, &headers)?;
     let stats = state.search.rebuild_index()?;
+    state.tree.invalidate();
+    state.events.publish("search", "search:reindexed", None);
+    state.events.publish("tree", "tree:invalidated", None);
     Ok(Json(stats))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/tree",
+    params(TreeQuery),
+    responses(
+        (status = 200, description = "Cabinet sidebar file tree (cached in-process and invalidated live by FSEvents)", body = Vec<TreeNode>),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn tree_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<TreeQuery>,
+) -> Result<Json<Vec<TreeNode>>, ApiError> {
+    require_auth(&state, &headers)?;
+    let show_hidden = is_truthy(params.show_hidden.as_deref());
+    let fresh = is_truthy(params.fresh.as_deref());
+    let nodes = state.tree.get_tree(show_hidden, fresh)?;
+    Ok(Json(nodes))
 }
 
 #[utoipa::path(
@@ -260,7 +355,7 @@ async fn list_files_v1(
 #[utoipa::path(
     get,
     path = "/v1/files/page",
-    params(ReadPageQuery),
+    params(PagePathQuery),
     responses(
         (status = 200, description = "Markdown page content and parsed frontmatter", body = PageDocument),
         (status = 401, description = "Unauthorized", body = ApiErrorBody),
@@ -271,7 +366,7 @@ async fn list_files_v1(
 async fn read_page_v1(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(params): Query<ReadPageQuery>,
+    Query(params): Query<PagePathQuery>,
 ) -> Result<Json<PageDocument>, ApiError> {
     require_auth(&state, &headers)?;
     let doc = read_page(&state.config.data_dir, &params.path)?;
@@ -295,18 +390,141 @@ async fn write_page_v1(
 ) -> Result<Json<WritePageResponse>, ApiError> {
     require_auth(&state, &headers)?;
     let result = write_page_atomic(&state.config.data_dir, &payload.path, &payload.content)?;
-    // Immediately reflect the write in the SQLite FTS5 index without waiting for watcher debounce.
-    let md_path = if result.path.ends_with(".md") || result.path.ends_with(".mdx") {
-        result.path.clone()
-    } else {
-        format!("{}.md", result.path)
-    };
-    if let Ok(fs_path) =
-        cabinet_core::path_policy::resolve_content_path(&state.config.data_dir, &md_path)
-    {
-        let _ = state.search.sync_fs_path(&fs_path);
-    }
+    sync_md_vpath(&state, &result.path);
+    state.tree.invalidate();
+    state
+        .events
+        .publish("files", "file:written", Some(result.path.clone()));
+    state.events.publish("tree", "tree:invalidated", None);
     Ok(Json(result))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/v1/files/page",
+    params(PagePathQuery),
+    responses(
+        (status = 200, description = "Markdown page deleted and removed from search index", body = DeletePageResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 403, description = "Path traversal rejected", body = ApiErrorBody),
+        (status = 404, description = "Page not found", body = ApiErrorBody)
+    )
+)]
+async fn delete_page_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<PagePathQuery>,
+) -> Result<Json<DeletePageResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let result = delete_page(&state.config.data_dir, &params.path)?;
+    let vpath_no_ext = result
+        .path
+        .strip_suffix(".mdx")
+        .or_else(|| result.path.strip_suffix(".md"))
+        .unwrap_or(&result.path);
+    let _ = state.search.remove_page(vpath_no_ext);
+    state.tree.invalidate();
+    state
+        .events
+        .publish("files", "file:deleted", Some(result.path.clone()));
+    state.events.publish("tree", "tree:invalidated", None);
+    Ok(Json(result))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/files/page/move",
+    request_body = MovePageRequest,
+    responses(
+        (status = 200, description = "Markdown page moved and reindexed", body = MovePageResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 403, description = "Path traversal rejected", body = ApiErrorBody),
+        (status = 404, description = "Source page not found", body = ApiErrorBody)
+    )
+)]
+async fn move_page_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<MovePageRequest>,
+) -> Result<Json<MovePageResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let result = move_page(&state.config.data_dir, &payload.from_path, &payload.to_path)?;
+    let from_no_ext = result
+        .from_path
+        .strip_suffix(".mdx")
+        .or_else(|| result.from_path.strip_suffix(".md"))
+        .unwrap_or(&result.from_path);
+    let _ = state.search.remove_page(from_no_ext);
+    sync_md_vpath(&state, &result.to_path);
+    state.tree.invalidate();
+    state
+        .events
+        .publish("files", "file:moved", Some(result.to_path.clone()));
+    state.events.publish("tree", "tree:invalidated", None);
+    Ok(Json(result))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/security/ssrf-check",
+    request_body = SsrfCheckRequest,
+    responses(
+        (status = 200, description = "Static SSRF policy check result for a candidate HTTP(S) URL", body = SsrfCheckResult),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn ssrf_check_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<SsrfCheckRequest>,
+) -> Result<Json<SsrfCheckResult>, ApiError> {
+    require_auth(&state, &headers)?;
+    match validate_public_http_url(&payload.url) {
+        Ok(_) => Ok(Json(SsrfCheckResult {
+            allowed: true,
+            reason: None,
+            resolved_ips: Vec::new(),
+        })),
+        Err(err) => Ok(Json(SsrfCheckResult {
+            allowed: false,
+            reason: Some(err.to_string()),
+            resolved_ips: Vec::new(),
+        })),
+    }
+}
+
+async fn events_sse_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<EventsQuery>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    require_auth(&state, &headers)?;
+    let filter = params.channel.unwrap_or_else(|| "*".to_string());
+    let rx = state.events.subscribe();
+
+    let stream = stream::unfold((rx, filter), |(mut rx, filter)| async move {
+        loop {
+            match rx.recv().await {
+                Ok(evt) => {
+                    if filter != "*" && evt.channel != filter {
+                        continue;
+                    }
+                    if let Ok(json) = serde_json::to_string(&evt) {
+                        let sse_evt = Event::default().event(&evt.event_type).data(json);
+                        return Some((Ok(sse_evt), (rx, filter)));
+                    }
+                }
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => return None,
+            }
+        }
+    });
+
+    Ok(Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(20))
+            .text("ping"),
+    ))
 }
 
 #[cfg(test)]
@@ -329,11 +547,15 @@ mod tests {
             port: 0,
             watch: false,
         };
-        let search = SearchEngine::open_in_memory(data_dir).unwrap();
+        let search = SearchEngine::open_in_memory(data_dir.clone()).unwrap();
         search.rebuild_index().unwrap();
+        let tree = TreeCache::new(data_dir);
+        let events = EventBus::new(64);
         let state = AppState {
             config: Arc::new(config),
             search,
+            tree,
+            events,
             watcher: Arc::new(FileWatcherHandle::disabled()),
         };
         (tmp, build_router(state))
@@ -366,10 +588,14 @@ mod tests {
         let spec: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(spec["info"]["title"], "Cabinet Application Core API");
         assert!(spec["paths"]["/v1/search"]["get"].is_object());
+        assert!(spec["paths"]["/v1/tree"]["get"].is_object());
+        assert!(spec["paths"]["/v1/files/page"]["delete"].is_object());
+        assert!(spec["paths"]["/v1/files/page/move"]["post"].is_object());
+        assert!(spec["paths"]["/v1/security/ssrf-check"]["post"].is_object());
     }
 
     #[tokio::test]
-    async fn enforces_bearer_auth_and_atomic_write_search_roundtrip() {
+    async fn enforces_bearer_auth_tree_crud_move_delete_and_ssrf() {
         let (_tmp, app) = test_app(Some("top-secret"));
 
         // Missing auth fails with 401.
@@ -399,7 +625,7 @@ mod tests {
             .unwrap();
         assert_eq!(traversal.status(), StatusCode::FORBIDDEN);
 
-        // Atomic write immediately indexes the page for search.
+        // Atomic write immediately indexes the page and invalidates tree cache.
         let write_body = serde_json::json!({
             "path": "work/architecture",
             "content": "---\ntitle: OpenAPI Core\ntags:\n  - rust\n---\n# Architecture\nCabinet Rust core with FTS5.\n"
@@ -419,8 +645,49 @@ mod tests {
             .unwrap();
         assert_eq!(write_res.status(), StatusCode::OK);
 
-        // Search scoped to work finds it.
+        // Tree endpoint returns the new page under work.
+        let tree_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/tree")
+                    .header("authorization", "Bearer top-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tree_res.status(), StatusCode::OK);
+        let tree_bytes = axum::body::to_bytes(tree_res.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let tree: Vec<TreeNode> = serde_json::from_slice(&tree_bytes).unwrap();
+        assert_eq!(tree.len(), 1);
+        assert_eq!(tree[0].path, "work");
+        assert_eq!(tree[0].children.as_ref().unwrap()[0].path, "work/architecture");
+
+        // Move page and confirm search finds it at the new path.
+        let move_body = serde_json::json!({
+            "fromPath": "work/architecture",
+            "toPath": "work/rust-core"
+        });
+        let move_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/files/page/move")
+                    .header("authorization", "Bearer top-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(move_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(move_res.status(), StatusCode::OK);
+
         let search_res = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/v1/search?q=FTS5&cabinet=work")
@@ -436,7 +703,74 @@ mod tests {
             .unwrap();
         let parsed: SearchResponse = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(parsed.pages.len(), 1);
-        assert_eq!(parsed.pages[0].path, "work/architecture");
-        assert_eq!(parsed.pages[0].title, "OpenAPI Core");
+        assert_eq!(parsed.pages[0].path, "work/rust-core");
+
+        // Delete page removes it from search.
+        let del_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/v1/files/page?path=work/rust-core")
+                    .header("authorization", "Bearer top-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_res.status(), StatusCode::OK);
+
+        let after_del = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/search?q=FTS5&cabinet=work")
+                    .header("authorization", "Bearer top-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(after_del.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let parsed: SearchResponse = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed.pages.len(), 0);
+
+        // SSRF check blocks cloud metadata IP and allows public HTTPS URL.
+        let ssrf_bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/security/ssrf-check")
+                    .header("authorization", "Bearer top-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"url":"http://169.254.169.254/latest"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bad_body: SsrfCheckResult =
+            serde_json::from_slice(&axum::body::to_bytes(ssrf_bad.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert!(!bad_body.allowed);
+
+        let ssrf_ok = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/security/ssrf-check")
+                    .header("authorization", "Bearer top-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"url":"https://example.com/file.pdf"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let ok_body: SsrfCheckResult =
+            serde_json::from_slice(&axum::body::to_bytes(ssrf_ok.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert!(ok_body.allowed);
     }
 }

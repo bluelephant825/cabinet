@@ -16,6 +16,7 @@ license = "MIT"
 [workspace.dependencies]
 axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 notify = "8"
 notify-debouncer-mini = "0.7"
 regex = "1"

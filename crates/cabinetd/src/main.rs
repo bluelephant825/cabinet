@@ -2,7 +2,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use cabinet_core::config::CoreConfig;
+use cabinet_core::events::EventBus;
 use cabinet_core::search::SearchEngine;
+use cabinet_core::tree::TreeCache;
 use cabinet_core::watcher::FileWatcherHandle;
 use cabinetd::{AppState, build_router, openapi_json_pretty};
 use tracing::{info, warn};
@@ -35,8 +37,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "initial SQLite FTS5 index ready"
     );
 
+    let tree = TreeCache::new(config.data_dir.clone());
+    let events = EventBus::new(256);
+
     let watcher = if config.watch {
-        match FileWatcherHandle::start(config.data_dir.clone(), search.clone()) {
+        match FileWatcherHandle::start(
+            config.data_dir.clone(),
+            search.clone(),
+            tree.clone(),
+            events.clone(),
+        ) {
             Ok(handle) => {
                 let status = handle.status();
                 info!(backend = %status.backend, "native OS file watcher active");
@@ -55,6 +65,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState {
         config: Arc::new(config),
         search,
+        tree,
+        events,
         watcher: Arc::new(watcher),
     };
 

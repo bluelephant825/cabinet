@@ -57,6 +57,28 @@ pub struct WritePageResponse {
     pub bytes_written: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeletePageResponse {
+    pub ok: bool,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MovePageRequest {
+    pub from_path: String,
+    pub to_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MovePageResponse {
+    pub ok: bool,
+    pub from_path: String,
+    pub to_path: String,
+}
+
 fn format_mtime(meta: &fs::Metadata) -> Option<String> {
     let mtime = meta.modified().ok()?;
     let dur = mtime.duration_since(UNIX_EPOCH).ok()?;
@@ -193,6 +215,54 @@ pub fn write_page_atomic(
         ok: true,
         path: normalized,
         bytes_written: content.len(),
+    })
+}
+
+pub fn delete_page(data_dir: &Path, virtual_path: &str) -> CoreResult<DeletePageResponse> {
+    let (normalized, fs_path) = resolve_markdown_target(data_dir, virtual_path)?;
+    if !fs_path.is_file() {
+        return Err(CoreError::NotFound(normalized));
+    }
+    fs::remove_file(&fs_path)?;
+    Ok(DeletePageResponse {
+        ok: true,
+        path: normalized,
+    })
+}
+
+pub fn move_page(
+    data_dir: &Path,
+    from_virtual_path: &str,
+    to_virtual_path: &str,
+) -> CoreResult<MovePageResponse> {
+    let (from_norm, from_fs) = resolve_markdown_target(data_dir, from_virtual_path)?;
+    if !from_fs.is_file() {
+        return Err(CoreError::NotFound(from_norm));
+    }
+
+    let to_norm = normalize_virtual_path(to_virtual_path);
+    if to_norm.is_empty() {
+        return Err(CoreError::InvalidPath("destination path cannot be empty".into()));
+    }
+    let to_target = if to_norm.ends_with(".md") || to_norm.ends_with(".mdx") {
+        to_norm.clone()
+    } else {
+        format!("{to_norm}.md")
+    };
+    let to_fs = resolve_content_path(data_dir, &to_target)?;
+    if let Some(parent) = to_fs.parent() {
+        fs::create_dir_all(parent)?;
+        let canonical_root = fs::canonicalize(data_dir)?;
+        let canonical_parent = fs::canonicalize(parent)?;
+        if !canonical_parent.starts_with(&canonical_root) {
+            return Err(CoreError::PathTraversal(to_virtual_path.to_string()));
+        }
+    }
+    fs::rename(&from_fs, &to_fs)?;
+    Ok(MovePageResponse {
+        ok: true,
+        from_path: from_norm,
+        to_path: to_norm,
     })
 }
 

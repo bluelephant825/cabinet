@@ -336,9 +336,9 @@ impl SearchEngine {
         )?;
         tx.execute("DELETE FROM pages_fts WHERE id = ?1", params![vpath])?;
         tx.execute(
-            "INSERT INTO pages_fts (id, title, headings, tags, body, path)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![vpath, title, headings, tags_text, body, vpath],
+            "INSERT INTO pages_fts (id, title, headings, tags, body)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![vpath, title, headings, tags_text, body],
         )?;
         tx.commit()?;
         Ok(true)
@@ -421,7 +421,7 @@ impl SearchEngine {
 
             let has_non_body = matched_fields
                 .iter()
-                .any(|f| f == "title" || f == "tags" || f == "headings" || f == "path");
+                .any(|f| f == "title" || f == "tags" || f == "headings");
             if matches.is_empty() && !has_non_body {
                 continue;
             }
@@ -464,7 +464,7 @@ impl SearchEngine {
                  FROM pages_fts f
                  JOIN pages p ON p.id = f.id
                  WHERE pages_fts MATCH ?1
-                 ORDER BY bm25(pages_fts, 0.0, 10.0, 5.0, 3.0, 1.0, 0.5)
+                 ORDER BY bm25(pages_fts, 0.0, 10.0, 5.0, 3.0, 1.0)
                  LIMIT ?2",
             )?;
             let rows = stmt.query_map(params![fts_query, fetch_limit as i64], map_stored_page)?;
@@ -485,7 +485,6 @@ impl SearchEngine {
                     OR lower(headings) LIKE ?1 ESCAPE '\\'
                     OR lower(tags_text) LIKE ?1 ESCAPE '\\'
                     OR lower(body) LIKE ?1 ESCAPE '\\'
-                    OR lower(path) LIKE ?1 ESCAPE '\\'
                  LIMIT ?2",
             )?;
             let rows = stmt.query_map(params![like, fetch_limit as i64], map_stored_page)?;
@@ -535,7 +534,6 @@ fn init_schema(conn: &Connection) -> CoreResult<()> {
              headings,
              tags,
              body,
-             path,
              tokenize = 'unicode61 remove_diacritics 2'
          );",
     )?;

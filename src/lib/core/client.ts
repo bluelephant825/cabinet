@@ -1,11 +1,16 @@
 import type {
   ApiErrorBody,
+  DeletePageResponse,
   DirectoryListing,
   HealthResponse,
+  MovePageRequest,
+  MovePageResponse,
   PageDocument,
   ReindexStats,
   SearchResponse,
   SearchScope,
+  SsrfCheckResult,
+  TreeNode,
   WritePageRequest,
   WritePageResponse,
 } from "./generated/types";
@@ -35,6 +40,11 @@ export interface SearchParams {
   limit?: number;
   cabinet?: string;
   includeOtherRooms?: boolean;
+}
+
+export interface TreeParams {
+  showHidden?: boolean;
+  fresh?: boolean;
 }
 
 /**
@@ -112,6 +122,14 @@ export class CabinetCoreClient {
     return this.request<ReindexStats>("/v1/search/reindex", { method: "POST" });
   }
 
+  tree(params: TreeParams = {}): Promise<TreeNode[]> {
+    const qs = new URLSearchParams();
+    if (params.showHidden) qs.set("showHidden", "1");
+    if (params.fresh) qs.set("fresh", "1");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request<TreeNode[]>(`/v1/tree${suffix}`);
+  }
+
   listFiles(dirPath = "", showHidden = false): Promise<DirectoryListing> {
     const qs = new URLSearchParams();
     if (dirPath) qs.set("path", dirPath);
@@ -128,6 +146,43 @@ export class CabinetCoreClient {
     return this.request<WritePageResponse>("/v1/files/page", {
       method: "PUT",
       body: JSON.stringify(payload),
+    });
+  }
+
+  deletePage(pagePath: string): Promise<DeletePageResponse> {
+    const qs = new URLSearchParams({ path: pagePath });
+    return this.request<DeletePageResponse>(`/v1/files/page?${qs.toString()}`, {
+      method: "DELETE",
+    });
+  }
+
+  movePage(payload: MovePageRequest): Promise<MovePageResponse> {
+    return this.request<MovePageResponse>("/v1/files/page/move", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  ssrfCheck(url: string): Promise<SsrfCheckResult> {
+    return this.request<SsrfCheckResult>("/v1/security/ssrf-check", {
+      method: "POST",
+      body: JSON.stringify({ url }),
+    });
+  }
+
+  /**
+   * Open an authenticated SSE response stream against `/v1/events`.
+   */
+  openEventsStream(channel = "*", signal?: AbortSignal): Promise<Response> {
+    const qs = new URLSearchParams({ channel });
+    const headers = new Headers({ Accept: "text/event-stream" });
+    if (this.token) {
+      headers.set("Authorization", `Bearer ${this.token}`);
+    }
+    return fetch(`${this.baseUrl}/v1/events?${qs.toString()}`, {
+      headers,
+      cache: "no-store",
+      signal,
     });
   }
 }

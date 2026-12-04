@@ -10,7 +10,10 @@ use tracing::{debug, warn};
 use utoipa::ToSchema;
 
 use crate::error::{CoreError, CoreResult};
+use crate::events::EventBus;
+use crate::path_policy::to_virtual_page_path;
 use crate::search::SearchEngine;
+use crate::tree::TreeCache;
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -37,26 +40,43 @@ impl FileWatcherHandle {
         }
     }
 
-    pub fn start(data_dir: PathBuf, engine: SearchEngine) -> CoreResult<Self> {
+    pub fn start(
+        data_dir: PathBuf,
+        engine: SearchEngine,
+        tree_cache: TreeCache,
+        events: EventBus,
+    ) -> CoreResult<Self> {
         let events_processed = Arc::new(AtomicU64::new(0));
         let counter = Arc::clone(&events_processed);
+        let root_for_events = std::fs::canonicalize(&data_dir).unwrap_or_else(|_| data_dir.clone());
 
         let mut debouncer = new_debouncer(
             Duration::from_millis(120),
             move |res: Result<Vec<DebouncedEvent>, notify::Error>| match res {
-                Ok(events) => {
-                    for event in events {
+                Ok(batch) => {
+                    let mut tree_dirty = false;
+                    for event in batch {
                         let path = event.path;
+                        let vpath = to_virtual_page_path(&root_for_events, &path);
+                        tree_dirty = true;
                         match engine.sync_fs_path(&path) {
                             Ok(true) => {
                                 counter.fetch_add(1, Ordering::Relaxed);
                                 debug!(?path, "incrementally synced markdown file");
+                                events.publish("search", "search:indexed", vpath.clone());
                             }
                             Ok(false) => {}
                             Err(err) => {
                                 warn!(?path, %err, "failed to sync changed file");
                             }
                         }
+                        if vpath.is_some() {
+                            events.publish("files", "file:changed", vpath);
+                        }
+                    }
+                    if tree_dirty {
+                        tree_cache.invalidate();
+                        events.publish("tree", "tree:invalidated", None);
                     }
                 }
                 Err(err) => {

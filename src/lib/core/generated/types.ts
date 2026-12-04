@@ -19,6 +19,18 @@ export interface ApiErrorBody {
   error: string;
 }
 
+export interface CoreEvent {
+  channel: string;
+  eventType: string;
+  path?: string | null;
+  timestamp: string;
+}
+
+export interface DeletePageResponse {
+  ok: boolean;
+  path: string;
+}
+
 export interface DirectoryEntry {
   isDir: boolean;
   modified?: string | null;
@@ -37,6 +49,7 @@ export interface FrontmatterData {
   displayName?: string | null;
   icon?: string | null;
   modified?: string | null;
+  order?: number | null;
   provider?: string | null;
   public?: boolean | null;
   role?: string | null;
@@ -46,11 +59,23 @@ export interface FrontmatterData {
 }
 
 export interface HealthResponse {
+  eventSubscribers: number;
   indexReady: boolean;
   indexedPages: number;
   status: string;
   version: string;
   watcher: WatcherStatus;
+}
+
+export interface MovePageRequest {
+  fromPath: string;
+  toPath: string;
+}
+
+export interface MovePageResponse {
+  fromPath: string;
+  ok: boolean;
+  toPath: string;
 }
 
 export interface PageDocument {
@@ -101,6 +126,16 @@ export interface SearchResponse {
 
 export type SearchScope = "all" | "pages" | "agents" | "tasks";
 
+export interface SsrfCheckRequest {
+  url: string;
+}
+
+export interface SsrfCheckResult {
+  allowed: boolean;
+  reason?: string | null;
+  resolvedIps: string[];
+}
+
 export interface TaskHit {
   agent?: string | null;
   createdAt?: string | null;
@@ -110,6 +145,31 @@ export interface TaskHit {
   status?: string | null;
   title: string;
   trigger?: string | null;
+}
+
+export interface TreeFrontmatter {
+  google?: null | TreeGoogleFrontmatter;
+  hasSiblingPage?: boolean | null;
+  icon?: string | null;
+  order?: number | null;
+  public?: boolean | null;
+  title?: string | null;
+}
+
+export interface TreeGoogleFrontmatter {
+  embedUrl?: string | null;
+  kind?: string | null;
+  url: string;
+}
+
+export interface TreeNode {
+  children?: TreeNode[] | null;
+  frontmatter?: null | TreeFrontmatter;
+  hasRepo?: boolean | null;
+  isLinked?: boolean | null;
+  name: string;
+  path: string;
+  type: string;
 }
 
 export interface WatcherStatus {
@@ -129,4 +189,4 @@ export interface WritePageResponse {
   path: string;
 }
 
-export type CoreApiPath = "/health" | "/v1/files/list" | "/v1/files/page" | "/v1/search" | "/v1/search/reindex";
+export type CoreApiPath = "/health" | "/v1/files/list" | "/v1/files/page" | "/v1/files/page/move" | "/v1/search" | "/v1/search/reindex" | "/v1/security/ssrf-check" | "/v1/tree";

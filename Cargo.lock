@@ -117,6 +117,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "thiserror",
+ "tokio",
  "tracing",
  "utoipa",
 ]
@@ -127,6 +128,7 @@ version = "0.7.2"
 dependencies = [
  "axum",
  "cabinet-core",
+ "futures-util",
  "serde",
  "serde_json",
  "tempfile",

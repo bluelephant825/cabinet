@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Cabinet Application Core API",
-    "description": "OpenAPI-first native Rust core API (`cabinetd`) for Cabinet file management, persistent SQLite FTS5 search, native OS file watching, and room-confined operations.",
+    "description": "OpenAPI-first native Rust core API (`cabinetd`) for Cabinet file management, sidebar tree, persistent SQLite FTS5 search, native OS file watching, SSE event bus, and security guards.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -202,6 +202,121 @@
             }
           }
         }
+      },
+      "delete": {
+        "tags": [],
+        "operationId": "delete_page_v1",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Virtual page path (with or without `.md`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Markdown page deleted and removed from search index",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletePageResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Path traversal rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Page not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/files/page/move": {
+      "post": {
+        "tags": [],
+        "operationId": "move_page_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MovePageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Markdown page moved and reindexed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MovePageResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Path traversal rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Source page not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/v1/search": {
@@ -319,6 +434,101 @@
           }
         }
       }
+    },
+    "/v1/security/ssrf-check": {
+      "post": {
+        "tags": [],
+        "operationId": "ssrf_check_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SsrfCheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Static SSRF policy check result for a candidate HTTP(S) URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SsrfCheckResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tree": {
+      "get": {
+        "tags": [],
+        "operationId": "tree_v1",
+        "parameters": [
+          {
+            "name": "showHidden",
+            "in": "query",
+            "description": "Set to `1` or `true` to include dotfiles and ignored folders.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "fresh",
+            "in": "query",
+            "description": "Set to `1` or `true` to bypass the in-process cache and rescan disk.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cabinet sidebar file tree (cached in-process and invalidated live by FSEvents)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TreeNode"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -391,6 +601,46 @@
             "type": "string"
           },
           "error": {
+            "type": "string"
+          }
+        }
+      },
+      "CoreEvent": {
+        "type": "object",
+        "required": [
+          "channel",
+          "eventType",
+          "timestamp"
+        ],
+        "properties": {
+          "channel": {
+            "type": "string"
+          },
+          "eventType": {
+            "type": "string"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timestamp": {
+            "type": "string"
+          }
+        }
+      },
+      "DeletePageResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "path"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "path": {
             "type": "string"
           }
         }
@@ -471,6 +721,13 @@
               "null"
             ]
           },
+          "order": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
           "provider": {
             "type": [
               "string",
@@ -516,9 +773,14 @@
           "version",
           "indexReady",
           "indexedPages",
+          "eventSubscribers",
           "watcher"
         ],
         "properties": {
+          "eventSubscribers": {
+            "type": "integer",
+            "minimum": 0
+          },
           "indexReady": {
             "type": "boolean"
           },
@@ -534,6 +796,40 @@
           },
           "watcher": {
             "$ref": "#/components/schemas/WatcherStatus"
+          }
+        }
+      },
+      "MovePageRequest": {
+        "type": "object",
+        "required": [
+          "fromPath",
+          "toPath"
+        ],
+        "properties": {
+          "fromPath": {
+            "type": "string"
+          },
+          "toPath": {
+            "type": "string"
+          }
+        }
+      },
+      "MovePageResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "fromPath",
+          "toPath"
+        ],
+        "properties": {
+          "fromPath": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "toPath": {
+            "type": "string"
           }
         }
       },
@@ -742,6 +1038,41 @@
           "tasks"
         ]
       },
+      "SsrfCheckRequest": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "SsrfCheckResult": {
+        "type": "object",
+        "required": [
+          "allowed",
+          "resolvedIps"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolvedIps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "TaskHit": {
         "type": "object",
         "required": [
@@ -789,6 +1120,125 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "TreeFrontmatter": {
+        "type": "object",
+        "properties": {
+          "google": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TreeGoogleFrontmatter"
+              }
+            ]
+          },
+          "hasSiblingPage": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "order": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "public": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "TreeGoogleFrontmatter": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "embedUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "TreeNode": {
+        "type": "object",
+        "required": [
+          "name",
+          "path",
+          "type"
+        ],
+        "properties": {
+          "children": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/TreeNode"
+            }
+          },
+          "frontmatter": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TreeFrontmatter"
+              }
+            ]
+          },
+          "hasRepo": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "isLinked": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
           }
         }
       },

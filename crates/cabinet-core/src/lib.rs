@@ -1,9 +1,12 @@
 pub mod config;
 pub mod error;
+pub mod events;
 pub mod files;
 pub mod markdown;
 pub mod path_policy;
 pub mod search;
+pub mod ssrf;
+pub mod tree;
 pub mod watcher;
 
 pub use config::CoreConfig;

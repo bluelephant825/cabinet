@@ -13,6 +13,8 @@ pub struct FrontmatterData {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub order: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub modified: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public: Option<bool>,
@@ -108,10 +110,15 @@ fn parse_yaml_frontmatter(yaml_block: &str) -> Option<FrontmatterData> {
         .get(serde_yaml_ng::Value::String("public".to_string()))
         .and_then(|v| v.as_bool());
 
+    let order = map
+        .get(serde_yaml_ng::Value::String("order".to_string()))
+        .and_then(|v| v.as_f64());
+
     Some(FrontmatterData {
         title: get_str("title"),
         tags,
         icon: get_str("icon"),
+        order,
         modified: get_str("modified"),
         public,
         slug: get_str("slug"),

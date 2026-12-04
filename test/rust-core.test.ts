@@ -72,14 +72,20 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
     assert.ok(spec.paths["/health"]);
     assert.ok(spec.paths["/v1/search"]);
     assert.ok(spec.paths["/v1/search/reindex"]);
+    assert.ok(spec.paths["/v1/tree"]);
     assert.ok(spec.paths["/v1/files/list"]);
     assert.ok(spec.paths["/v1/files/page"]);
+    assert.ok(spec.paths["/v1/files/page/move"]);
+    assert.ok(spec.paths["/v1/security/ssrf-check"]);
     assert.ok(spec.components.schemas.SearchResponse);
     assert.ok(spec.components.schemas.HealthResponse);
+    assert.ok(spec.components.schemas.TreeNode);
     assert.ok(spec.components.schemas.PageDocument);
+    assert.ok(spec.components.schemas.CoreEvent);
+    assert.ok(spec.components.schemas.SsrfCheckResult);
   });
 
-  it("runs health, auth, fail-closed search, atomic write, and native watcher end-to-end", async (t) => {
+  it("runs health, auth, tree, search, page CRUD, SSRF, and live SSE/FSEvents end-to-end", async (t) => {
     if (!fs.existsSync(CABINETD_BIN)) {
       t.skip(`cabinetd binary not built at ${CABINETD_BIN}; run npm run core:build`);
       return;
@@ -87,11 +93,22 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cabinet-rust-core-"));
     const dataDir = path.join(tmpDir, "data");
-    fs.mkdirSync(path.join(dataDir, "room-alpha"), { recursive: true });
+    fs.mkdirSync(path.join(dataDir, "room-alpha", "guide"), { recursive: true });
     fs.mkdirSync(path.join(dataDir, "room-beta"), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, "room-alpha", ".cabinet"), "name: Alpha\n", "utf8");
     fs.writeFileSync(
       path.join(dataDir, "room-alpha", "welcome.md"),
-      "---\ntitle: Alpha Welcome\ntags:\n  - onboarding\n---\n# Start\nInitial alpha content.\n",
+      "---\ntitle: Alpha Welcome\norder: 1\ntags:\n  - onboarding\n---\n# Start\nInitial alpha content.\n",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(dataDir, "room-alpha", "guide.md"),
+      "---\ntitle: Guide\norder: 2\n---\nTop-level guide.\n",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(dataDir, "room-alpha", "guide", "step1.md"),
+      "---\ntitle: Step One\n---\nSibling child page.\n",
       "utf8",
     );
     fs.writeFileSync(
@@ -103,6 +120,7 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
     const token = "test-core-bearer-token";
     const port = await getFreePort();
     let child: ChildProcess | null = null;
+    const sseAbort = new AbortController();
 
     try {
       child = spawn(CABINETD_BIN, [], {
@@ -124,7 +142,7 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
       const health = await waitForHealth(client);
       assert.equal(health.status, "ok");
       assert.equal(health.indexReady, true);
-      assert.equal(health.indexedPages, 2);
+      assert.equal(health.indexedPages, 4);
       assert.equal(health.watcher.active, true);
       if (process.platform === "darwin") {
         assert.equal(health.watcher.backend, "fsevents");
@@ -137,16 +155,28 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
           err instanceof CabinetCoreClientError && err.status === 401,
       );
 
-      // 2. Fail-closed room isolation (omitting cabinet returns 0 hits)
+      // 2. Tree builder (cabinet marker + Sibling Pattern + ordering)
+      const tree = await client.tree();
+      const alphaRoom = tree.find((n) => n.path === "room-alpha");
+      assert.ok(alphaRoom);
+      assert.equal(alphaRoom.type, "cabinet");
+      const alphaChildren = alphaRoom.children ?? [];
+      assert.equal(alphaChildren[0].path, "room-alpha/welcome");
+      assert.equal(alphaChildren[1].path, "room-alpha/guide");
+      assert.equal(alphaChildren[1].type, "directory");
+      assert.equal(alphaChildren[1].frontmatter?.hasSiblingPage, true);
+      assert.equal(alphaChildren[1].children?.length, 1);
+
+      // 3. Fail-closed room isolation (omitting cabinet returns 0 hits)
       const closed = await client.search({ q: "Alpha" });
       assert.equal(closed.pages.length, 0);
 
-      // 3. Room-scoped search only returns room-alpha
+      // 4. Room-scoped search only returns room-alpha
       const scoped = await client.search({ q: "Alpha", cabinet: "room-alpha" });
       assert.equal(scoped.pages.length, 1);
       assert.equal(scoped.pages[0].path, "room-alpha/welcome");
 
-      // 4. Cross-room opt-in returns both rooms
+      // 5. Cross-room opt-in returns both rooms
       const cross = await client.search({
         q: "Alpha",
         cabinet: "room-alpha",
@@ -154,7 +184,7 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
       });
       assert.equal(cross.pages.length, 2);
 
-      // 5. Path traversal rejected with 403
+      // 6. Path traversal rejected with 403
       await assert.rejects(
         () => client.readPage("../../etc/passwd"),
         (err: unknown) =>
@@ -163,7 +193,13 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
           err.code === "path_traversal",
       );
 
-      // 6. Atomic write + read + list + immediate search indexing
+      // 7. SSRF guard blocks metadata/loopback and allows public HTTPS
+      const ssrfBlocked = await client.ssrfCheck("http://169.254.169.254/latest/meta-data/");
+      assert.equal(ssrfBlocked.allowed, false);
+      const ssrfAllowed = await client.ssrfCheck("https://example.com/paper.pdf");
+      assert.equal(ssrfAllowed.allowed, true);
+
+      // 8. Atomic write + read + move + delete + immediate search sync
       const written = await client.writePage({
         path: "room-alpha/rust-spec",
         content:
@@ -175,17 +211,52 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
       assert.equal(readBack.frontmatter.title, "Rust Spec");
       assert.match(readBack.content, /QuasarToken99/);
 
-      const listing = await client.listFiles("room-alpha");
-      assert.ok(listing.entries.some((e) => e.name === "rust-spec.md"));
+      const moved = await client.movePage({
+        fromPath: "room-alpha/rust-spec",
+        toPath: "room-alpha/rust-spec-v2",
+      });
+      assert.equal(moved.ok, true);
 
-      const hit = await client.search({
+      const hitAfterMove = await client.search({
         q: "QuasarToken99",
         cabinet: "room-alpha",
       });
-      assert.equal(hit.pages.length, 1);
-      assert.equal(hit.pages[0].path, "room-alpha/rust-spec");
+      assert.equal(hitAfterMove.pages.length, 1);
+      assert.equal(hitAfterMove.pages[0].path, "room-alpha/rust-spec-v2");
 
-      // 7. External filesystem write picked up live by native OS watcher
+      const deleted = await client.deletePage("room-alpha/rust-spec-v2");
+      assert.equal(deleted.ok, true);
+
+      const hitAfterDelete = await client.search({
+        q: "QuasarToken99",
+        cabinet: "room-alpha",
+      });
+      assert.equal(hitAfterDelete.pages.length, 0);
+
+      // 9. Live SSE stream + native FSEvents watcher detects external disk write
+      const sseRes = await client.openEventsStream("tree", sseAbort.signal);
+      assert.equal(sseRes.status, 200);
+      const reader = sseRes.body?.getReader();
+      assert.ok(reader, "SSE response should provide a readable body");
+
+      const decoder = new TextDecoder();
+      let receivedTreeInvalidation = false;
+      const sseReadPromise = (async () => {
+        let buf = "";
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          if (buf.includes("tree:invalidated")) {
+            receivedTreeInvalidation = true;
+            sseAbort.abort();
+            break;
+          }
+        }
+      })().catch(() => {
+        // Expected abort once event is observed
+      });
+
       fs.writeFileSync(
         path.join(dataDir, "room-alpha", "watched.md"),
         "---\ntitle: Watched Note\n---\nNebulaWatcher42 detected by FSEvents.\n",
@@ -199,18 +270,34 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
           q: "NebulaWatcher42",
           cabinet: "room-alpha",
         });
-        if (res.pages.length === 1 && res.pages[0].path === "room-alpha/watched") {
+        if (
+          res.pages.length === 1 &&
+          res.pages[0].path === "room-alpha/watched" &&
+          receivedTreeInvalidation
+        ) {
           watchedFound = true;
           break;
         }
         await new Promise((r) => setTimeout(r, 120));
       }
+      sseAbort.abort();
+      await sseReadPromise;
+
       assert.equal(
         watchedFound,
         true,
-        "native OS watcher should incrementally index externally created markdown files",
+        "native OS watcher should incrementally index externally created files and broadcast tree:invalidated over SSE",
+      );
+
+      // Verify tree cache was automatically invalidated without needing `fresh: true`
+      const refreshedTree = await client.tree();
+      const refreshedAlpha = refreshedTree.find((n) => n.path === "room-alpha");
+      assert.ok(
+        refreshedAlpha?.children?.some((c) => c.path === "room-alpha/watched"),
+        "cached tree should immediately include externally created file after FSEvents invalidation",
       );
     } finally {
+      sseAbort.abort();
       if (child && child.exitCode === null) {
         child.kill("SIGTERM");
       }
