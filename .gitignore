@@ -88,6 +88,9 @@ skills-lock.json
 # UI-audit screenshots — local artifacts, not repo content (untracked 2026-07-09; 39MB)
 .audit-shots/
 
+# Rust Cargo workspace build artifacts
+/target/
+
 # Playwright
 /test-results/
 /playwright-report/

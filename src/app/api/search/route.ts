@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDaemonUrl, getOrCreateDaemonToken } from "@/lib/agents/daemon-auth";
 import { resolveDefaultRoom } from "@/lib/cabinets/rooms";
-import type { SearchResponse } from "../../../../server/search/types";
+import { CabinetCoreClient, getRustCoreUrl } from "@/lib/core/client";
+import type { SearchResponse, SearchScope } from "../../../../server/search/types";
 
 const DAEMON_HINT = "Search is unavailable. Start the daemon: npm run dev:daemon";
 
@@ -41,6 +42,32 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
   try {
     const token = await getOrCreateDaemonToken();
+
+    // Strangler-Fig Phase 1: when CABINET_RUST_CORE_URL is set, route search
+    // through `cabinetd` (OpenAPI v1 + SQLite FTS5) and fall back cleanly to
+    // the legacy Node daemon only if cabinetd is unreachable.
+    const rustCoreUrl = getRustCoreUrl();
+    if (rustCoreUrl) {
+      try {
+        const coreClient = new CabinetCoreClient({
+          baseUrl: rustCoreUrl,
+          token,
+          timeoutMs: 5_000,
+        });
+        const parsedLimit = Number.parseInt(limit, 10);
+        const data = await coreClient.search({
+          q,
+          scope: scope as SearchScope,
+          limit: Number.isFinite(parsedLimit) ? parsedLimit : 50,
+          cabinet: cabinet || undefined,
+          includeOtherRooms,
+        });
+        return NextResponse.json(data);
+      } catch {
+        // Fall through to legacy daemon so search stays resilient during rollout.
+      }
+    }
+
     const cabinetParam = cabinet
       ? `&cabinet=${encodeURIComponent(cabinet)}`
       : "";

@@ -31,7 +31,11 @@
     "i18n:report": "node scripts/i18n-find-hardcoded.mjs",
     "postinstall": "node scripts/postinstall.mjs",
     "i18n:translate": "node scripts/i18n-translate.mjs",
-    "ocr:build": "node scripts/build-ocr-helpers.mjs"
+    "ocr:build": "node scripts/build-ocr-helpers.mjs",
+    "core:build": "cargo build -p cabinetd",
+    "core:test": "cargo test --workspace",
+    "core:dev": "cargo run -p cabinetd",
+    "core:openapi": "node scripts/generate-core-openapi.mjs"
   },
   "dependencies": {
     "@aarkue/tiptap-math-extension": "^1.4.0",

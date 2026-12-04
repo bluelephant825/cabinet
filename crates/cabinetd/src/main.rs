@@ -1,0 +1,68 @@
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use cabinet_core::config::CoreConfig;
+use cabinet_core::search::SearchEngine;
+use cabinet_core::watcher::FileWatcherHandle;
+use cabinetd::{AppState, build_router, openapi_json_pretty};
+use tracing::{info, warn};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().any(|arg| arg == "--print-openapi") {
+        println!("{}", openapi_json_pretty());
+        return Ok(());
+    }
+
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "cabinetd=info,cabinet_core=info".into()),
+        )
+        .init();
+
+    let config = CoreConfig::from_env()?;
+    std::fs::create_dir_all(&config.data_dir)?;
+
+    let search = SearchEngine::open(config.data_dir.clone(), &config.search_db_path)?;
+    let stats = search.rebuild_index()?;
+    info!(
+        indexed_pages = stats.indexed_pages,
+        updated_pages = stats.updated_pages,
+        removed_pages = stats.removed_pages,
+        took_ms = stats.took_ms,
+        db = %config.search_db_path.display(),
+        "initial SQLite FTS5 index ready"
+    );
+
+    let watcher = if config.watch {
+        match FileWatcherHandle::start(config.data_dir.clone(), search.clone()) {
+            Ok(handle) => {
+                let status = handle.status();
+                info!(backend = %status.backend, "native OS file watcher active");
+                handle
+            }
+            Err(err) => {
+                warn!(%err, "failed to start native file watcher; continuing without watcher");
+                FileWatcherHandle::disabled()
+            }
+        }
+    } else {
+        FileWatcherHandle::disabled()
+    };
+
+    let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
+    let state = AppState {
+        config: Arc::new(config),
+        search,
+        watcher: Arc::new(watcher),
+    };
+
+    let router = build_router(state);
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let local_addr = listener.local_addr()?;
+    info!(%local_addr, "cabinetd listening");
+
+    axum::serve(listener, router).await?;
+    Ok(())
+}

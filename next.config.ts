@@ -92,6 +92,8 @@ const nextConfig: NextConfig = {
       ".claude/**/*",
       ".agents/**/*",
       "coverage/**/*",
+      "crates/**/*",
+      "target/**/*",
       "out/**/*",
       "test/**/*",
       "**/.DS_Store",
@@ -108,7 +110,7 @@ const nextConfig: NextConfig = {
 };
 
 export function assertNoArchivedApps(root: string): void {
-  const skipped = new Set(["node_modules", ".git", ".next"]);
+  const skipped = new Set(["node_modules", ".git", ".next", "target", "crates"]);
   const findApp = (dir: string): string | null => {
     const entries = readdirSync(dir, { withFileTypes: true });
     for (const entry of entries) {

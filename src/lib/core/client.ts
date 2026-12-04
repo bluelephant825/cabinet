@@ -1,0 +1,133 @@
+import type {
+  ApiErrorBody,
+  DirectoryListing,
+  HealthResponse,
+  PageDocument,
+  ReindexStats,
+  SearchResponse,
+  SearchScope,
+  WritePageRequest,
+  WritePageResponse,
+} from "./generated/types";
+
+export type * from "./generated/types";
+
+export class CabinetCoreClientError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "CabinetCoreClientError";
+  }
+}
+
+export interface CabinetCoreClientOptions {
+  baseUrl: string;
+  token?: string;
+  timeoutMs?: number;
+}
+
+export interface SearchParams {
+  q: string;
+  scope?: SearchScope;
+  limit?: number;
+  cabinet?: string;
+  includeOtherRooms?: boolean;
+}
+
+/**
+ * Returns the configured Rust core (`cabinetd`) base URL when opt-in Strangler-Fig
+ * routing is enabled (`CABINET_RUST_CORE_URL`), or `null` when unset.
+ */
+export function getRustCoreUrl(): string | null {
+  const raw = process.env.CABINET_RUST_CORE_URL?.trim();
+  if (!raw) return null;
+  return raw.replace(/\/+$/, "");
+}
+
+export class CabinetCoreClient {
+  private readonly baseUrl: string;
+  private readonly token?: string;
+  private readonly timeoutMs: number;
+
+  constructor(options: CabinetCoreClientOptions) {
+    this.baseUrl = options.baseUrl.replace(/\/+$/, "");
+    this.token = options.token;
+    this.timeoutMs = options.timeoutMs ?? 5_000;
+  }
+
+  private async request<T>(
+    path: string,
+    init: RequestInit = {},
+  ): Promise<T> {
+    const headers = new Headers(init.headers);
+    if (this.token) {
+      headers.set("Authorization", `Bearer ${this.token}`);
+    }
+    if (init.body && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      ...init,
+      headers,
+      cache: "no-store",
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+
+    if (!res.ok) {
+      let body: Partial<ApiErrorBody> | null = null;
+      try {
+        body = (await res.json()) as Partial<ApiErrorBody>;
+      } catch {
+        // non-JSON error body
+      }
+      throw new CabinetCoreClientError(
+        res.status,
+        body?.code ?? `http_${res.status}`,
+        body?.error ?? `cabinetd returned HTTP ${res.status}`,
+      );
+    }
+
+    return (await res.json()) as T;
+  }
+
+  health(): Promise<HealthResponse> {
+    return this.request<HealthResponse>("/health");
+  }
+
+  search(params: SearchParams): Promise<SearchResponse> {
+    const qs = new URLSearchParams();
+    qs.set("q", params.q);
+    if (params.scope) qs.set("scope", params.scope);
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.cabinet) qs.set("cabinet", params.cabinet);
+    if (params.includeOtherRooms) qs.set("includeOtherRooms", "1");
+    return this.request<SearchResponse>(`/v1/search?${qs.toString()}`);
+  }
+
+  reindex(): Promise<ReindexStats> {
+    return this.request<ReindexStats>("/v1/search/reindex", { method: "POST" });
+  }
+
+  listFiles(dirPath = "", showHidden = false): Promise<DirectoryListing> {
+    const qs = new URLSearchParams();
+    if (dirPath) qs.set("path", dirPath);
+    if (showHidden) qs.set("showHidden", "1");
+    return this.request<DirectoryListing>(`/v1/files/list?${qs.toString()}`);
+  }
+
+  readPage(pagePath: string): Promise<PageDocument> {
+    const qs = new URLSearchParams({ path: pagePath });
+    return this.request<PageDocument>(`/v1/files/page?${qs.toString()}`);
+  }
+
+  writePage(payload: WritePageRequest): Promise<WritePageResponse> {
+    return this.request<WritePageResponse>("/v1/files/page", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+  }
+}
