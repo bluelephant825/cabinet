@@ -1,6 +1,8 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use cabinet_core::auth::KbAuthGate;
+use cabinet_core::browser::AutomationRunRegistry;
 use cabinet_core::config::CoreConfig;
 use cabinet_core::db::CabinetDb;
 use cabinet_core::events::EventBus;
@@ -92,6 +94,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
     let state = AppState {
         config: Arc::new(config),
+        auth: KbAuthGate::new(),
+        browser_runs: AutomationRunRegistry::new(),
         db,
         search,
         tree,

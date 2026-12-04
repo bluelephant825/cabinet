@@ -30,11 +30,40 @@ export interface AssetWriteResponse {
   path: string;
 }
 
+export interface AuthStatusResponse {
+  cookieName: string;
+  enabled: boolean;
+  pbkdf2Iterations: number;
+}
+
+export interface AuthVerifyRequest {
+  password?: string | null;
+  token?: string | null;
+}
+
+export interface AuthVerifyResponse {
+  enabled: boolean;
+  valid: boolean;
+}
+
+export interface AutomationRunInfo {
+  capabilityId: string;
+  createdAt: string;
+  hiddenOrigin?: string | null;
+  ownedTargets: string[];
+  runId: string;
+}
+
 export interface CoreEvent {
   channel: string;
   eventType: string;
   path?: string | null;
   timestamp: string;
+}
+
+export interface CreateAutomationRunRequest {
+  hiddenOrigin?: string | null;
+  runId: string;
 }
 
 export interface DbStatus {
@@ -192,6 +221,10 @@ export interface PtySessionInfo {
   rows: number;
 }
 
+export interface RegisterOwnedTargetRequest {
+  targetId: string;
+}
+
 export interface ReindexStats {
   indexedPages: number;
   removedPages: number;
@@ -263,6 +296,12 @@ export interface SystemInfoResponse {
   watcherBackend: string;
 }
 
+export interface TargetPolicyCheckResponse {
+  canClose: boolean;
+  runId: string;
+  targetId: string;
+}
+
 export interface TaskHit {
   agent?: string | null;
   createdAt?: string | null;
@@ -307,6 +346,17 @@ export interface UpsertScheduledJobRequest {
   id: string;
 }
 
+export interface ValidateTabUrlRequest {
+  clientOrigin?: string | null;
+  url: string;
+}
+
+export interface ValidateTabUrlResponse {
+  allowed: boolean;
+  loopbackEligible: boolean;
+  reason?: string | null;
+}
+
 export interface WatcherStatus {
   active: boolean;
   backend: string;
@@ -324,4 +374,4 @@ export interface WritePageResponse {
   path: string;
 }
 
-export type CoreApiPath = "/health" | "/v1/assets/{path}" | "/v1/db/status" | "/v1/files/list" | "/v1/files/page" | "/v1/files/page/move" | "/v1/git/commit" | "/v1/git/diff" | "/v1/git/log" | "/v1/git/status" | "/v1/pty/sessions" | "/v1/pty/sessions/{id}" | "/v1/pty/sessions/{id}/input" | "/v1/pty/sessions/{id}/output" | "/v1/pty/sessions/{id}/resize" | "/v1/scheduler/jobs" | "/v1/scheduler/jobs/{id}" | "/v1/scheduler/jobs/{id}/trigger" | "/v1/search" | "/v1/search/reindex" | "/v1/security/ssrf-check" | "/v1/system/info" | "/v1/tree";
+export type CoreApiPath = "/health" | "/v1/assets/{path}" | "/v1/auth/status" | "/v1/auth/verify" | "/v1/browser/automation/runs" | "/v1/browser/automation/runs/{run_id}" | "/v1/browser/automation/runs/{run_id}/targets" | "/v1/browser/automation/runs/{run_id}/targets/{target_id}/can-close" | "/v1/browser/policy/validate-url" | "/v1/db/status" | "/v1/files/list" | "/v1/files/page" | "/v1/files/page/move" | "/v1/git/commit" | "/v1/git/diff" | "/v1/git/log" | "/v1/git/status" | "/v1/pty/sessions" | "/v1/pty/sessions/{id}" | "/v1/pty/sessions/{id}/input" | "/v1/pty/sessions/{id}/output" | "/v1/pty/sessions/{id}/resize" | "/v1/scheduler/jobs" | "/v1/scheduler/jobs/{id}" | "/v1/scheduler/jobs/{id}/trigger" | "/v1/search" | "/v1/search/reindex" | "/v1/security/ssrf-check" | "/v1/system/info" | "/v1/tree";

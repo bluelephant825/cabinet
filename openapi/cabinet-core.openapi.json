@@ -205,6 +205,333 @@
         }
       }
     },
+    "/v1/auth/status": {
+      "get": {
+        "tags": [],
+        "operationId": "auth_status_v1",
+        "responses": {
+          "200": {
+            "description": "Local KB_PASSWORD authentication gate status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/verify": {
+      "post": {
+        "tags": [],
+        "operationId": "auth_verify_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Constant-time verification of a kb-auth token or plaintext password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthVerifyResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/browser/automation/runs": {
+      "get": {
+        "tags": [],
+        "operationId": "list_browser_runs_v1",
+        "responses": {
+          "200": {
+            "description": "List active AlohaJet browser automation runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AutomationRunInfo"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "create_browser_run_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAutomationRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Create an isolated AlohaJet capability run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRunInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/browser/automation/runs/{run_id}": {
+      "delete": {
+        "tags": [],
+        "operationId": "release_browser_run_v1",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "description": "Automation run ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Release an AlohaJet automation run and its capability",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulerOkResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Run not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/browser/automation/runs/{run_id}/targets": {
+      "post": {
+        "tags": [],
+        "operationId": "register_browser_run_target_v1",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "description": "Automation run ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterOwnedTargetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Register a tab target created by this automation run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRunInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Run not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/browser/automation/runs/{run_id}/targets/{target_id}/can-close": {
+      "get": {
+        "tags": [],
+        "operationId": "check_browser_run_target_v1",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "description": "Automation run ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "target_id",
+            "in": "path",
+            "description": "Browser tab target ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Check whether the automation run is permitted to close the target tab",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetPolicyCheckResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Run not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/browser/policy/validate-url": {
+      "post": {
+        "tags": [],
+        "operationId": "browser_validate_url_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ValidateTabUrlRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Validate tab URL against Cabinet allowlist and loopback client eligibility",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidateTabUrlResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/db/status": {
       "get": {
         "tags": [],
@@ -1579,6 +1906,93 @@
           }
         }
       },
+      "AuthStatusResponse": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "cookieName",
+          "pbkdf2Iterations"
+        ],
+        "properties": {
+          "cookieName": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "pbkdf2Iterations": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "AuthVerifyRequest": {
+        "type": "object",
+        "properties": {
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional plaintext password to check directly."
+          },
+          "token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Raw `kb-auth` cookie token value (64-char lowercase hex)."
+          }
+        }
+      },
+      "AuthVerifyResponse": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "valid"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "valid": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AutomationRunInfo": {
+        "type": "object",
+        "required": [
+          "runId",
+          "capabilityId",
+          "ownedTargets",
+          "createdAt"
+        ],
+        "properties": {
+          "capabilityId": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "hiddenOrigin": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ownedTargets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "runId": {
+            "type": "string"
+          }
+        }
+      },
       "CoreEvent": {
         "type": "object",
         "required": [
@@ -1600,6 +2014,23 @@
             ]
           },
           "timestamp": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateAutomationRunRequest": {
+        "type": "object",
+        "required": [
+          "runId"
+        ],
+        "properties": {
+          "hiddenOrigin": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runId": {
             "type": "string"
           }
         }
@@ -2205,6 +2636,17 @@
           }
         }
       },
+      "RegisterOwnedTargetRequest": {
+        "type": "object",
+        "required": [
+          "targetId"
+        ],
+        "properties": {
+          "targetId": {
+            "type": "string"
+          }
+        }
+      },
       "ReindexStats": {
         "type": "object",
         "required": [
@@ -2504,6 +2946,25 @@
           }
         }
       },
+      "TargetPolicyCheckResponse": {
+        "type": "object",
+        "required": [
+          "runId",
+          "targetId",
+          "canClose"
+        ],
+        "properties": {
+          "canClose": {
+            "type": "boolean"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "targetId": {
+            "type": "string"
+          }
+        }
+      },
       "TaskHit": {
         "type": "object",
         "required": [
@@ -2698,6 +3159,44 @@
           },
           "id": {
             "type": "string"
+          }
+        }
+      },
+      "ValidateTabUrlRequest": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "clientOrigin": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "ValidateTabUrlResponse": {
+        "type": "object",
+        "required": [
+          "allowed",
+          "loopbackEligible"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "loopbackEligible": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

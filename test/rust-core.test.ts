@@ -9,6 +9,7 @@ import {
   CabinetCoreClient,
   CabinetCoreClientError,
 } from "../src/lib/core/client";
+import { deriveAuthToken } from "../src/lib/auth/kb-auth";
 
 const PROJECT_ROOT = process.cwd();
 const OPENAPI_SPEC_PATH = path.join(
@@ -98,6 +99,10 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
     assert.ok(spec.paths["/v1/git/log"]);
     assert.ok(spec.paths["/v1/git/diff"]);
     assert.ok(spec.paths["/v1/git/commit"]);
+    assert.ok(spec.paths["/v1/auth/status"]);
+    assert.ok(spec.paths["/v1/auth/verify"]);
+    assert.ok(spec.paths["/v1/browser/policy/validate-url"]);
+    assert.ok(spec.paths["/v1/browser/automation/runs"]);
     assert.ok(spec.components.schemas.SearchResponse);
     assert.ok(spec.components.schemas.HealthResponse);
     assert.ok(spec.components.schemas.DbStatus);
@@ -169,6 +174,9 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
           CABINET_CORE_HOST: "127.0.0.1",
           CABINET_CORE_PORT: String(port),
           CABINET_STATIC_DIR: staticDir,
+          KB_PASSWORD: "cabinet-phase4-password",
+          CABINET_AUTH_SALT: "phase4-parity-salt",
+          CABINET_LOGIN_PBKDF2_ITERS: "2000",
         },
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -486,7 +494,63 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
       const diff = await client.gitDiff(committed.hash, "room-alpha/welcome.md");
       assert.match(diff.diff, /\+Initial alpha content\./);
 
-      // 15. Native Rust supervisor resolves config and finds bundled cabinetd
+      // 15. Cross-runtime Node ↔ Rust PBKDF2-HMAC-SHA256 kb-auth parity
+      const authStatus = await client.authStatus();
+      assert.equal(authStatus.enabled, true);
+      assert.equal(authStatus.pbkdf2Iterations, 2000);
+
+      const nodeDerivedCookie = await deriveAuthToken(
+        "cabinet-phase4-password",
+        "phase4-parity-salt",
+        2000,
+      );
+      const verifyGood = await client.authVerify({ token: nodeDerivedCookie });
+      assert.equal(verifyGood.enabled, true);
+      assert.equal(verifyGood.valid, true);
+
+      const verifyBad = await client.authVerify({ token: "0".repeat(64) });
+      assert.equal(verifyBad.valid, false);
+
+      // 16. Browser tab URL allowlist + loopback eligibility + AlohaJet run ownership
+      const okTab = await client.validateBrowserTabUrl({
+        url: "https://example.com/docs",
+        clientOrigin: "http://127.0.0.1:4000",
+      });
+      assert.equal(okTab.allowed, true);
+      assert.equal(okTab.loopbackEligible, true);
+
+      const badScheme = await client.validateBrowserTabUrl({
+        url: "javascript:alert(1)",
+        clientOrigin: "http://127.0.0.1:4000",
+      });
+      assert.equal(badScheme.allowed, false);
+
+      const lanOrigin = await client.validateBrowserTabUrl({
+        url: "https://example.com/docs",
+        clientOrigin: "https://192.168.1.25:4000",
+      });
+      assert.equal(lanOrigin.allowed, false);
+      assert.equal(lanOrigin.loopbackEligible, false);
+
+      const run = await client.createBrowserRun({
+        runId: "alohajet-run-1",
+        hiddenOrigin: "http://127.0.0.1:4000",
+      });
+      assert.equal(run.capabilityId.length, 64);
+      await client.registerBrowserRunTarget("alohajet-run-1", "tab-agent-1");
+      assert.equal(
+        (await client.canCloseBrowserRunTarget("alohajet-run-1", "tab-agent-1"))
+          .canClose,
+        true,
+      );
+      assert.equal(
+        (await client.canCloseBrowserRunTarget("alohajet-run-1", "tab-user-0"))
+          .canClose,
+        false,
+      );
+      await client.releaseBrowserRun("alohajet-run-1");
+
+      // 17. Native Rust supervisor resolves config and finds bundled cabinetd
       if (fs.existsSync(SUPERVISOR_BIN)) {
         const dryRunOut = execFileSync(SUPERVISOR_BIN, ["--dry-run-config"], {
           env: {

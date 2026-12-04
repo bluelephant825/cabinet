@@ -19,6 +19,14 @@ use cabinet_core::assets::{
     AssetDeleteResponse, AssetWriteResponse, delete_asset, mime_type_for_path, parse_byte_range,
     read_asset_range, stat_asset, write_asset_atomic,
 };
+use cabinet_core::auth::{
+    AuthStatusResponse, AuthVerifyRequest, AuthVerifyResponse, KbAuthGate,
+};
+use cabinet_core::browser::{
+    AutomationRunInfo, AutomationRunRegistry, CreateAutomationRunRequest,
+    RegisterOwnedTargetRequest, TargetPolicyCheckResponse, ValidateTabUrlRequest,
+    ValidateTabUrlResponse, is_loopback_origin, validate_tab_url,
+};
 use cabinet_core::config::CoreConfig;
 use cabinet_core::db::{CabinetDb, DbStatus};
 use cabinet_core::error::{ApiErrorBody, CoreError};
@@ -51,6 +59,8 @@ use cabinet_core::watcher::{FileWatcherHandle, WatcherStatus};
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<CoreConfig>,
+    pub auth: KbAuthGate,
+    pub browser_runs: AutomationRunRegistry,
     pub db: CabinetDb,
     pub search: SearchEngine,
     pub tree: TreeCache,
@@ -207,6 +217,14 @@ pub struct GitDiffQuery {
         git_log_v1,
         git_diff_v1,
         git_commit_v1,
+        auth_status_v1,
+        auth_verify_v1,
+        browser_validate_url_v1,
+        list_browser_runs_v1,
+        create_browser_run_v1,
+        register_browser_run_target_v1,
+        check_browser_run_target_v1,
+        release_browser_run_v1,
     ),
     components(schemas(
         ApiErrorBody,
@@ -253,6 +271,15 @@ pub struct GitDiffQuery {
         GitDiffResponse,
         GitCommitRequest,
         GitCommitResponse,
+        AuthStatusResponse,
+        AuthVerifyRequest,
+        AuthVerifyResponse,
+        ValidateTabUrlRequest,
+        ValidateTabUrlResponse,
+        CreateAutomationRunRequest,
+        AutomationRunInfo,
+        RegisterOwnedTargetRequest,
+        TargetPolicyCheckResponse,
     ))
 )]
 pub struct ApiDoc;
@@ -308,6 +335,28 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/git/log", get(git_log_v1))
         .route("/v1/git/diff", get(git_diff_v1))
         .route("/v1/git/commit", post(git_commit_v1))
+        .route("/v1/auth/status", get(auth_status_v1))
+        .route("/v1/auth/verify", post(auth_verify_v1))
+        .route(
+            "/v1/browser/policy/validate-url",
+            post(browser_validate_url_v1),
+        )
+        .route(
+            "/v1/browser/automation/runs",
+            get(list_browser_runs_v1).post(create_browser_run_v1),
+        )
+        .route(
+            "/v1/browser/automation/runs/{run_id}",
+            delete(release_browser_run_v1),
+        )
+        .route(
+            "/v1/browser/automation/runs/{run_id}/targets",
+            post(register_browser_run_target_v1),
+        )
+        .route(
+            "/v1/browser/automation/runs/{run_id}/targets/{target_id}/can-close",
+            get(check_browser_run_target_v1),
+        )
         .route("/v1/events", get(events_sse_v1))
         // Drop-in compatibility alias for legacy daemon `/search`
         .route("/search", get(search_v1))
@@ -1097,6 +1146,178 @@ async fn git_commit_v1(
     Ok(Json(res))
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/auth/status",
+    responses(
+        (status = 200, description = "Local KB_PASSWORD authentication gate status", body = AuthStatusResponse)
+    )
+)]
+async fn auth_status_v1(State(state): State<AppState>) -> Json<AuthStatusResponse> {
+    Json(state.auth.status())
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/auth/verify",
+    request_body = AuthVerifyRequest,
+    responses(
+        (status = 200, description = "Constant-time verification of a kb-auth token or plaintext password", body = AuthVerifyResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn auth_verify_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<AuthVerifyRequest>,
+) -> Result<Json<AuthVerifyResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(state.auth.verify(&payload)))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/policy/validate-url",
+    request_body = ValidateTabUrlRequest,
+    responses(
+        (status = 200, description = "Validate tab URL against Cabinet allowlist and loopback client eligibility", body = ValidateTabUrlResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn browser_validate_url_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<ValidateTabUrlRequest>,
+) -> Result<Json<ValidateTabUrlResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let loopback_eligible = is_loopback_origin(payload.client_origin.as_deref());
+    match validate_tab_url(&payload.url) {
+        Ok(()) => Ok(Json(ValidateTabUrlResponse {
+            allowed: loopback_eligible,
+            loopback_eligible,
+            reason: if loopback_eligible {
+                None
+            } else {
+                Some("non-loopback-origin".to_string())
+            },
+        })),
+        Err(reason) => Ok(Json(ValidateTabUrlResponse {
+            allowed: false,
+            loopback_eligible,
+            reason: Some(reason.to_string()),
+        })),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/browser/automation/runs",
+    responses(
+        (status = 200, description = "List active AlohaJet browser automation runs", body = Vec<AutomationRunInfo>),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn list_browser_runs_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<AutomationRunInfo>>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(state.browser_runs.list()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/automation/runs",
+    request_body = CreateAutomationRunRequest,
+    responses(
+        (status = 200, description = "Create an isolated AlohaJet capability run", body = AutomationRunInfo),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn create_browser_run_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<CreateAutomationRunRequest>,
+) -> Result<Json<AutomationRunInfo>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(state.browser_runs.create(payload)?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/automation/runs/{run_id}/targets",
+    params(("run_id" = String, Path, description = "Automation run ID")),
+    request_body = RegisterOwnedTargetRequest,
+    responses(
+        (status = 200, description = "Register a tab target created by this automation run", body = AutomationRunInfo),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Run not found", body = ApiErrorBody)
+    )
+)]
+async fn register_browser_run_target_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(run_id): AxumPath<String>,
+    Json(payload): Json<RegisterOwnedTargetRequest>,
+) -> Result<Json<AutomationRunInfo>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(
+        state
+            .browser_runs
+            .register_owned_target(&run_id, &payload.target_id)?,
+    ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/browser/automation/runs/{run_id}/targets/{target_id}/can-close",
+    params(
+        ("run_id" = String, Path, description = "Automation run ID"),
+        ("target_id" = String, Path, description = "Browser tab target ID")
+    ),
+    responses(
+        (status = 200, description = "Check whether the automation run is permitted to close the target tab", body = TargetPolicyCheckResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Run not found", body = ApiErrorBody)
+    )
+)]
+async fn check_browser_run_target_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath((run_id, target_id)): AxumPath<(String, String)>,
+) -> Result<Json<TargetPolicyCheckResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let can_close = state.browser_runs.can_close_target(&run_id, &target_id)?;
+    Ok(Json(TargetPolicyCheckResponse {
+        run_id,
+        target_id,
+        can_close,
+    }))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/v1/browser/automation/runs/{run_id}",
+    params(("run_id" = String, Path, description = "Automation run ID")),
+    responses(
+        (status = 200, description = "Release an AlohaJet automation run and its capability", body = SchedulerOkResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Run not found", body = ApiErrorBody)
+    )
+)]
+async fn release_browser_run_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(run_id): AxumPath<String>,
+) -> Result<Json<SchedulerOkResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    state.browser_runs.release(&run_id)?;
+    Ok(Json(SchedulerOkResponse {
+        ok: true,
+        id: run_id,
+    }))
+}
+
 /// Optional static SPA host (`CABINET_STATIC_DIR`): serves built frontend files directly
 /// from `cabinetd` with safe path confinement and `index.html` fallback for client routes.
 async fn static_spa_fallback(State(state): State<AppState>, uri: Uri) -> Response {
@@ -1203,6 +1424,8 @@ mod tests {
         let scheduler = JobScheduler::new(events.clone());
         let state = AppState {
             config: Arc::new(config),
+            auth: KbAuthGate::new(),
+            browser_runs: AutomationRunRegistry::new(),
             db,
             search,
             tree,

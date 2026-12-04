@@ -2,6 +2,11 @@ import type {
   ApiErrorBody,
   AssetDeleteResponse,
   AssetWriteResponse,
+  AuthStatusResponse,
+  AuthVerifyRequest,
+  AuthVerifyResponse,
+  AutomationRunInfo,
+  CreateAutomationRunRequest,
   DbStatus,
   DeletePageResponse,
   DirectoryListing,
@@ -25,8 +30,11 @@ import type {
   SpawnPtyRequest,
   SsrfCheckResult,
   SystemInfoResponse,
+  TargetPolicyCheckResponse,
   TreeNode,
   UpsertScheduledJobRequest,
+  ValidateTabUrlRequest,
+  ValidateTabUrlResponse,
   WritePageRequest,
   WritePageResponse,
 } from "./generated/types";
@@ -336,6 +344,71 @@ export class CabinetCoreClient {
       method: "POST",
       body: JSON.stringify(payload),
     });
+  }
+
+  authStatus(): Promise<AuthStatusResponse> {
+    return this.request<AuthStatusResponse>("/v1/auth/status");
+  }
+
+  authVerify(payload: AuthVerifyRequest): Promise<AuthVerifyResponse> {
+    return this.request<AuthVerifyResponse>("/v1/auth/verify", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  validateBrowserTabUrl(
+    payload: ValidateTabUrlRequest,
+  ): Promise<ValidateTabUrlResponse> {
+    return this.request<ValidateTabUrlResponse>(
+      "/v1/browser/policy/validate-url",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    );
+  }
+
+  listBrowserRuns(): Promise<AutomationRunInfo[]> {
+    return this.request<AutomationRunInfo[]>("/v1/browser/automation/runs");
+  }
+
+  createBrowserRun(
+    payload: CreateAutomationRunRequest,
+  ): Promise<AutomationRunInfo> {
+    return this.request<AutomationRunInfo>("/v1/browser/automation/runs", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  registerBrowserRunTarget(
+    runId: string,
+    targetId: string,
+  ): Promise<AutomationRunInfo> {
+    return this.request<AutomationRunInfo>(
+      `/v1/browser/automation/runs/${encodeURIComponent(runId)}/targets`,
+      {
+        method: "POST",
+        body: JSON.stringify({ targetId }),
+      },
+    );
+  }
+
+  canCloseBrowserRunTarget(
+    runId: string,
+    targetId: string,
+  ): Promise<TargetPolicyCheckResponse> {
+    return this.request<TargetPolicyCheckResponse>(
+      `/v1/browser/automation/runs/${encodeURIComponent(runId)}/targets/${encodeURIComponent(targetId)}/can-close`,
+    );
+  }
+
+  releaseBrowserRun(runId: string): Promise<SchedulerOkResponse> {
+    return this.request<SchedulerOkResponse>(
+      `/v1/browser/automation/runs/${encodeURIComponent(runId)}`,
+      { method: "DELETE" },
+    );
   }
 
   /**
