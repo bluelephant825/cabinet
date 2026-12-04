@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod assets;
 pub mod auth;
 pub mod browser;
@@ -11,6 +12,7 @@ pub mod git;
 pub mod markdown;
 pub mod path_policy;
 pub mod pty;
+pub mod rooms;
 pub mod scheduler;
 pub mod search;
 pub mod ssrf;

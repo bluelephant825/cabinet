@@ -6,11 +6,28 @@ import {
   resolveReopen,
   updateRoomMeta,
 } from "@/lib/cabinets/rooms";
+import { getRustCoreClient } from "@/lib/core/server";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
+    const core = await getRustCoreClient();
+    if (core) {
+      try {
+        const [coreRooms, reopen] = await Promise.all([
+          core.listRooms(),
+          resolveReopen(),
+        ]);
+        return NextResponse.json({
+          rooms: coreRooms.rooms,
+          defaultRoom: coreRooms.defaultRoom ?? null,
+          reopen,
+        });
+      } catch {
+        // Fall through to legacy rooms module during rollout.
+      }
+    }
     const [rooms, defaultRoom, reopen] = await Promise.all([
       listRooms(),
       resolveDefaultRoom(),
@@ -37,7 +54,7 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "path is required" }, { status: 400 });
     }
 
-    const room = await updateRoomMeta(body.path, {
+    const patch = {
       name: typeof body.name === "string" ? body.name : undefined,
       icon:
         body.icon === null
@@ -57,7 +74,19 @@ export async function PATCH(req: NextRequest) {
           : typeof body.color === "string"
             ? body.color
             : undefined,
-    });
+    };
+
+    const core = await getRustCoreClient();
+    if (core) {
+      try {
+        const room = await core.updateRoom({ path: body.path, ...patch });
+        return NextResponse.json({ room });
+      } catch {
+        // Fall through to legacy rooms module during rollout.
+      }
+    }
+
+    const room = await updateRoomMeta(body.path, patch);
 
     return NextResponse.json({ room });
   } catch (error) {

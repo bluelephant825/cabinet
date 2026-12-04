@@ -6,9 +6,12 @@ import type {
   AuthVerifyRequest,
   AuthVerifyResponse,
   AutomationRunInfo,
+  ConversationSummary,
   CreateAutomationRunRequest,
+  CreateRoomRequest,
   DbStatus,
   DeletePageResponse,
+  DeleteRoomResponse,
   DirectoryListing,
   GitCommitEntry,
   GitCommitRequest,
@@ -19,10 +22,13 @@ import type {
   MovePageRequest,
   MovePageResponse,
   PageDocument,
+  PersonaSummary,
   PtyOkResponse,
   PtyOutputResponse,
   PtySessionInfo,
   ReindexStats,
+  RoomMeta,
+  RoomsListResponse,
   ScheduledJobInfo,
   SchedulerOkResponse,
   SearchResponse,
@@ -32,6 +38,7 @@ import type {
   SystemInfoResponse,
   TargetPolicyCheckResponse,
   TreeNode,
+  UpdateRoomRequest,
   UpsertScheduledJobRequest,
   ValidateTabUrlRequest,
   ValidateTabUrlResponse,
@@ -408,6 +415,57 @@ export class CabinetCoreClient {
     return this.request<SchedulerOkResponse>(
       `/v1/browser/automation/runs/${encodeURIComponent(runId)}`,
       { method: "DELETE" },
+    );
+  }
+
+  listRooms(): Promise<RoomsListResponse> {
+    return this.request<RoomsListResponse>("/v1/rooms");
+  }
+
+  createRoom(payload: CreateRoomRequest): Promise<RoomMeta> {
+    return this.request<RoomMeta>("/v1/rooms", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  updateRoom(payload: UpdateRoomRequest): Promise<RoomMeta> {
+    return this.request<RoomMeta>("/v1/rooms", {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  deleteRoom(roomPath: string): Promise<DeleteRoomResponse> {
+    const qs = new URLSearchParams({ path: roomPath });
+    return this.request<DeleteRoomResponse>(`/v1/rooms?${qs.toString()}`, {
+      method: "DELETE",
+    });
+  }
+
+  listPersonas(opts?: {
+    cabinet?: string;
+    includeOtherRooms?: boolean;
+  }): Promise<PersonaSummary[]> {
+    const qs = new URLSearchParams();
+    if (opts?.cabinet) qs.set("cabinet", opts.cabinet);
+    if (opts?.includeOtherRooms) qs.set("includeOtherRooms", "1");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request<PersonaSummary[]>(`/v1/agents/personas${suffix}`);
+  }
+
+  listConversations(opts?: {
+    cabinet?: string;
+    includeOtherRooms?: boolean;
+    limit?: number;
+  }): Promise<ConversationSummary[]> {
+    const qs = new URLSearchParams();
+    if (opts?.cabinet) qs.set("cabinet", opts.cabinet);
+    if (opts?.includeOtherRooms) qs.set("includeOtherRooms", "1");
+    if (opts?.limit !== undefined) qs.set("limit", String(opts.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request<ConversationSummary[]>(
+      `/v1/agents/conversations${suffix}`,
     );
   }
 

@@ -103,6 +103,9 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
     assert.ok(spec.paths["/v1/auth/verify"]);
     assert.ok(spec.paths["/v1/browser/policy/validate-url"]);
     assert.ok(spec.paths["/v1/browser/automation/runs"]);
+    assert.ok(spec.paths["/v1/rooms"]);
+    assert.ok(spec.paths["/v1/agents/personas"]);
+    assert.ok(spec.paths["/v1/agents/conversations"]);
     assert.ok(spec.components.schemas.SearchResponse);
     assert.ok(spec.components.schemas.HealthResponse);
     assert.ok(spec.components.schemas.DbStatus);
@@ -113,6 +116,10 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
     assert.ok(spec.components.schemas.PageDocument);
     assert.ok(spec.components.schemas.CoreEvent);
     assert.ok(spec.components.schemas.SsrfCheckResult);
+    assert.ok(spec.components.schemas.RoomsListResponse);
+    assert.ok(spec.components.schemas.RoomMeta);
+    assert.ok(spec.components.schemas.PersonaSummary);
+    assert.ok(spec.components.schemas.ConversationSummary);
   });
 
   it("runs health, auth, tree, search, page CRUD, SSRF, and live SSE/FSEvents end-to-end", async (t) => {
@@ -550,7 +557,109 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
       );
       await client.releaseBrowserRun("alohajet-run-1");
 
-      // 17. Native Rust supervisor resolves config and finds bundled cabinetd
+      // 17. Rooms v3 CRUD: create, list, update (explicit null clear), soft-delete into .trash/
+      const createdRoom = await client.createRoom({
+        slug: "room-gamma",
+        name: "Gamma Lab",
+        icon: "flask",
+        color: "#0ea5e9",
+      });
+      assert.equal(createdRoom.path, "room-gamma");
+      assert.equal(createdRoom.name, "Gamma Lab");
+      assert.equal(createdRoom.icon, "flask");
+      assert.equal(createdRoom.color, "#0ea5e9");
+
+      const roomsList = await client.listRooms();
+      assert.ok(roomsList.rooms.some((r) => r.path === "room-alpha"));
+      assert.ok(roomsList.rooms.some((r) => r.path === "room-gamma"));
+
+      const updatedRoom = await client.updateRoom({
+        path: "room-gamma",
+        name: "Gamma Research",
+        icon: null,
+        theme: "paper",
+      });
+      assert.equal(updatedRoom.name, "Gamma Research");
+      assert.equal(updatedRoom.icon, null);
+      assert.equal(updatedRoom.theme, "paper");
+      assert.equal(updatedRoom.color, "#0ea5e9");
+
+      const deletedRoom = await client.deleteRoom("room-gamma");
+      assert.equal(deletedRoom.ok, true);
+      assert.match(deletedRoom.trashedTo, /^\.trash\/room-gamma-/);
+      assert.equal(fs.existsSync(path.join(dataDir, deletedRoom.trashedTo)), true);
+      const roomsAfterDelete = await client.listRooms();
+      assert.equal(
+        roomsAfterDelete.rooms.some((r) => r.path === "room-gamma"),
+        false,
+      );
+
+      // 18. Fail-closed room-scoped agent persona and conversation listing
+      fs.mkdirSync(path.join(dataDir, "room-alpha", ".agents", "analyst"), {
+        recursive: true,
+      });
+      fs.writeFileSync(
+        path.join(dataDir, "room-alpha", ".agents", "analyst", "persona.md"),
+        "---\nslug: analyst\ndisplayName: Alpha Analyst\nrole: Research\nprovider: claude\n---\nPrompt\n",
+        "utf8",
+      );
+      fs.mkdirSync(path.join(dataDir, "room-beta", ".agents", "writer"), {
+        recursive: true,
+      });
+      fs.writeFileSync(
+        path.join(dataDir, "room-beta", ".agents", "writer", "persona.md"),
+        "---\nslug: writer\ndisplayName: Beta Writer\n---\nPrompt\n",
+        "utf8",
+      );
+      fs.mkdirSync(
+        path.join(dataDir, "room-alpha", ".agents", ".conversations", "conv-a", "turns"),
+        { recursive: true },
+      );
+      fs.writeFileSync(
+        path.join(dataDir, "room-alpha", ".agents", ".conversations", "conv-a", "meta.json"),
+        JSON.stringify({
+          id: "conv-a",
+          title: "Alpha Briefing",
+          agentSlug: "analyst",
+          status: "completed",
+          updatedAt: "2026-12-04T21:00:00Z",
+        }),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(
+          dataDir,
+          "room-alpha",
+          ".agents",
+          ".conversations",
+          "conv-a",
+          "turns",
+          "001-user.md",
+        ),
+        "hello",
+        "utf8",
+      );
+
+      assert.equal((await client.listPersonas()).length, 0);
+      assert.equal((await client.listConversations()).length, 0);
+
+      const alphaPersonas = await client.listPersonas({ cabinet: "room-alpha" });
+      assert.equal(alphaPersonas.length, 1);
+      assert.equal(alphaPersonas[0].slug, "analyst");
+      assert.equal(alphaPersonas[0].title, "Alpha Analyst");
+
+      const allPersonas = await client.listPersonas({ includeOtherRooms: true });
+      assert.equal(allPersonas.length, 2);
+
+      const alphaConvs = await client.listConversations({
+        cabinet: "room-alpha",
+        limit: 10,
+      });
+      assert.equal(alphaConvs.length, 1);
+      assert.equal(alphaConvs[0].id, "conv-a");
+      assert.equal(alphaConvs[0].turnCount, 1);
+
+      // 19. Native Rust supervisor resolves config and finds bundled cabinetd
       if (fs.existsSync(SUPERVISOR_BIN)) {
         const dryRunOut = execFileSync(SUPERVISOR_BIN, ["--dry-run-config"], {
           env: {

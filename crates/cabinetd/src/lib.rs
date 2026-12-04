@@ -15,6 +15,9 @@ use tokio::sync::broadcast::error::RecvError;
 use tower_http::trace::TraceLayer;
 use utoipa::{IntoParams, OpenApi, ToSchema};
 
+use cabinet_core::agents::{
+    ConversationSummary, PersonaSummary, list_conversations, list_personas,
+};
 use cabinet_core::assets::{
     AssetDeleteResponse, AssetWriteResponse, delete_asset, mime_type_for_path, parse_byte_range,
     read_asset_range, stat_asset, write_asset_atomic,
@@ -44,6 +47,10 @@ use cabinet_core::markdown::FrontmatterData;
 use cabinet_core::pty::{
     PtyInputRequest, PtyManager, PtyOkResponse, PtyOutputResponse, PtyResizeRequest,
     PtySessionInfo, SpawnPtyRequest,
+};
+use cabinet_core::rooms::{
+    CreateRoomRequest, DeleteRoomResponse, HomeConfig, RoomMeta, RoomsListResponse,
+    UpdateRoomRequest, create_room, delete_room, list_rooms, update_room_meta,
 };
 use cabinet_core::scheduler::{
     JobScheduler, ScheduledJobInfo, SchedulerOkResponse, UpsertScheduledJobRequest,
@@ -180,6 +187,35 @@ pub struct GitDiffQuery {
     pub path: Option<String>,
 }
 
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteRoomQuery {
+    /// Top-level room slug relative to CABINET_DATA_DIR.
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentListQuery {
+    /// Top-level room/cabinet slug for fail-closed scoping.
+    pub cabinet: Option<String>,
+    /// Set to `1` or `true` to opt into listing across all rooms.
+    #[serde(alias = "includeOtherRooms")]
+    pub include_other_rooms: Option<String>,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationListQuery {
+    /// Top-level room/cabinet slug for fail-closed scoping.
+    pub cabinet: Option<String>,
+    /// Set to `1` or `true` to opt into listing across all rooms.
+    #[serde(alias = "includeOtherRooms")]
+    pub include_other_rooms: Option<String>,
+    /// Maximum conversations to return (default 50, max 500).
+    pub limit: Option<usize>,
+}
+
 #[derive(OpenApi)]
 #[openapi(
     info(
@@ -225,6 +261,12 @@ pub struct GitDiffQuery {
         register_browser_run_target_v1,
         check_browser_run_target_v1,
         release_browser_run_v1,
+        list_rooms_v1,
+        create_room_v1,
+        update_room_v1,
+        delete_room_v1,
+        list_agent_personas_v1,
+        list_agent_conversations_v1,
     ),
     components(schemas(
         ApiErrorBody,
@@ -280,6 +322,14 @@ pub struct GitDiffQuery {
         AutomationRunInfo,
         RegisterOwnedTargetRequest,
         TargetPolicyCheckResponse,
+        RoomMeta,
+        HomeConfig,
+        RoomsListResponse,
+        CreateRoomRequest,
+        UpdateRoomRequest,
+        DeleteRoomResponse,
+        PersonaSummary,
+        ConversationSummary,
     ))
 )]
 pub struct ApiDoc;
@@ -357,6 +407,15 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/browser/automation/runs/{run_id}/targets/{target_id}/can-close",
             get(check_browser_run_target_v1),
         )
+        .route(
+            "/v1/rooms",
+            get(list_rooms_v1)
+                .post(create_room_v1)
+                .patch(update_room_v1)
+                .delete(delete_room_v1),
+        )
+        .route("/v1/agents/personas", get(list_agent_personas_v1))
+        .route("/v1/agents/conversations", get(list_agent_conversations_v1))
         .route("/v1/events", get(events_sse_v1))
         // Drop-in compatibility alias for legacy daemon `/search`
         .route("/search", get(search_v1))
@@ -1316,6 +1375,151 @@ async fn release_browser_run_v1(
         ok: true,
         id: run_id,
     }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/rooms",
+    responses(
+        (status = 200, description = "List Rooms v3 workspaces and home configuration", body = RoomsListResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn list_rooms_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<RoomsListResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(list_rooms(
+        &state.config.data_dir,
+        &state.config.data_parent_dir,
+    )?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/rooms",
+    request_body = CreateRoomRequest,
+    responses(
+        (status = 200, description = "Create a new top-level Room workspace with atomic .cabinet manifest", body = RoomMeta),
+        (status = 400, description = "Invalid room slug or room already exists", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 403, description = "Path traversal rejected", body = ApiErrorBody)
+    )
+)]
+async fn create_room_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<CreateRoomRequest>,
+) -> Result<Json<RoomMeta>, ApiError> {
+    require_auth(&state, &headers)?;
+    let room = create_room(&state.config.data_dir, payload)?;
+    state.tree.invalidate();
+    state
+        .events
+        .publish("rooms", "room:created", Some(room.path.clone()));
+    state.events.publish("tree", "tree:invalidated", None);
+    Ok(Json(room))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/v1/rooms",
+    request_body = UpdateRoomRequest,
+    responses(
+        (status = 200, description = "Update a Room .cabinet manifest atomically", body = RoomMeta),
+        (status = 400, description = "Invalid room path", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Room not found", body = ApiErrorBody)
+    )
+)]
+async fn update_room_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<UpdateRoomRequest>,
+) -> Result<Json<RoomMeta>, ApiError> {
+    require_auth(&state, &headers)?;
+    let room = update_room_meta(&state.config.data_dir, payload)?;
+    state.tree.invalidate();
+    state
+        .events
+        .publish("rooms", "room:updated", Some(room.path.clone()));
+    state.events.publish("tree", "tree:invalidated", None);
+    Ok(Json(room))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/v1/rooms",
+    params(DeleteRoomQuery),
+    responses(
+        (status = 200, description = "Reversible soft-delete of a Room into .trash/", body = DeleteRoomResponse),
+        (status = 400, description = "Invalid room path", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Room not found", body = ApiErrorBody)
+    )
+)]
+async fn delete_room_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<DeleteRoomQuery>,
+) -> Result<Json<DeleteRoomResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let res = delete_room(&state.config.data_dir, &params.path)?;
+    let _ = state.search.rebuild_index();
+    state.tree.invalidate();
+    state
+        .events
+        .publish("rooms", "room:deleted", Some(res.path.clone()));
+    state.events.publish("tree", "tree:invalidated", None);
+    Ok(Json(res))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/agents/personas",
+    params(AgentListQuery),
+    responses(
+        (status = 200, description = "Fail-closed room-scoped list of agent personas", body = Vec<PersonaSummary>),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn list_agent_personas_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<AgentListQuery>,
+) -> Result<Json<Vec<PersonaSummary>>, ApiError> {
+    require_auth(&state, &headers)?;
+    let include_other_rooms = is_truthy(params.include_other_rooms.as_deref());
+    Ok(Json(list_personas(
+        &state.config.data_dir,
+        params.cabinet.as_deref(),
+        include_other_rooms,
+    )?))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/agents/conversations",
+    params(ConversationListQuery),
+    responses(
+        (status = 200, description = "Fail-closed room-scoped list of agent conversations", body = Vec<ConversationSummary>),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn list_agent_conversations_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<ConversationListQuery>,
+) -> Result<Json<Vec<ConversationSummary>>, ApiError> {
+    require_auth(&state, &headers)?;
+    let include_other_rooms = is_truthy(params.include_other_rooms.as_deref());
+    Ok(Json(list_conversations(
+        &state.config.data_dir,
+        params.cabinet.as_deref(),
+        include_other_rooms,
+        params.limit.unwrap_or(50),
+    )?))
 }
 
 /// Optional static SPA host (`CABINET_STATIC_DIR`): serves built frontend files directly

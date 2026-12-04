@@ -54,6 +54,17 @@ export interface AutomationRunInfo {
   runId: string;
 }
 
+export interface ConversationSummary {
+  agent?: string | null;
+  cabinet?: string | null;
+  createdAt?: string | null;
+  id: string;
+  status?: string | null;
+  title?: string | null;
+  turnCount: number;
+  updatedAt?: string | null;
+}
+
 export interface CoreEvent {
   channel: string;
   eventType: string;
@@ -64,6 +75,14 @@ export interface CoreEvent {
 export interface CreateAutomationRunRequest {
   hiddenOrigin?: string | null;
   runId: string;
+}
+
+export interface CreateRoomRequest {
+  color?: string | null;
+  icon?: string | null;
+  name?: string | null;
+  slug: string;
+  theme?: string | null;
 }
 
 export interface DbStatus {
@@ -77,6 +96,12 @@ export interface DbStatus {
 export interface DeletePageResponse {
   ok: boolean;
   path: string;
+}
+
+export interface DeleteRoomResponse {
+  ok: boolean;
+  path: string;
+  trashedTo: string;
 }
 
 export interface DirectoryEntry {
@@ -153,6 +178,13 @@ export interface HealthResponse {
   watcher: WatcherStatus;
 }
 
+export interface HomeConfig {
+  activeCabinet?: string | null;
+  defaultRoom?: string | null;
+  lastActivePath?: string | null;
+  lastActiveRoom?: string | null;
+}
+
 export interface MovePageRequest {
   fromPath: string;
   toPath: string;
@@ -183,6 +215,16 @@ export interface PageHit {
   matches: SearchMatch[];
   modified?: string | null;
   path: string;
+  tags: string[];
+  title: string;
+}
+
+export interface PersonaSummary {
+  cabinet?: string | null;
+  department?: string | null;
+  provider?: string | null;
+  role?: string | null;
+  slug: string;
   tags: string[];
   title: string;
 }
@@ -230,6 +272,21 @@ export interface ReindexStats {
   removedPages: number;
   tookMs: number;
   updatedPages: number;
+}
+
+export interface RoomMeta {
+  color?: string | null;
+  icon?: string | null;
+  isRoot: boolean;
+  name: string;
+  path: string;
+  theme?: string | null;
+}
+
+export interface RoomsListResponse {
+  defaultRoom?: string | null;
+  home: HomeConfig;
+  rooms: RoomMeta[];
 }
 
 export interface ScheduledJobInfo {
@@ -338,6 +395,14 @@ export interface TreeNode {
   type: string;
 }
 
+export interface UpdateRoomRequest {
+  color?: string | null;
+  icon?: string | null;
+  name?: string | null;
+  path: string;
+  theme?: string | null;
+}
+
 export interface UpsertScheduledJobRequest {
   agent: string;
   cabinet?: string | null;
@@ -374,4 +439,4 @@ export interface WritePageResponse {
   path: string;
 }
 
-export type CoreApiPath = "/health" | "/v1/assets/{path}" | "/v1/auth/status" | "/v1/auth/verify" | "/v1/browser/automation/runs" | "/v1/browser/automation/runs/{run_id}" | "/v1/browser/automation/runs/{run_id}/targets" | "/v1/browser/automation/runs/{run_id}/targets/{target_id}/can-close" | "/v1/browser/policy/validate-url" | "/v1/db/status" | "/v1/files/list" | "/v1/files/page" | "/v1/files/page/move" | "/v1/git/commit" | "/v1/git/diff" | "/v1/git/log" | "/v1/git/status" | "/v1/pty/sessions" | "/v1/pty/sessions/{id}" | "/v1/pty/sessions/{id}/input" | "/v1/pty/sessions/{id}/output" | "/v1/pty/sessions/{id}/resize" | "/v1/scheduler/jobs" | "/v1/scheduler/jobs/{id}" | "/v1/scheduler/jobs/{id}/trigger" | "/v1/search" | "/v1/search/reindex" | "/v1/security/ssrf-check" | "/v1/system/info" | "/v1/tree";
+export type CoreApiPath = "/health" | "/v1/agents/conversations" | "/v1/agents/personas" | "/v1/assets/{path}" | "/v1/auth/status" | "/v1/auth/verify" | "/v1/browser/automation/runs" | "/v1/browser/automation/runs/{run_id}" | "/v1/browser/automation/runs/{run_id}/targets" | "/v1/browser/automation/runs/{run_id}/targets/{target_id}/can-close" | "/v1/browser/policy/validate-url" | "/v1/db/status" | "/v1/files/list" | "/v1/files/page" | "/v1/files/page/move" | "/v1/git/commit" | "/v1/git/diff" | "/v1/git/log" | "/v1/git/status" | "/v1/pty/sessions" | "/v1/pty/sessions/{id}" | "/v1/pty/sessions/{id}/input" | "/v1/pty/sessions/{id}/output" | "/v1/pty/sessions/{id}/resize" | "/v1/rooms" | "/v1/scheduler/jobs" | "/v1/scheduler/jobs/{id}" | "/v1/scheduler/jobs/{id}/trigger" | "/v1/search" | "/v1/search/reindex" | "/v1/security/ssrf-check" | "/v1/system/info" | "/v1/tree";
