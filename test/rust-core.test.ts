@@ -93,6 +93,10 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
     assert.ok(spec.paths["/v1/scheduler/jobs/{id}"]);
     assert.ok(spec.paths["/v1/scheduler/jobs/{id}/trigger"]);
     assert.ok(spec.paths["/v1/assets/{path}"]);
+    assert.ok(spec.paths["/v1/git/status"]);
+    assert.ok(spec.paths["/v1/git/log"]);
+    assert.ok(spec.paths["/v1/git/diff"]);
+    assert.ok(spec.paths["/v1/git/commit"]);
     assert.ok(spec.components.schemas.SearchResponse);
     assert.ok(spec.components.schemas.HealthResponse);
     assert.ok(spec.components.schemas.DbStatus);
@@ -250,6 +254,7 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
 
       const readBack = await client.readPage("room-alpha/rust-spec");
       assert.equal(readBack.frontmatter.title, "Rust Spec");
+      assert.equal(readBack.assetBase, "room-alpha");
       assert.match(readBack.content, /QuasarToken99/);
 
       const moved = await client.movePage({
@@ -448,7 +453,34 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
       const unknownApi = await fetch(`${baseUrl}/v1/does-not-exist`);
       assert.equal(unknownApi.status, 404);
 
-      // 14. Native Rust supervisor resolves config and finds bundled cabinetd
+      // 14. Git API: non-repo returns isRepo: false, then init/commit/log/diff work
+      const nonRepo = await client.gitStatus();
+      assert.equal(nonRepo.isRepo, false);
+
+      execFileSync("git", ["-C", dataDir, "init"]);
+      execFileSync("git", ["-C", dataDir, "config", "user.email", "test@cabinet.local"]);
+      execFileSync("git", ["-C", dataDir, "config", "user.name", "Cabinet Test"]);
+
+      const dirty = await client.gitStatus();
+      assert.equal(dirty.isRepo, true);
+      assert.ok(dirty.dirtyCount > 0);
+
+      const committed = await client.gitCommit({
+        message: "Initial cabinet snapshot",
+        paths: ["room-alpha/welcome.md"],
+      });
+      assert.equal(committed.ok, true);
+      assert.equal(committed.nothingToCommit, false);
+      assert.ok(committed.hash);
+
+      const commits = await client.gitLog({ path: "room-alpha/welcome.md", limit: 5 });
+      assert.equal(commits.length, 1);
+      assert.equal(commits[0].message, "Initial cabinet snapshot");
+
+      const diff = await client.gitDiff(committed.hash, "room-alpha/welcome.md");
+      assert.match(diff.diff, /\+Initial alpha content\./);
+
+      // 15. Native Rust supervisor resolves config and finds bundled cabinetd
       if (fs.existsSync(SUPERVISOR_BIN)) {
         const dryRunOut = execFileSync(SUPERVISOR_BIN, ["--dry-run-config"], {
           env: {

@@ -37,6 +37,9 @@ pub struct PageDocument {
     pub raw: String,
     pub content: String,
     pub frontmatter: FrontmatterData,
+    /// Directory relative asset refs resolve against (`path` for directory `index.md`,
+    /// parent directory for standalone `.md` files).
+    pub asset_base: String,
     pub size: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modified: Option<String>,
@@ -166,11 +169,24 @@ pub fn read_page(data_dir: &Path, virtual_path: &str) -> CoreResult<PageDocument
     let meta = fs::metadata(&fs_path)?;
     let raw = fs::read_to_string(&fs_path)?;
     let (frontmatter, content) = split_frontmatter(&raw);
+    let is_dir_index = fs_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n == "index.md" || n == "index.mdx");
+    let asset_base = if is_dir_index {
+        normalized.clone()
+    } else {
+        normalized
+            .rsplit_once('/')
+            .map(|(parent, _)| parent.to_string())
+            .unwrap_or_default()
+    };
     Ok(PageDocument {
         path: normalized,
         raw,
         content,
         frontmatter,
+        asset_base,
         size: meta.len(),
         modified: format_mtime(&meta),
     })

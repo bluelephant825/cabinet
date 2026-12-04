@@ -77,6 +77,41 @@ export interface FrontmatterData {
   title?: string | null;
 }
 
+export interface GitCommitEntry {
+  authorName: string;
+  date: string;
+  hash: string;
+  message: string;
+}
+
+export interface GitCommitRequest {
+  message: string;
+  paths?: string[];
+}
+
+export interface GitCommitResponse {
+  hash?: string | null;
+  nothingToCommit: boolean;
+  ok: boolean;
+}
+
+export interface GitDiffResponse {
+  diff: string;
+  hash: string;
+}
+
+export interface GitStatusEntry {
+  code: string;
+  path: string;
+}
+
+export interface GitStatusResponse {
+  branch?: string | null;
+  dirtyCount: number;
+  entries: GitStatusEntry[];
+  isRepo: boolean;
+}
+
 export interface HealthResponse {
   dbSchemaVersion: number;
   eventSubscribers: number;
@@ -101,6 +136,7 @@ export interface MovePageResponse {
 }
 
 export interface PageDocument {
+  assetBase: string;
   content: string;
   frontmatter: FrontmatterData;
   modified?: string | null;
@@ -278,4 +314,4 @@ export interface WritePageResponse {
   path: string;
 }
 
-export type CoreApiPath = "/health" | "/v1/assets/{path}" | "/v1/db/status" | "/v1/files/list" | "/v1/files/page" | "/v1/files/page/move" | "/v1/pty/sessions" | "/v1/pty/sessions/{id}" | "/v1/pty/sessions/{id}/input" | "/v1/pty/sessions/{id}/output" | "/v1/pty/sessions/{id}/resize" | "/v1/scheduler/jobs" | "/v1/scheduler/jobs/{id}" | "/v1/scheduler/jobs/{id}/trigger" | "/v1/search" | "/v1/search/reindex" | "/v1/security/ssrf-check" | "/v1/tree";
+export type CoreApiPath = "/health" | "/v1/assets/{path}" | "/v1/db/status" | "/v1/files/list" | "/v1/files/page" | "/v1/files/page/move" | "/v1/git/commit" | "/v1/git/diff" | "/v1/git/log" | "/v1/git/status" | "/v1/pty/sessions" | "/v1/pty/sessions/{id}" | "/v1/pty/sessions/{id}/input" | "/v1/pty/sessions/{id}/output" | "/v1/pty/sessions/{id}/resize" | "/v1/scheduler/jobs" | "/v1/scheduler/jobs/{id}" | "/v1/scheduler/jobs/{id}/trigger" | "/v1/search" | "/v1/search/reindex" | "/v1/security/ssrf-check" | "/v1/tree";

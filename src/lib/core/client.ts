@@ -5,6 +5,11 @@ import type {
   DbStatus,
   DeletePageResponse,
   DirectoryListing,
+  GitCommitEntry,
+  GitCommitRequest,
+  GitCommitResponse,
+  GitDiffResponse,
+  GitStatusResponse,
   HealthResponse,
   MovePageRequest,
   MovePageResponse,
@@ -301,6 +306,31 @@ export class CabinetCoreClient {
       `/v1/assets/${this.encodeAssetPath(assetPath)}`,
       { method: "DELETE" },
     );
+  }
+
+  gitStatus(): Promise<GitStatusResponse> {
+    return this.request<GitStatusResponse>("/v1/git/status");
+  }
+
+  gitLog(opts?: { path?: string; limit?: number }): Promise<GitCommitEntry[]> {
+    const qs = new URLSearchParams();
+    if (opts?.path) qs.set("path", opts.path);
+    if (opts?.limit !== undefined) qs.set("limit", String(opts.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.request<GitCommitEntry[]>(`/v1/git/log${suffix}`);
+  }
+
+  gitDiff(hash: string, filePath?: string): Promise<GitDiffResponse> {
+    const qs = new URLSearchParams({ hash });
+    if (filePath) qs.set("path", filePath);
+    return this.request<GitDiffResponse>(`/v1/git/diff?${qs.toString()}`);
+  }
+
+  gitCommit(payload: GitCommitRequest): Promise<GitCommitResponse> {
+    return this.request<GitCommitResponse>("/v1/git/commit", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
   }
 
   /**

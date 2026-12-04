@@ -5,6 +5,7 @@ pub mod db;
 pub mod error;
 pub mod events;
 pub mod files;
+pub mod git;
 pub mod markdown;
 pub mod path_policy;
 pub mod pty;

@@ -28,6 +28,10 @@ use cabinet_core::files::{
     PageDocument, WritePageRequest, WritePageResponse, delete_page, list_directory, move_page,
     read_page, write_page_atomic,
 };
+use cabinet_core::git::{
+    GitCommitEntry, GitCommitRequest, GitCommitResponse, GitDiffResponse, GitStatusEntry,
+    GitStatusResponse, git_commit, git_diff, git_log, git_status,
+};
 use cabinet_core::markdown::FrontmatterData;
 use cabinet_core::pty::{
     PtyInputRequest, PtyManager, PtyOkResponse, PtyOutputResponse, PtyResizeRequest,
@@ -135,6 +139,24 @@ pub struct SsrfCheckRequest {
     pub url: String,
 }
 
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct GitLogQuery {
+    /// Optional virtual file/folder path relative to CABINET_DATA_DIR.
+    pub path: Option<String>,
+    /// Maximum commits to return (default 50, max 200).
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct GitDiffQuery {
+    /// Hex commit hash (4–64 hex chars).
+    pub hash: String,
+    /// Optional virtual path filter.
+    pub path: Option<String>,
+}
+
 #[derive(OpenApi)]
 #[openapi(
     info(
@@ -167,6 +189,10 @@ pub struct SsrfCheckRequest {
         read_asset_v1,
         write_asset_v1,
         delete_asset_v1,
+        git_status_v1,
+        git_log_v1,
+        git_diff_v1,
+        git_commit_v1,
     ),
     components(schemas(
         ApiErrorBody,
@@ -206,6 +232,12 @@ pub struct SsrfCheckRequest {
         SchedulerOkResponse,
         AssetWriteResponse,
         AssetDeleteResponse,
+        GitStatusEntry,
+        GitStatusResponse,
+        GitCommitEntry,
+        GitDiffResponse,
+        GitCommitRequest,
+        GitCommitResponse,
     ))
 )]
 pub struct ApiDoc;
@@ -256,6 +288,10 @@ pub fn build_router(state: AppState) -> Router {
                 .delete(delete_asset_v1)
                 .layer(DefaultBodyLimit::max(100 * 1024 * 1024)),
         )
+        .route("/v1/git/status", get(git_status_v1))
+        .route("/v1/git/log", get(git_log_v1))
+        .route("/v1/git/diff", get(git_diff_v1))
+        .route("/v1/git/commit", post(git_commit_v1))
         .route("/v1/events", get(events_sse_v1))
         // Drop-in compatibility alias for legacy daemon `/search`
         .route("/search", get(search_v1))
@@ -932,6 +968,93 @@ async fn delete_asset_v1(
         .publish("files", "file:deleted", Some(result.path.clone()));
     state.events.publish("tree", "tree:invalidated", None);
     Ok(Json(result))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/git/status",
+    responses(
+        (status = 200, description = "Git repository status for CABINET_DATA_DIR", body = GitStatusResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn git_status_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<GitStatusResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(git_status(&state.config.data_dir)?))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/git/log",
+    params(GitLogQuery),
+    responses(
+        (status = 200, description = "Git commit history for repository or file", body = Vec<GitCommitEntry>),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 403, description = "Path traversal rejected", body = ApiErrorBody)
+    )
+)]
+async fn git_log_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<GitLogQuery>,
+) -> Result<Json<Vec<GitCommitEntry>>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(git_log(
+        &state.config.data_dir,
+        params.path.as_deref(),
+        params.limit.unwrap_or(50),
+    )?))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/git/diff",
+    params(GitDiffQuery),
+    responses(
+        (status = 200, description = "Unified git diff for a validated hex commit hash", body = GitDiffResponse),
+        (status = 400, description = "Invalid commit hash", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Commit not found", body = ApiErrorBody)
+    )
+)]
+async fn git_diff_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<GitDiffQuery>,
+) -> Result<Json<GitDiffResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(git_diff(
+        &state.config.data_dir,
+        &params.hash,
+        params.path.as_deref(),
+    )?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/git/commit",
+    request_body = GitCommitRequest,
+    responses(
+        (status = 200, description = "Stage and commit changes inside CABINET_DATA_DIR", body = GitCommitResponse),
+        (status = 400, description = "Invalid commit message or non-repo directory", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 403, description = "Path traversal rejected", body = ApiErrorBody)
+    )
+)]
+async fn git_commit_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<GitCommitRequest>,
+) -> Result<Json<GitCommitResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let res = git_commit(&state.config.data_dir, &payload.message, &payload.paths)?;
+    if !res.nothing_to_commit {
+        state.events.publish("git", "git:committed", res.hash.clone());
+    }
+    Ok(Json(res))
 }
 
 /// Optional static SPA host (`CABINET_STATIC_DIR`): serves built frontend files directly
