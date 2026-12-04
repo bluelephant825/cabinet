@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path'
 // Adapted for Cabinet: plain Node has no process.resourcesPath; hosts may set
 // CABINET_WASM_DIR (packaged resources dir containing the wasm files).
 const packagedPath = (fileName: string) => {
-  const base = process.resourcesPath ?? process.env.CABINET_WASM_DIR
+  const base = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath ?? process.env.CABINET_WASM_DIR
   if (!base) {
     throw new Error(
       `cannot resolve ${fileName}: no node_modules copy found and neither ` +

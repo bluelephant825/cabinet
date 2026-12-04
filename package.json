@@ -1,6 +1,6 @@
 {
   "name": "cabinet",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "Cabinet is an AI-first, self-hosted knowledge base and startup OS. Your files, your agents, on your machine.",
   "private": true,
   "license": "MIT",
@@ -184,6 +184,7 @@
     "concurrently": "^9.2.1",
     "eslint": "^9",
     "eslint-config-next": "16.2.10",
+    "postject": "^1.0.0-alpha.6",
     "tailwindcss": "^4.3.3",
     "typescript": "^5"
   },
