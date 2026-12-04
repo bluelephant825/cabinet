@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Cabinet Application Core API",
-    "description": "OpenAPI-first native Rust core API (`cabinetd`) for Cabinet file management, sidebar tree, persistent SQLite FTS5 search, native OS file watching, SSE event bus, and security guards.",
+    "description": "OpenAPI-first native Rust core API (`cabinetd`) for Cabinet file management, sidebar tree, persistent SQLite FTS5 search, `.cabinet.db` migrations, native PTY sessions, native OS file watching, SSE event bus, and security guards.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -16,11 +16,39 @@
         "operationId": "health",
         "responses": {
           "200": {
-            "description": "Core health, search index status, and native watcher status",
+            "description": "Core health, SQLite migration version, search index, PTY count, and native watcher status",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/db/status": {
+      "get": {
+        "tags": [],
+        "operationId": "db_status_v1",
+        "responses": {
+          "200": {
+            "description": "Cabinet SQLite database WAL and migration status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
                 }
               }
             }
@@ -308,6 +336,312 @@
           },
           "404": {
             "description": "Source page not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pty/sessions": {
+      "get": {
+        "tags": [],
+        "operationId": "list_pty_sessions_v1",
+        "responses": {
+          "200": {
+            "description": "List active and recently exited native PTY sessions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PtySessionInfo"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "spawn_pty_session_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpawnPtyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Spawn a new native PTY session confined to a room/data directory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PtySessionInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Working directory escape rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pty/sessions/{id}": {
+      "delete": {
+        "tags": [],
+        "operationId": "kill_pty_session_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "PTY session ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Terminate and remove a PTY session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PtyOkResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "PTY session not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pty/sessions/{id}/input": {
+      "post": {
+        "tags": [],
+        "operationId": "pty_input_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "PTY session ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PtyInputRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Write input bytes to a live PTY session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PtyOkResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "PTY session not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pty/sessions/{id}/output": {
+      "get": {
+        "tags": [],
+        "operationId": "pty_output_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "PTY session ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Byte offset to read from (default 0).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read buffered PTY output from a byte offset",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PtyOutputResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "PTY session not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pty/sessions/{id}/resize": {
+      "post": {
+        "tags": [],
+        "operationId": "pty_resize_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "PTY session ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PtyResizeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Resize PTY window dimensions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PtyOkResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "PTY session not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -630,6 +964,39 @@
           }
         }
       },
+      "DbStatus": {
+        "type": "object",
+        "required": [
+          "path",
+          "journalMode",
+          "schemaVersion",
+          "appliedVersions",
+          "tableCount"
+        ],
+        "properties": {
+          "appliedVersions": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "journalMode": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "tableCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "DeletePageResponse": {
         "type": "object",
         "required": [
@@ -773,10 +1140,16 @@
           "version",
           "indexReady",
           "indexedPages",
+          "dbSchemaVersion",
+          "ptySessions",
           "eventSubscribers",
           "watcher"
         ],
         "properties": {
+          "dbSchemaVersion": {
+            "type": "integer",
+            "format": "int64"
+          },
           "eventSubscribers": {
             "type": "integer",
             "minimum": 0
@@ -785,6 +1158,10 @@
             "type": "boolean"
           },
           "indexedPages": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ptySessions": {
             "type": "integer",
             "minimum": 0
           },
@@ -929,6 +1306,135 @@
           }
         }
       },
+      "PtyInputRequest": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "string"
+          }
+        }
+      },
+      "PtyOkResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "PtyOutputResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "output",
+          "nextOffset",
+          "exited"
+        ],
+        "properties": {
+          "exitCode": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "exited": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "nextOffset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "output": {
+            "type": "string"
+          }
+        }
+      },
+      "PtyResizeRequest": {
+        "type": "object",
+        "required": [
+          "cols",
+          "rows"
+        ],
+        "properties": {
+          "cols": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "rows": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "PtySessionInfo": {
+        "type": "object",
+        "required": [
+          "id",
+          "command",
+          "cwd",
+          "cols",
+          "rows",
+          "createdAt",
+          "exited",
+          "outputBytes"
+        ],
+        "properties": {
+          "cols": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "command": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "exitCode": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "exited": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "outputBytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rows": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "ReindexStats": {
         "type": "object",
         "required": [
@@ -1037,6 +1543,60 @@
           "agents",
           "tasks"
         ]
+      },
+      "SpawnPtyRequest": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional arguments passed to the command."
+          },
+          "cols": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Initial terminal columns (default 80).",
+            "minimum": 0
+          },
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional command executable (defaults to user shell)."
+          },
+          "cwd": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Room-confined working directory relative to `CABINET_DATA_DIR` (defaults to root)."
+          },
+          "env": {
+            "type": "object",
+            "description": "Optional environment overrides.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "rows": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Initial terminal rows (default 24).",
+            "minimum": 0
+          }
+        }
       },
       "SsrfCheckRequest": {
         "type": "object",

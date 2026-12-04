@@ -13,9 +13,10 @@ Cabinet retains **TypeScript + React** for its UI and **`cabinet-chromium`** as 
    - `openapi/cabinet-core.openapi.json` is the committed source of truth; TypeScript types (`src/lib/core/generated/openapi.d.ts`) and `src/lib/core/client.ts` consume it directly.
    - Because the contract is HTTP + WebSocket over loopback/TLS rather than WebView-only IPC, the same frontend works across desktop (`Cabinet.app`), local CLI, self-hosted LAN/VPS, and `CABINET_CLOUD=1`.
 3. **Incremental Strangler-Fig migration:**
-   - **Phase 0:** Cargo workspace (`crates/cabinet-core`, `crates/cabinetd`), OpenAPI 3.1 emission, generated TS types, and typed client.
-   - **Phase 1 (Current):** Persistent SQLite FTS5 search (`rusqlite` bundled), native OS file watching (`notify` — single-stream macOS FSEvents, eliminating Chokidar v5 fd exhaustion), room-confined atomic file operations, bearer-token auth parity, and opt-in `/api/search` routing via `CABINET_RUST_CORE_URL`.
-   - **Phase 2:** Absorb remaining `server/` daemon services (`portable-pty`, cron scheduler, WebSocket event bus, CDP/AlohaJet bridge, SSRF-guarded downloads, linked `xlsx-engine` crate) and retire `better-sqlite3`/`node-pty`.
+   - **Phase 0 (Done):** Cargo workspace (`crates/cabinet-core`, `crates/cabinetd`), OpenAPI 3.1 emission, generated TS types, and typed client.
+   - **Phase 1 (Done):** Persistent SQLite FTS5 search (`rusqlite` bundled), native OS file watching (`notify` — single-stream macOS FSEvents, eliminating Chokidar v5 fd exhaustion), sidebar `TreeNode` builder + live FSEvents-invalidated `TreeCache`, room-confined atomic file CRUD + move/delete, SSRF guard, SSE event bus (`/v1/events`), bearer-token auth parity, and opt-in `/api/search` + `/api/tree` routing via `CABINET_RUST_CORE_URL`.
+   - **Phase 2A (Done):** Unified `.cabinet.db` SQLite migration runner (embedded `server/migrations/001..007.sql`, WAL mode, `schema_version` parity, `GET /v1/db/status`), native cross-platform PTY session manager (`portable-pty`, `/v1/pty/sessions*` + live SSE `pty:output`/`pty:exit`), and `npm run dev:core` / `npm run dev:all:rust`.
+   - **Phase 2B (Next):** Port cron scheduler, CDP/AlohaJet capability bridge, SSRF-guarded downloads, linked `xlsx-engine` crate, and native Rust supervisor replacing `launcher/cabinet-launcher.cjs` (Node SEA) + retiring `better-sqlite3`/`node-pty`.
    - **Phase 3:** Migrate remaining Next.js API routes into `cabinetd` and serve the React 19 UI as a static Vite SPA directly from `cabinetd`.
 
 ## Running & Verifying

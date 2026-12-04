@@ -70,6 +70,7 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
     assert.match(spec.openapi, /^3\.1\./);
     assert.equal(spec.info.title, "Cabinet Application Core API");
     assert.ok(spec.paths["/health"]);
+    assert.ok(spec.paths["/v1/db/status"]);
     assert.ok(spec.paths["/v1/search"]);
     assert.ok(spec.paths["/v1/search/reindex"]);
     assert.ok(spec.paths["/v1/tree"]);
@@ -77,8 +78,15 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
     assert.ok(spec.paths["/v1/files/page"]);
     assert.ok(spec.paths["/v1/files/page/move"]);
     assert.ok(spec.paths["/v1/security/ssrf-check"]);
+    assert.ok(spec.paths["/v1/pty/sessions"]);
+    assert.ok(spec.paths["/v1/pty/sessions/{id}"]);
+    assert.ok(spec.paths["/v1/pty/sessions/{id}/input"]);
+    assert.ok(spec.paths["/v1/pty/sessions/{id}/resize"]);
+    assert.ok(spec.paths["/v1/pty/sessions/{id}/output"]);
     assert.ok(spec.components.schemas.SearchResponse);
     assert.ok(spec.components.schemas.HealthResponse);
+    assert.ok(spec.components.schemas.DbStatus);
+    assert.ok(spec.components.schemas.PtySessionInfo);
     assert.ok(spec.components.schemas.TreeNode);
     assert.ok(spec.components.schemas.PageDocument);
     assert.ok(spec.components.schemas.CoreEvent);
@@ -143,10 +151,18 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
       assert.equal(health.status, "ok");
       assert.equal(health.indexReady, true);
       assert.equal(health.indexedPages, 4);
+      assert.equal(health.dbSchemaVersion, 7);
       assert.equal(health.watcher.active, true);
       if (process.platform === "darwin") {
         assert.equal(health.watcher.backend, "fsevents");
       }
+
+      // 0. Unified SQLite .cabinet.db status + migrations
+      const dbStatus = await client.dbStatus();
+      assert.equal(dbStatus.schemaVersion, 7);
+      assert.deepEqual(dbStatus.appliedVersions, [1, 2, 3, 4, 5, 6, 7]);
+      assert.equal(dbStatus.journalMode.toLowerCase(), "wal");
+      assert.ok(dbStatus.tableCount >= 6);
 
       // 1. Bearer auth enforced
       await assert.rejects(
@@ -296,6 +312,46 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
         refreshedAlpha?.children?.some((c) => c.path === "room-alpha/watched"),
         "cached tree should immediately include externally created file after FSEvents invalidation",
       );
+
+      // 10. Native PTY session: room-confined cwd, interactive input, resize, output, and kill
+      await assert.rejects(
+        () => client.spawnPty({ command: "/bin/sh", cwd: "../../etc" }),
+        (err: unknown) =>
+          err instanceof CabinetCoreClientError &&
+          err.status === 403 &&
+          err.code === "path_traversal",
+      );
+
+      const ptySession = await client.spawnPty({
+        command: "/bin/sh",
+        cwd: "room-alpha",
+        cols: 100,
+        rows: 30,
+      });
+      assert.ok(ptySession.id);
+      assert.equal(ptySession.exited, false);
+
+      const sessions = await client.listPtySessions();
+      assert.ok(sessions.some((s) => s.id === ptySession.id));
+
+      await client.resizePty(ptySession.id, 120, 40);
+      await client.sendPtyInput(ptySession.id, "echo PHASE2_RUST_PTY_LIVE && exit 0\n");
+
+      let ptySawOutput = false;
+      const ptyDeadline = Date.now() + 5_000;
+      while (Date.now() < ptyDeadline) {
+        const out = await client.readPtyOutput(ptySession.id, 0);
+        if (out.output.includes("PHASE2_RUST_PTY_LIVE") && out.exited) {
+          assert.equal(out.exitCode, 0);
+          ptySawOutput = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      assert.equal(ptySawOutput, true, "expected live PTY command output and exit code 0");
+
+      const killed = await client.killPty(ptySession.id);
+      assert.equal(killed.ok, true);
     } finally {
       sseAbort.abort();
       if (child && child.exitCode === null) {

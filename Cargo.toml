@@ -19,6 +19,7 @@ chrono = { version = "0.4", features = ["serde"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 notify = "8"
 notify-debouncer-mini = "0.7"
+portable-pty = "0.9"
 regex = "1"
 rusqlite = { version = "0.35", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
@@ -26,9 +27,10 @@ serde_json = "1"
 serde_yaml_ng = "0.10"
 subtle = "2"
 tempfile = "3"
-thiserror = "2"
+thiserror = { version = "2" }
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.6", features = ["cors", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 utoipa = { version = "5", features = ["axum_extras"] }
+uuid = { version = "1", features = ["v4"] }

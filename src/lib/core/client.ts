@@ -1,14 +1,19 @@
 import type {
   ApiErrorBody,
+  DbStatus,
   DeletePageResponse,
   DirectoryListing,
   HealthResponse,
   MovePageRequest,
   MovePageResponse,
   PageDocument,
+  PtyOkResponse,
+  PtyOutputResponse,
+  PtySessionInfo,
   ReindexStats,
   SearchResponse,
   SearchScope,
+  SpawnPtyRequest,
   SsrfCheckResult,
   TreeNode,
   WritePageRequest,
@@ -108,6 +113,10 @@ export class CabinetCoreClient {
     return this.request<HealthResponse>("/health");
   }
 
+  dbStatus(): Promise<DbStatus> {
+    return this.request<DbStatus>("/v1/db/status");
+  }
+
   search(params: SearchParams): Promise<SearchResponse> {
     const qs = new URLSearchParams();
     qs.set("q", params.q);
@@ -168,6 +177,51 @@ export class CabinetCoreClient {
       method: "POST",
       body: JSON.stringify({ url }),
     });
+  }
+
+  listPtySessions(): Promise<PtySessionInfo[]> {
+    return this.request<PtySessionInfo[]>("/v1/pty/sessions");
+  }
+
+  spawnPty(payload: SpawnPtyRequest = {}): Promise<PtySessionInfo> {
+    return this.request<PtySessionInfo>("/v1/pty/sessions", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  sendPtyInput(id: string, data: string): Promise<PtyOkResponse> {
+    return this.request<PtyOkResponse>(
+      `/v1/pty/sessions/${encodeURIComponent(id)}/input`,
+      {
+        method: "POST",
+        body: JSON.stringify({ data }),
+      },
+    );
+  }
+
+  resizePty(id: string, cols: number, rows: number): Promise<PtyOkResponse> {
+    return this.request<PtyOkResponse>(
+      `/v1/pty/sessions/${encodeURIComponent(id)}/resize`,
+      {
+        method: "POST",
+        body: JSON.stringify({ cols, rows }),
+      },
+    );
+  }
+
+  readPtyOutput(id: string, offset = 0): Promise<PtyOutputResponse> {
+    const qs = new URLSearchParams({ offset: String(offset) });
+    return this.request<PtyOutputResponse>(
+      `/v1/pty/sessions/${encodeURIComponent(id)}/output?${qs.toString()}`,
+    );
+  }
+
+  killPty(id: string): Promise<PtyOkResponse> {
+    return this.request<PtyOkResponse>(
+      `/v1/pty/sessions/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    );
   }
 
   /**

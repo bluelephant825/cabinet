@@ -2,7 +2,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use cabinet_core::config::CoreConfig;
+use cabinet_core::db::CabinetDb;
 use cabinet_core::events::EventBus;
+use cabinet_core::pty::PtyManager;
 use cabinet_core::search::SearchEngine;
 use cabinet_core::tree::TreeCache;
 use cabinet_core::watcher::FileWatcherHandle;
@@ -26,6 +28,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = CoreConfig::from_env()?;
     std::fs::create_dir_all(&config.data_dir)?;
 
+    let db = CabinetDb::open(&config.data_dir)?;
+    let db_status = db.status()?;
+    info!(
+        schema_version = db_status.schema_version,
+        journal_mode = %db_status.journal_mode,
+        db = %db_status.path,
+        "Cabinet SQLite database ready"
+    );
+
     let search = SearchEngine::open(config.data_dir.clone(), &config.search_db_path)?;
     let stats = search.rebuild_index()?;
     info!(
@@ -39,6 +50,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let tree = TreeCache::new(config.data_dir.clone());
     let events = EventBus::new(256);
+    let pty = PtyManager::new(config.data_dir.clone(), events.clone());
 
     let watcher = if config.watch {
         match FileWatcherHandle::start(
@@ -64,8 +76,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
     let state = AppState {
         config: Arc::new(config),
+        db,
         search,
         tree,
+        pty,
         events,
         watcher: Arc::new(watcher),
     };

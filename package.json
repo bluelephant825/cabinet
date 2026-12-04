@@ -7,7 +7,9 @@
   "scripts": {
     "dev": "node scripts/dev-next.mjs",
     "dev:daemon": "node scripts/dev-daemon.mjs",
+    "dev:core": "node scripts/dev-core.mjs",
     "dev:all": "concurrently -k -n app,daemon \"npm:dev\" \"npm:dev:daemon\"",
+    "dev:all:rust": "CABINET_RUST_CORE_URL=http://127.0.0.1:3002 concurrently -k -n core,app,daemon \"npm:dev:core\" \"npm:dev\" \"npm:dev:daemon\"",
     "debug:chrome": "bash scripts/launch-chrome-debug.sh",
     "build": "next build",
     "postbuild": "node scripts/copy-standalone-assets.mjs && node scripts/build-document-tool.mjs",

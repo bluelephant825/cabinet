@@ -26,6 +26,14 @@ export interface CoreEvent {
   timestamp: string;
 }
 
+export interface DbStatus {
+  appliedVersions: number[];
+  journalMode: string;
+  path: string;
+  schemaVersion: number;
+  tableCount: number;
+}
+
 export interface DeletePageResponse {
   ok: boolean;
   path: string;
@@ -59,9 +67,11 @@ export interface FrontmatterData {
 }
 
 export interface HealthResponse {
+  dbSchemaVersion: number;
   eventSubscribers: number;
   indexReady: boolean;
   indexedPages: number;
+  ptySessions: number;
   status: string;
   version: string;
   watcher: WatcherStatus;
@@ -100,6 +110,40 @@ export interface PageHit {
   title: string;
 }
 
+export interface PtyInputRequest {
+  data: string;
+}
+
+export interface PtyOkResponse {
+  id: string;
+  ok: boolean;
+}
+
+export interface PtyOutputResponse {
+  exitCode?: number | null;
+  exited: boolean;
+  id: string;
+  nextOffset: number;
+  output: string;
+}
+
+export interface PtyResizeRequest {
+  cols: number;
+  rows: number;
+}
+
+export interface PtySessionInfo {
+  cols: number;
+  command: string;
+  createdAt: string;
+  cwd: string;
+  exitCode?: number | null;
+  exited: boolean;
+  id: string;
+  outputBytes: number;
+  rows: number;
+}
+
 export interface ReindexStats {
   indexedPages: number;
   removedPages: number;
@@ -125,6 +169,15 @@ export interface SearchResponse {
 }
 
 export type SearchScope = "all" | "pages" | "agents" | "tasks";
+
+export interface SpawnPtyRequest {
+  args?: string[];
+  cols?: number | null;
+  command?: string | null;
+  cwd?: string | null;
+  env?: Record<string, unknown>;
+  rows?: number | null;
+}
 
 export interface SsrfCheckRequest {
   url: string;
@@ -189,4 +242,4 @@ export interface WritePageResponse {
   path: string;
 }
 
-export type CoreApiPath = "/health" | "/v1/files/list" | "/v1/files/page" | "/v1/files/page/move" | "/v1/search" | "/v1/search/reindex" | "/v1/security/ssrf-check" | "/v1/tree";
+export type CoreApiPath = "/health" | "/v1/db/status" | "/v1/files/list" | "/v1/files/page" | "/v1/files/page/move" | "/v1/pty/sessions" | "/v1/pty/sessions/{id}" | "/v1/pty/sessions/{id}/input" | "/v1/pty/sessions/{id}/output" | "/v1/pty/sessions/{id}/resize" | "/v1/search" | "/v1/search/reindex" | "/v1/security/ssrf-check" | "/v1/tree";
