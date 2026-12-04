@@ -57,6 +57,10 @@ use cabinet_core::rooms::{
     CreateRoomRequest, DeleteRoomResponse, HomeConfig, RoomMeta, RoomsListResponse,
     UpdateRoomRequest, create_room, delete_room, list_rooms, update_room_meta,
 };
+use cabinet_core::runner::{
+    AgentRunInfo, AgentRunner, ErrorClassification, ProviderInfo, StartAgentRunRequest,
+    detect_providers,
+};
 use cabinet_core::scheduler::{
     JobScheduler, ScheduledJobInfo, SchedulerOkResponse, UpsertScheduledJobRequest,
 };
@@ -77,6 +81,7 @@ pub struct AppState {
     pub search: SearchEngine,
     pub tree: TreeCache,
     pub pty: PtyManager,
+    pub runner: AgentRunner,
     pub scheduler: JobScheduler,
     pub events: EventBus,
     pub watcher: Arc<FileWatcherHandle>,
@@ -302,6 +307,11 @@ pub struct CabinetHintQuery {
         update_agent_conversation_v1,
         delete_agent_conversation_v1,
         append_agent_conversation_turn_v1,
+        list_agent_providers_v1,
+        list_agent_runs_v1,
+        start_agent_run_v1,
+        get_agent_run_v1,
+        cancel_agent_run_v1,
     ),
     components(schemas(
         ApiErrorBody,
@@ -373,6 +383,10 @@ pub struct CabinetHintQuery {
         AppendTurnRequest,
         UpdateConversationRequest,
         AgentOkResponse,
+        ProviderInfo,
+        ErrorClassification,
+        StartAgentRunRequest,
+        AgentRunInfo,
     ))
 )]
 pub struct ApiDoc;
@@ -480,6 +494,13 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/agents/conversations/{id}/turns",
             post(append_agent_conversation_turn_v1),
         )
+        .route("/v1/agents/providers", get(list_agent_providers_v1))
+        .route(
+            "/v1/agents/runs",
+            get(list_agent_runs_v1).post(start_agent_run_v1),
+        )
+        .route("/v1/agents/runs/{id}", get(get_agent_run_v1))
+        .route("/v1/agents/runs/{id}/cancel", post(cancel_agent_run_v1))
         .route("/v1/events", get(events_sse_v1))
         // Drop-in compatibility alias for legacy daemon `/search`
         .route("/search", get(search_v1))
@@ -1917,6 +1938,96 @@ async fn append_agent_conversation_turn_v1(
     Ok(Json(turn))
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/agents/providers",
+    responses(
+        (status = 200, description = "Detect installed local AI CLI providers on PATH", body = Vec<ProviderInfo>),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn list_agent_providers_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ProviderInfo>>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(detect_providers()))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/agents/runs",
+    responses(
+        (status = 200, description = "List active and completed native agent CLI runs", body = Vec<AgentRunInfo>),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn list_agent_runs_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<AgentRunInfo>>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(state.runner.list()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/agents/runs",
+    request_body = StartAgentRunRequest,
+    responses(
+        (status = 200, description = "Start a room-confined native agent CLI run and persist output to conversation storage", body = AgentRunInfo),
+        (status = 400, description = "Invalid provider or missing command", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 403, description = "Working directory escape rejected", body = ApiErrorBody)
+    )
+)]
+async fn start_agent_run_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<StartAgentRunRequest>,
+) -> Result<Json<AgentRunInfo>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(state.runner.start_run(payload)?))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/agents/runs/{id}",
+    params(("id" = String, Path, description = "Agent run ID")),
+    responses(
+        (status = 200, description = "Inspect status, exit code, stdout/stderr, and error classification of an agent run", body = AgentRunInfo),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Run not found", body = ApiErrorBody)
+    )
+)]
+async fn get_agent_run_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<AgentRunInfo>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(state.runner.get(&id)?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/agents/runs/{id}/cancel",
+    params(("id" = String, Path, description = "Agent run ID")),
+    responses(
+        (status = 200, description = "Cancel a running agent CLI process", body = AgentRunInfo),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Run not found", body = ApiErrorBody)
+    )
+)]
+async fn cancel_agent_run_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<AgentRunInfo>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(state.runner.cancel(&id)?))
+}
+
 /// Optional static SPA host (`CABINET_STATIC_DIR`): serves built frontend files directly
 /// from `cabinetd` with safe path confinement and `index.html` fallback for client routes.
 async fn static_spa_fallback(State(state): State<AppState>, uri: Uri) -> Response {
@@ -2019,7 +2130,8 @@ mod tests {
         search.rebuild_index().unwrap();
         let tree = TreeCache::new(data_dir.clone());
         let events = EventBus::new(64);
-        let pty = PtyManager::new(data_dir, events.clone());
+        let pty = PtyManager::new(data_dir.clone(), events.clone());
+        let runner = AgentRunner::new(data_dir, events.clone());
         let scheduler = JobScheduler::new(events.clone());
         let state = AppState {
             config: Arc::new(config),
@@ -2029,6 +2141,7 @@ mod tests {
             search,
             tree,
             pty,
+            runner,
             scheduler,
             events,
             watcher: Arc::new(FileWatcherHandle::disabled()),

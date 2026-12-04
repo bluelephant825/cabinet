@@ -1,5 +1,6 @@
 import type {
   AgentOkResponse,
+  AgentRunInfo,
   ApiErrorBody,
   AppendTurnRequest,
   AssetDeleteResponse,
@@ -29,6 +30,7 @@ import type {
   PageDocument,
   PersonaDetail,
   PersonaSummary,
+  ProviderInfo,
   PtyOkResponse,
   PtyOutputResponse,
   PtySessionInfo,
@@ -41,6 +43,7 @@ import type {
   SearchScope,
   SpawnPtyRequest,
   SsrfCheckResult,
+  StartAgentRunRequest,
   SystemInfoResponse,
   TargetPolicyCheckResponse,
   TreeNode,
@@ -587,6 +590,34 @@ export class CabinetCoreClient {
     return this.request<AgentOkResponse>(
       `/v1/agents/conversations/${encodeURIComponent(id)}${suffix}`,
       { method: "DELETE" },
+    );
+  }
+
+  listAgentProviders(): Promise<ProviderInfo[]> {
+    return this.request<ProviderInfo[]>("/v1/agents/providers");
+  }
+
+  listAgentRuns(): Promise<AgentRunInfo[]> {
+    return this.request<AgentRunInfo[]>("/v1/agents/runs");
+  }
+
+  startAgentRun(payload: StartAgentRunRequest): Promise<AgentRunInfo> {
+    return this.request<AgentRunInfo>("/v1/agents/runs", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  getAgentRun(id: string): Promise<AgentRunInfo> {
+    return this.request<AgentRunInfo>(
+      `/v1/agents/runs/${encodeURIComponent(id)}`,
+    );
+  }
+
+  cancelAgentRun(id: string): Promise<AgentRunInfo> {
+    return this.request<AgentRunInfo>(
+      `/v1/agents/runs/${encodeURIComponent(id)}/cancel`,
+      { method: "POST" },
     );
   }
 

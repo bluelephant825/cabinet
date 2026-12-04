@@ -19,6 +19,22 @@ export interface AgentOkResponse {
   ok: boolean;
 }
 
+export interface AgentRunInfo {
+  agent: string;
+  cabinet?: string | null;
+  completedAt?: string | null;
+  conversationId: string;
+  errorHint?: string | null;
+  errorKind?: string | null;
+  exitCode?: number | null;
+  id: string;
+  provider: string;
+  startedAt: string;
+  status: string;
+  stderr: string;
+  stdout: string;
+}
+
 export interface ApiErrorBody {
   code: string;
   error: string;
@@ -175,6 +191,12 @@ export interface DirectoryListing {
   path: string;
 }
 
+export interface ErrorClassification {
+  hint: string;
+  kind: string;
+  retryAfterSec?: number | null;
+}
+
 export interface FrontmatterData {
   department?: string | null;
   displayName?: string | null;
@@ -298,6 +320,14 @@ export interface PersonaSummary {
   title: string;
 }
 
+export interface ProviderInfo {
+  command: string;
+  displayName: string;
+  id: string;
+  installed: boolean;
+  resolvedPath?: string | null;
+}
+
 export interface PtyInputRequest {
   data: string;
 }
@@ -413,6 +443,20 @@ export interface SsrfCheckResult {
   resolvedIps: string[];
 }
 
+export interface StartAgentRunRequest {
+  agent: string;
+  args?: string[];
+  cabinet?: string | null;
+  command?: string | null;
+  conversationId?: string | null;
+  env?: Record<string, unknown>;
+  model?: string | null;
+  prompt: string;
+  provider: string;
+  timeoutSecs?: number | null;
+  title?: string | null;
+}
+
 export interface SystemInfoResponse {
   arch: string;
   os: string;
@@ -525,4 +569,4 @@ export interface WritePersonaRequest {
   content: string;
 }
 
-export type CoreApiPath = "/health" | "/v1/agents/conversations" | "/v1/agents/conversations/{id}" | "/v1/agents/conversations/{id}/turns" | "/v1/agents/personas" | "/v1/agents/personas/{slug}" | "/v1/assets/{path}" | "/v1/auth/status" | "/v1/auth/verify" | "/v1/browser/automation/runs" | "/v1/browser/automation/runs/{run_id}" | "/v1/browser/automation/runs/{run_id}/targets" | "/v1/browser/automation/runs/{run_id}/targets/{target_id}/can-close" | "/v1/browser/policy/validate-url" | "/v1/db/status" | "/v1/files/list" | "/v1/files/page" | "/v1/files/page/move" | "/v1/git/commit" | "/v1/git/diff" | "/v1/git/log" | "/v1/git/status" | "/v1/pty/sessions" | "/v1/pty/sessions/{id}" | "/v1/pty/sessions/{id}/input" | "/v1/pty/sessions/{id}/output" | "/v1/pty/sessions/{id}/resize" | "/v1/rooms" | "/v1/scheduler/jobs" | "/v1/scheduler/jobs/{id}" | "/v1/scheduler/jobs/{id}/trigger" | "/v1/search" | "/v1/search/reindex" | "/v1/security/ssrf-check" | "/v1/system/info" | "/v1/tree";
+export type CoreApiPath = "/health" | "/v1/agents/conversations" | "/v1/agents/conversations/{id}" | "/v1/agents/conversations/{id}/turns" | "/v1/agents/personas" | "/v1/agents/personas/{slug}" | "/v1/agents/providers" | "/v1/agents/runs" | "/v1/agents/runs/{id}" | "/v1/agents/runs/{id}/cancel" | "/v1/assets/{path}" | "/v1/auth/status" | "/v1/auth/verify" | "/v1/browser/automation/runs" | "/v1/browser/automation/runs/{run_id}" | "/v1/browser/automation/runs/{run_id}/targets" | "/v1/browser/automation/runs/{run_id}/targets/{target_id}/can-close" | "/v1/browser/policy/validate-url" | "/v1/db/status" | "/v1/files/list" | "/v1/files/page" | "/v1/files/page/move" | "/v1/git/commit" | "/v1/git/diff" | "/v1/git/log" | "/v1/git/status" | "/v1/pty/sessions" | "/v1/pty/sessions/{id}" | "/v1/pty/sessions/{id}/input" | "/v1/pty/sessions/{id}/output" | "/v1/pty/sessions/{id}/resize" | "/v1/rooms" | "/v1/scheduler/jobs" | "/v1/scheduler/jobs/{id}" | "/v1/scheduler/jobs/{id}/trigger" | "/v1/search" | "/v1/search/reindex" | "/v1/security/ssrf-check" | "/v1/system/info" | "/v1/tree";

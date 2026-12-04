@@ -644,6 +644,222 @@
         }
       }
     },
+    "/v1/agents/providers": {
+      "get": {
+        "tags": [],
+        "operationId": "list_agent_providers_v1",
+        "responses": {
+          "200": {
+            "description": "Detect installed local AI CLI providers on PATH",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProviderInfo"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agents/runs": {
+      "get": {
+        "tags": [],
+        "operationId": "list_agent_runs_v1",
+        "responses": {
+          "200": {
+            "description": "List active and completed native agent CLI runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AgentRunInfo"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "start_agent_run_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartAgentRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Start a room-confined native agent CLI run and persist output to conversation storage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRunInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid provider or missing command",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Working directory escape rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agents/runs/{id}": {
+      "get": {
+        "tags": [],
+        "operationId": "get_agent_run_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent run ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Inspect status, exit code, stdout/stderr, and error classification of an agent run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRunInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Run not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agents/runs/{id}/cancel": {
+      "post": {
+        "tags": [],
+        "operationId": "cancel_agent_run_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent run ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cancel a running agent CLI process",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRunInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Run not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/assets/{path}": {
       "get": {
         "tags": [],
@@ -2684,6 +2900,76 @@
           }
         }
       },
+      "AgentRunInfo": {
+        "type": "object",
+        "required": [
+          "id",
+          "conversationId",
+          "provider",
+          "agent",
+          "status",
+          "startedAt",
+          "stdout",
+          "stderr"
+        ],
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "cabinet": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "completedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "conversationId": {
+            "type": "string"
+          },
+          "errorHint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "errorKind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exitCode": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "id": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "startedAt": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          },
+          "stdout": {
+            "type": "string"
+          }
+        }
+      },
       "ApiErrorBody": {
         "type": "object",
         "required": [
@@ -3322,6 +3608,29 @@
           }
         }
       },
+      "ErrorClassification": {
+        "type": "object",
+        "required": [
+          "kind",
+          "hint"
+        ],
+        "properties": {
+          "hint": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "retryAfterSec": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "FrontmatterData": {
         "type": "object",
         "properties": {
@@ -3822,6 +4131,35 @@
           }
         }
       },
+      "ProviderInfo": {
+        "type": "object",
+        "required": [
+          "id",
+          "displayName",
+          "command",
+          "installed"
+        ],
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "resolvedPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "PtyInputRequest": {
         "type": "object",
         "required": [
@@ -4287,6 +4625,89 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "StartAgentRunRequest": {
+        "type": "object",
+        "required": [
+          "provider",
+          "agent",
+          "prompt"
+        ],
+        "properties": {
+          "agent": {
+            "type": "string",
+            "description": "Agent persona slug associated with this run."
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional extra CLI arguments (used directly for `custom` or appended for named providers)."
+          },
+          "cabinet": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Room/cabinet slug for fail-closed working directory confinement."
+          },
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional custom executable (required when `provider == \"custom\"`)."
+          },
+          "conversationId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional existing conversation ID; when omitted, a new conversation is created automatically."
+          },
+          "env": {
+            "type": "object",
+            "description": "Optional environment overrides.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional model name forwarded to the provider CLI."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "User prompt sent to the CLI provider."
+          },
+          "provider": {
+            "type": "string",
+            "description": "Provider id: `claude`, `codex`, `gemini`, `opencode`, `cursor`, `copilot`, `pi`, `grok`, or `custom`."
+          },
+          "timeoutSecs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Run timeout in seconds (default 600, max 3600).",
+            "minimum": 0
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional conversation title when creating a new conversation."
           }
         }
       },

@@ -109,6 +109,10 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
     assert.ok(spec.paths["/v1/agents/conversations"]);
     assert.ok(spec.paths["/v1/agents/conversations/{id}"]);
     assert.ok(spec.paths["/v1/agents/conversations/{id}/turns"]);
+    assert.ok(spec.paths["/v1/agents/providers"]);
+    assert.ok(spec.paths["/v1/agents/runs"]);
+    assert.ok(spec.paths["/v1/agents/runs/{id}"]);
+    assert.ok(spec.paths["/v1/agents/runs/{id}/cancel"]);
     assert.ok(spec.components.schemas.SearchResponse);
     assert.ok(spec.components.schemas.HealthResponse);
     assert.ok(spec.components.schemas.DbStatus);
@@ -126,6 +130,8 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
     assert.ok(spec.components.schemas.ConversationSummary);
     assert.ok(spec.components.schemas.ConversationDetail);
     assert.ok(spec.components.schemas.ConversationTurn);
+    assert.ok(spec.components.schemas.ProviderInfo);
+    assert.ok(spec.components.schemas.AgentRunInfo);
   });
 
   it("runs health, auth, tree, search, page CRUD, SSRF, and live SSE/FSEvents end-to-end", async (t) => {
@@ -784,7 +790,74 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
         true,
       );
 
-      // 20. Native Rust supervisor resolves config and finds bundled cabinetd
+      // 20. Native AgentRunner: provider discovery, execution + auto-persist, error classification, cancellation
+      const providers = await client.listAgentProviders();
+      assert.ok(providers.length >= 8);
+      assert.ok(providers.some((p) => p.id === "claude"));
+      assert.ok(providers.some((p) => p.id === "codex"));
+
+      const okRun = await client.startAgentRun({
+        provider: "custom",
+        agent: "analyst",
+        cabinet: "room-alpha",
+        prompt: "Echo phase 6a marker",
+        title: "Phase 6A Run",
+        command: "/bin/sh",
+        args: ["-c", "echo PHASE6A_RUNNER_LIVE"],
+        timeoutSecs: 10,
+      });
+      assert.ok(okRun.id.startsWith("run-"));
+      let finishedOk = okRun;
+      const runDeadline = Date.now() + 5_000;
+      while (Date.now() < runDeadline && finishedOk.status === "running") {
+        await new Promise((r) => setTimeout(r, 50));
+        finishedOk = await client.getAgentRun(okRun.id);
+      }
+      assert.equal(finishedOk.status, "completed");
+      assert.equal(finishedOk.exitCode, 0);
+      assert.match(finishedOk.stdout, /PHASE6A_RUNNER_LIVE/);
+
+      const persistedRunConv = await client.getConversation(
+        finishedOk.conversationId,
+        "room-alpha",
+      );
+      assert.equal(persistedRunConv.status, "completed");
+      assert.match(persistedRunConv.transcript ?? "", /PHASE6A_RUNNER_LIVE/);
+
+      const failRun = await client.startAgentRun({
+        provider: "custom",
+        agent: "analyst",
+        cabinet: "room-alpha",
+        prompt: "Simulate 429 rate limit",
+        command: "/bin/sh",
+        args: ["-c", "echo 'HTTP 429 Too Many Requests' >&2; exit 1"],
+        timeoutSecs: 10,
+      });
+      let finishedFail = failRun;
+      const failDeadline = Date.now() + 5_000;
+      while (Date.now() < failDeadline && finishedFail.status === "running") {
+        await new Promise((r) => setTimeout(r, 50));
+        finishedFail = await client.getAgentRun(failRun.id);
+      }
+      assert.equal(finishedFail.status, "failed");
+      assert.equal(finishedFail.errorKind, "rate_limited");
+
+      const slowRun = await client.startAgentRun({
+        provider: "custom",
+        agent: "analyst",
+        cabinet: "room-alpha",
+        prompt: "Sleep until cancelled",
+        command: "/bin/sh",
+        args: ["-c", "sleep 30"],
+        timeoutSecs: 60,
+      });
+      const cancelled = await client.cancelAgentRun(slowRun.id);
+      assert.equal(cancelled.status, "cancelled");
+
+      const allRuns = await client.listAgentRuns();
+      assert.ok(allRuns.length >= 3);
+
+      // 21. Native Rust supervisor resolves config and finds bundled cabinetd
       if (fs.existsSync(SUPERVISOR_BIN)) {
         const dryRunOut = execFileSync(SUPERVISOR_BIN, ["--dry-run-config"], {
           env: {

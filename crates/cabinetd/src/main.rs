@@ -7,6 +7,7 @@ use cabinet_core::config::CoreConfig;
 use cabinet_core::db::CabinetDb;
 use cabinet_core::events::EventBus;
 use cabinet_core::pty::PtyManager;
+use cabinet_core::runner::AgentRunner;
 use cabinet_core::scheduler::JobScheduler;
 use cabinet_core::search::SearchEngine;
 use cabinet_core::tree::TreeCache;
@@ -54,6 +55,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tree = TreeCache::new(config.data_dir.clone());
     let events = EventBus::new(256);
     let pty = PtyManager::new(config.data_dir.clone(), events.clone());
+    let runner = AgentRunner::new(config.data_dir.clone(), events.clone());
     let scheduler = JobScheduler::new(events.clone());
 
     // Minute-aligned background cron ticker.
@@ -100,6 +102,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         search,
         tree,
         pty,
+        runner,
         scheduler,
         events,
         watcher: Arc::new(watcher),
