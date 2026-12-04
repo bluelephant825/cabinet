@@ -92,11 +92,13 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
     assert.ok(spec.paths["/v1/scheduler/jobs"]);
     assert.ok(spec.paths["/v1/scheduler/jobs/{id}"]);
     assert.ok(spec.paths["/v1/scheduler/jobs/{id}/trigger"]);
+    assert.ok(spec.paths["/v1/assets/{path}"]);
     assert.ok(spec.components.schemas.SearchResponse);
     assert.ok(spec.components.schemas.HealthResponse);
     assert.ok(spec.components.schemas.DbStatus);
     assert.ok(spec.components.schemas.PtySessionInfo);
     assert.ok(spec.components.schemas.ScheduledJobInfo);
+    assert.ok(spec.components.schemas.AssetWriteResponse);
     assert.ok(spec.components.schemas.TreeNode);
     assert.ok(spec.components.schemas.PageDocument);
     assert.ok(spec.components.schemas.CoreEvent);
@@ -111,6 +113,18 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cabinet-rust-core-"));
     const dataDir = path.join(tmpDir, "data");
+    const staticDir = path.join(tmpDir, "static-spa");
+    fs.mkdirSync(path.join(staticDir, "assets"), { recursive: true });
+    fs.writeFileSync(
+      path.join(staticDir, "index.html"),
+      "<!doctype html><div id='root'>Cabinet SPA</div>",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(staticDir, "assets", "app.js"),
+      "console.log('cabinet-spa');",
+      "utf8",
+    );
     fs.mkdirSync(path.join(dataDir, "room-alpha", "guide"), { recursive: true });
     fs.mkdirSync(path.join(dataDir, "room-beta"), { recursive: true });
     fs.writeFileSync(path.join(dataDir, "room-alpha", ".cabinet"), "name: Alpha\n", "utf8");
@@ -149,6 +163,7 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
           CABINET_DAEMON_TOKEN: token,
           CABINET_CORE_HOST: "127.0.0.1",
           CABINET_CORE_PORT: String(port),
+          CABINET_STATIC_DIR: staticDir,
         },
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -384,7 +399,56 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
       const removed = await client.deleteScheduledJob("morning-brief");
       assert.equal(removed.ok, true);
 
-      // 12. Native Rust supervisor resolves config and finds bundled cabinetd
+      // 12. Asset API: atomic write, binary-doc 403 policy, ETag/304, Range 206, delete
+      await assert.rejects(
+        () => client.writeAsset("room-alpha/forbidden.docx", "PK"),
+        (err: unknown) =>
+          err instanceof CabinetCoreClientError && err.status === 403,
+      );
+
+      const assetWrite = await client.writeAsset(
+        "room-alpha/metrics.csv",
+        "col1,col2\n10,20\n",
+        "text/plain",
+      );
+      assert.equal(assetWrite.ok, true);
+      assert.equal(assetWrite.bytesWritten, 16);
+
+      const assetFull = await client.readAssetResponse("room-alpha/metrics.csv");
+      assert.equal(assetFull.status, 200);
+      assert.equal(await assetFull.text(), "col1,col2\n10,20\n");
+      const etag = assetFull.headers.get("etag");
+      assert.ok(etag, "expected ETag header on asset GET");
+
+      const assetNotMod = await client.readAssetResponse("room-alpha/metrics.csv", {
+        ifNoneMatch: etag,
+      });
+      assert.equal(assetNotMod.status, 304);
+
+      const assetRange = await client.readAssetResponse("room-alpha/metrics.csv", {
+        range: "bytes=0-3",
+      });
+      assert.equal(assetRange.status, 206);
+      assert.equal(assetRange.headers.get("content-range"), "bytes 0-3/16");
+      assert.equal(await assetRange.text(), "col1");
+
+      const assetDel = await client.deleteAsset("room-alpha/metrics.csv");
+      assert.equal(assetDel.ok, true);
+
+      // 13. Static SPA hosting (CABINET_STATIC_DIR): direct asset + client-route fallback
+      const spaJs = await fetch(`${baseUrl}/assets/app.js`);
+      assert.equal(spaJs.status, 200);
+      assert.match(spaJs.headers.get("content-type") ?? "", /javascript/);
+      assert.equal(await spaJs.text(), "console.log('cabinet-spa');");
+
+      const spaRoute = await fetch(`${baseUrl}/room/room-alpha/welcome`);
+      assert.equal(spaRoute.status, 200);
+      assert.match(await spaRoute.text(), /Cabinet SPA/);
+
+      const unknownApi = await fetch(`${baseUrl}/v1/does-not-exist`);
+      assert.equal(unknownApi.status, 404);
+
+      // 14. Native Rust supervisor resolves config and finds bundled cabinetd
       if (fs.existsSync(SUPERVISOR_BIN)) {
         const dryRunOut = execFileSync(SUPERVISOR_BIN, ["--dry-run-config"], {
           env: {

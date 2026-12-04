@@ -2,8 +2,9 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -14,6 +15,10 @@ use tokio::sync::broadcast::error::RecvError;
 use tower_http::trace::TraceLayer;
 use utoipa::{IntoParams, OpenApi, ToSchema};
 
+use cabinet_core::assets::{
+    AssetDeleteResponse, AssetWriteResponse, delete_asset, mime_type_for_path, parse_byte_range,
+    read_asset_range, stat_asset, write_asset_atomic,
+};
 use cabinet_core::config::CoreConfig;
 use cabinet_core::db::{CabinetDb, DbStatus};
 use cabinet_core::error::{ApiErrorBody, CoreError};
@@ -159,6 +164,9 @@ pub struct SsrfCheckRequest {
         upsert_scheduled_job_v1,
         delete_scheduled_job_v1,
         trigger_scheduled_job_v1,
+        read_asset_v1,
+        write_asset_v1,
+        delete_asset_v1,
     ),
     components(schemas(
         ApiErrorBody,
@@ -196,6 +204,8 @@ pub struct SsrfCheckRequest {
         UpsertScheduledJobRequest,
         ScheduledJobInfo,
         SchedulerOkResponse,
+        AssetWriteResponse,
+        AssetDeleteResponse,
     ))
 )]
 pub struct ApiDoc;
@@ -239,9 +249,17 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/scheduler/jobs/{id}/trigger",
             post(trigger_scheduled_job_v1),
         )
+        .route(
+            "/v1/assets/{*path}",
+            get(read_asset_v1)
+                .put(write_asset_v1)
+                .delete(delete_asset_v1)
+                .layer(DefaultBodyLimit::max(100 * 1024 * 1024)),
+        )
         .route("/v1/events", get(events_sse_v1))
         // Drop-in compatibility alias for legacy daemon `/search`
         .route("/search", get(search_v1))
+        .fallback(static_spa_fallback)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -766,6 +784,198 @@ async fn trigger_scheduled_job_v1(
     Ok(Json(state.scheduler.trigger_now(&id)?))
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/assets/{path}",
+    params(("path" = String, Path, description = "Virtual asset path relative to CABINET_DATA_DIR")),
+    responses(
+        (status = 200, description = "Full asset bytes with MIME type and ETag"),
+        (status = 206, description = "Partial asset bytes for HTTP Range requests"),
+        (status = 304, description = "Not Modified (matching If-None-Match ETag)"),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 403, description = "Path traversal rejected", body = ApiErrorBody),
+        (status = 404, description = "Asset not found", body = ApiErrorBody)
+    )
+)]
+async fn read_asset_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(asset_path): AxumPath<String>,
+) -> Result<Response, ApiError> {
+    require_auth(&state, &headers)?;
+    let (fs_path, meta) = stat_asset(&state.config.data_dir, &asset_path)?;
+
+    if let (Some(etag), Some(if_none_match)) = (
+        meta.etag.as_deref(),
+        headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()),
+    ) {
+        if if_none_match.trim() == etag {
+            let mut resp_headers = HeaderMap::new();
+            if let Ok(val) = HeaderValue::from_str(etag) {
+                resp_headers.insert(header::ETAG, val);
+            }
+            resp_headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static(meta.cache_control),
+            );
+            return Ok((StatusCode::NOT_MODIFIED, resp_headers).into_response());
+        }
+    }
+
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(meta.content_type),
+    );
+    resp_headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(meta.cache_control),
+    );
+    resp_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if let Some(ref etag) = meta.etag {
+        if let Ok(val) = HeaderValue::from_str(etag) {
+            resp_headers.insert(header::ETAG, val);
+        }
+    }
+
+    if let Some(range_raw) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        match parse_byte_range(range_raw, meta.total_size) {
+            Ok(Some(range)) => {
+                let slice = read_asset_range(&fs_path, range)?;
+                if let Ok(cr) = HeaderValue::from_str(&format!(
+                    "bytes {}-{}/{}",
+                    range.start, range.end, meta.total_size
+                )) {
+                    resp_headers.insert(header::CONTENT_RANGE, cr);
+                }
+                if let Ok(cl) = HeaderValue::from_str(&slice.len().to_string()) {
+                    resp_headers.insert(header::CONTENT_LENGTH, cl);
+                }
+                return Ok((StatusCode::PARTIAL_CONTENT, resp_headers, slice).into_response());
+            }
+            Err(()) => {
+                if let Ok(cr) = HeaderValue::from_str(&format!("bytes */{}", meta.total_size)) {
+                    resp_headers.insert(header::CONTENT_RANGE, cr);
+                }
+                return Ok((StatusCode::RANGE_NOT_SATISFIABLE, resp_headers).into_response());
+            }
+            Ok(None) => {}
+        }
+    }
+
+    let bytes = std::fs::read(&fs_path).map_err(CoreError::Io)?;
+    if let Ok(cl) = HeaderValue::from_str(&bytes.len().to_string()) {
+        resp_headers.insert(header::CONTENT_LENGTH, cl);
+    }
+    Ok((StatusCode::OK, resp_headers, bytes).into_response())
+}
+
+#[utoipa::path(
+    put,
+    path = "/v1/assets/{path}",
+    params(("path" = String, Path, description = "Virtual asset path relative to CABINET_DATA_DIR")),
+    request_body(content = Vec<u8>, content_type = "application/octet-stream"),
+    responses(
+        (status = 200, description = "Asset written atomically (protected binary document formats are rejected)", body = AssetWriteResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 403, description = "Path traversal or protected binary document format rejected", body = ApiErrorBody)
+    )
+)]
+async fn write_asset_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(asset_path): AxumPath<String>,
+    body: Bytes,
+) -> Result<Json<AssetWriteResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let result = write_asset_atomic(&state.config.data_dir, &asset_path, &body)?;
+    if result.path.ends_with(".md") || result.path.ends_with(".mdx") {
+        sync_md_vpath(&state, &result.path);
+    }
+    state.tree.invalidate();
+    state
+        .events
+        .publish("files", "file:written", Some(result.path.clone()));
+    state.events.publish("tree", "tree:invalidated", None);
+    Ok(Json(result))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/v1/assets/{path}",
+    params(("path" = String, Path, description = "Virtual asset path relative to CABINET_DATA_DIR")),
+    responses(
+        (status = 200, description = "Asset deleted and tree invalidated", body = AssetDeleteResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 403, description = "Path traversal rejected", body = ApiErrorBody),
+        (status = 404, description = "Asset not found", body = ApiErrorBody)
+    )
+)]
+async fn delete_asset_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(asset_path): AxumPath<String>,
+) -> Result<Json<AssetDeleteResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let result = delete_asset(&state.config.data_dir, &asset_path)?;
+    if result.path.ends_with(".md") || result.path.ends_with(".mdx") {
+        let vpath_no_ext = result
+            .path
+            .strip_suffix(".mdx")
+            .or_else(|| result.path.strip_suffix(".md"))
+            .unwrap_or(&result.path);
+        let _ = state.search.remove_page(vpath_no_ext);
+    }
+    state.tree.invalidate();
+    state
+        .events
+        .publish("files", "file:deleted", Some(result.path.clone()));
+    state.events.publish("tree", "tree:invalidated", None);
+    Ok(Json(result))
+}
+
+/// Optional static SPA host (`CABINET_STATIC_DIR`): serves built frontend files directly
+/// from `cabinetd` with safe path confinement and `index.html` fallback for client routes.
+async fn static_spa_fallback(State(state): State<AppState>, uri: Uri) -> Response {
+    let Some(ref static_dir) = state.config.static_dir else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let req_path = uri.path();
+    // Never mask unknown API routes with index.html.
+    if req_path.starts_with("/v1/") || req_path.starts_with("/api/") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let rel = req_path.trim_start_matches('/');
+    let target = if rel.is_empty() {
+        static_dir.join("index.html")
+    } else {
+        match cabinet_core::path_policy::resolve_content_path(static_dir, rel) {
+            Ok(p) if p.is_file() => p,
+            Ok(_) => static_dir.join("index.html"),
+            Err(_) => return StatusCode::FORBIDDEN.into_response(),
+        }
+    };
+
+    let Ok(bytes) = std::fs::read(&target) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mime = mime_type_for_path(&target);
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    if target.file_name().and_then(|n| n.to_str()) == Some("index.html") {
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache, must-revalidate"),
+        );
+    } else {
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
+    }
+    (StatusCode::OK, headers, bytes).into_response()
+}
+
 async fn events_sse_v1(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -819,6 +1029,7 @@ mod tests {
             host: "127.0.0.1".into(),
             port: 0,
             watch: false,
+            static_dir: None,
         };
         let db = CabinetDb::open_in_memory().unwrap();
         let search = SearchEngine::open_in_memory(data_dir.clone()).unwrap();

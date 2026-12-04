@@ -1,5 +1,7 @@
 import type {
   ApiErrorBody,
+  AssetDeleteResponse,
+  AssetWriteResponse,
   DbStatus,
   DeletePageResponse,
   DirectoryListing,
@@ -251,6 +253,53 @@ export class CabinetCoreClient {
     return this.request<ScheduledJobInfo>(
       `/v1/scheduler/jobs/${encodeURIComponent(id)}/trigger`,
       { method: "POST" },
+    );
+  }
+
+  private encodeAssetPath(assetPath: string): string {
+    return assetPath
+      .split("/")
+      .filter(Boolean)
+      .map(encodeURIComponent)
+      .join("/");
+  }
+
+  readAssetResponse(
+    assetPath: string,
+    opts?: { range?: string; ifNoneMatch?: string },
+  ): Promise<Response> {
+    const headers = new Headers();
+    if (this.token) {
+      headers.set("Authorization", `Bearer ${this.token}`);
+    }
+    if (opts?.range) headers.set("Range", opts.range);
+    if (opts?.ifNoneMatch) headers.set("If-None-Match", opts.ifNoneMatch);
+    return fetch(`${this.baseUrl}/v1/assets/${this.encodeAssetPath(assetPath)}`, {
+      headers,
+      cache: "no-store",
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+  }
+
+  writeAsset(
+    assetPath: string,
+    body: string | Uint8Array | ArrayBuffer,
+    contentType = "application/octet-stream",
+  ): Promise<AssetWriteResponse> {
+    return this.request<AssetWriteResponse>(
+      `/v1/assets/${this.encodeAssetPath(assetPath)}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": contentType },
+        body: body as BodyInit,
+      },
+    );
+  }
+
+  deleteAsset(assetPath: string): Promise<AssetDeleteResponse> {
+    return this.request<AssetDeleteResponse>(
+      `/v1/assets/${this.encodeAssetPath(assetPath)}`,
+      { method: "DELETE" },
     );
   }
 

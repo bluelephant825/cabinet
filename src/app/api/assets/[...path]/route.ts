@@ -10,6 +10,8 @@ import { isBinaryDocumentWrite } from "@/lib/documents/policy";
 import fs from "fs/promises";
 import { invalidateTreeCache } from "@/lib/storage/tree-builder";
 import { removeSidecarEntry } from "@/lib/storage/order-store";
+import { getOrCreateDaemonToken } from "@/lib/agents/daemon-auth";
+import { CabinetCoreClient, getRustCoreUrl } from "@/lib/core/client";
 
 const MIME_TYPES: Record<string, string> = {
   ".png": "image/png",
@@ -204,6 +206,54 @@ export async function GET(req: NextRequest, { params }: RouteParams) {
         });
       } catch {
         return NextResponse.json({ error: "File not found" }, { status: 404 });
+      }
+    }
+
+    // Strangler-Fig Phase 3A: when CABINET_RUST_CORE_URL is set, stream local
+    // assets directly from `cabinetd /v1/assets/*` with Range and ETag support,
+    // falling through to the legacy handler on 404 (e.g. extensionless .md/.mdx)
+    // or if cabinetd is unreachable.
+    const rustCoreUrl = getRustCoreUrl();
+    if (rustCoreUrl) {
+      try {
+        const token = await getOrCreateDaemonToken();
+        const coreClient = new CabinetCoreClient({
+          baseUrl: rustCoreUrl,
+          token,
+          timeoutMs: 15_000,
+        });
+        const upstream = await coreClient.readAssetResponse(virtualPath, {
+          range: req.headers.get("range") ?? undefined,
+          ifNoneMatch: req.headers.get("if-none-match") ?? undefined,
+        });
+        if (
+          upstream.status === 200 ||
+          upstream.status === 206 ||
+          upstream.status === 304 ||
+          upstream.status === 416
+        ) {
+          const outHeaders = new Headers();
+          for (const key of [
+            "content-type",
+            "content-length",
+            "content-range",
+            "accept-ranges",
+            "cache-control",
+            "etag",
+          ]) {
+            const val = upstream.headers.get(key);
+            if (val) outHeaders.set(key, val);
+          }
+          if (virtualPath.toLowerCase().endsWith(".csv")) {
+            outHeaders.set("content-disposition", "inline");
+          }
+          return new NextResponse(
+            upstream.status === 304 || upstream.status === 416 ? null : upstream.body,
+            { status: upstream.status, headers: outHeaders },
+          );
+        }
+      } catch {
+        // Fall through to legacy asset handler during rollout.
       }
     }
 

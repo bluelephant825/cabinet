@@ -19,6 +19,17 @@ export interface ApiErrorBody {
   error: string;
 }
 
+export interface AssetDeleteResponse {
+  ok: boolean;
+  path: string;
+}
+
+export interface AssetWriteResponse {
+  bytesWritten: number;
+  ok: boolean;
+  path: string;
+}
+
 export interface CoreEvent {
   channel: string;
   eventType: string;
@@ -267,4 +278,4 @@ export interface WritePageResponse {
   path: string;
 }
 
-export type CoreApiPath = "/health" | "/v1/db/status" | "/v1/files/list" | "/v1/files/page" | "/v1/files/page/move" | "/v1/pty/sessions" | "/v1/pty/sessions/{id}" | "/v1/pty/sessions/{id}/input" | "/v1/pty/sessions/{id}/output" | "/v1/pty/sessions/{id}/resize" | "/v1/scheduler/jobs" | "/v1/scheduler/jobs/{id}" | "/v1/scheduler/jobs/{id}/trigger" | "/v1/search" | "/v1/search/reindex" | "/v1/security/ssrf-check" | "/v1/tree";
+export type CoreApiPath = "/health" | "/v1/assets/{path}" | "/v1/db/status" | "/v1/files/list" | "/v1/files/page" | "/v1/files/page/move" | "/v1/pty/sessions" | "/v1/pty/sessions/{id}" | "/v1/pty/sessions/{id}/input" | "/v1/pty/sessions/{id}/output" | "/v1/pty/sessions/{id}/resize" | "/v1/scheduler/jobs" | "/v1/scheduler/jobs/{id}" | "/v1/scheduler/jobs/{id}/trigger" | "/v1/search" | "/v1/search/reindex" | "/v1/security/ssrf-check" | "/v1/tree";

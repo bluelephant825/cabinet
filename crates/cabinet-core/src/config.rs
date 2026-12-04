@@ -21,6 +21,8 @@ pub struct CoreConfig {
     pub port: u16,
     /// Whether to start the native OS file watcher.
     pub watch: bool,
+    /// Optional built static SPA directory (`CABINET_STATIC_DIR`) served as fallback.
+    pub static_dir: Option<PathBuf>,
 }
 
 impl CoreConfig {
@@ -70,6 +72,12 @@ impl CoreConfig {
             .map(|v| v.trim() != "1")
             .unwrap_or(true);
 
+        let static_dir = env::var("CABINET_STATIC_DIR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+
         Ok(Self {
             data_dir,
             data_parent_dir,
@@ -78,6 +86,7 @@ impl CoreConfig {
             host,
             port,
             watch,
+            static_dir,
         })
     }
 
