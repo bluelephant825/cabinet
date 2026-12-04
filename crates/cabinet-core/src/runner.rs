@@ -65,6 +65,9 @@ pub struct StartAgentRunRequest {
     /// Optional conversation title when creating a new conversation.
     #[serde(default)]
     pub title: Option<String>,
+    /// Optional conversation trigger (`manual`, `job`, `heartbeat`; default `manual`).
+    #[serde(default)]
+    pub trigger: Option<String>,
     /// Optional custom executable (required when `provider == "custom"`).
     #[serde(default)]
     pub command: Option<String>,
@@ -448,7 +451,14 @@ impl AgentRunner {
                         agent: req.agent.clone(),
                         title: req.title.clone(),
                         prompt: req.prompt.clone(),
-                        trigger: Some("manual".into()),
+                        trigger: Some(
+                            req.trigger
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("manual")
+                                .to_string(),
+                        ),
                         status: Some("running".into()),
                     },
                 )?;
@@ -753,6 +763,7 @@ mod tests {
                 cabinet: Some("work".into()),
                 model: None,
                 title: Some("Runner Test".into()),
+                trigger: None,
                 command: Some("/bin/sh".into()),
                 args: vec!["-c".into(), "echo RUST_RUNNER_OUTPUT_OK".into()],
                 env: HashMap::new(),

@@ -468,16 +468,25 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
       assert.equal(wsResult.exitCode, 0);
       await client.killPty("ws-pty-e2e");
 
-      // 11. Native cron scheduler CRUD + manual trigger
+      // 11. Native cron scheduler CRUD + autonomous AgentRunner trigger + persistence
       const job = await client.upsertScheduledJob({
         id: "morning-brief",
         cron: "0 8 * * 1-5",
         agent: "chief-of-staff",
         cabinet: "room-alpha",
         enabled: true,
+        provider: "custom",
+        prompt: "Prepare morning briefing",
+        command: "/bin/sh",
+        args: ["-c", "echo SCHEDULED_BRIEF_LIVE"],
+        timeoutSecs: 10,
       });
       assert.equal(job.id, "morning-brief");
       assert.ok(job.nextRunAt);
+      assert.equal(
+        fs.existsSync(path.join(tmpDir, ".cabinet-state", "scheduled-jobs.json")),
+        true,
+      );
 
       const jobs = await client.listScheduledJobs();
       assert.equal(jobs.length, 1);
@@ -485,6 +494,20 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
       const triggered = await client.triggerScheduledJob("morning-brief");
       assert.equal(triggered.triggerCount, 1);
       assert.ok(triggered.lastTriggeredAt);
+      assert.ok(triggered.lastRunId, "triggered job should dispatch AgentRunner");
+
+      let jobRun = await client.getAgentRun(triggered.lastRunId);
+      const jobDeadline = Date.now() + 5_000;
+      while (Date.now() < jobDeadline && jobRun.status === "running") {
+        await new Promise((r) => setTimeout(r, 50));
+        jobRun = await client.getAgentRun(triggered.lastRunId);
+      }
+      assert.equal(jobRun.status, "completed");
+      assert.match(jobRun.stdout, /SCHEDULED_BRIEF_LIVE/);
+      const jobConv = await client.getConversation(jobRun.conversationId, "room-alpha");
+      assert.equal(jobConv.trigger, "job");
+      assert.equal(jobConv.status, "completed");
+      await client.deleteConversation(jobRun.conversationId, "room-alpha");
 
       const removed = await client.deleteScheduledJob("morning-brief");
       assert.equal(removed.ok, true);

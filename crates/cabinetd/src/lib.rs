@@ -2132,7 +2132,7 @@ mod tests {
         let events = EventBus::new(64);
         let pty = PtyManager::new(data_dir.clone(), events.clone());
         let runner = AgentRunner::new(data_dir, events.clone());
-        let scheduler = JobScheduler::new(events.clone());
+        let scheduler = JobScheduler::new(events.clone()).with_runner(runner.clone());
         let state = AppState {
             config: Arc::new(config),
             auth: KbAuthGate::new(),

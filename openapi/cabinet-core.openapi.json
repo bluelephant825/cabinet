@@ -4402,7 +4402,19 @@
           "agent": {
             "type": "string"
           },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "cabinet": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "command": {
             "type": [
               "string",
               "null"
@@ -4417,7 +4429,19 @@
           "id": {
             "type": "string"
           },
+          "lastRunId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "lastTriggeredAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
             "type": [
               "string",
               "null"
@@ -4428,6 +4452,26 @@
               "string",
               "null"
             ]
+          },
+          "prompt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timeoutSecs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
           },
           "triggerCount": {
             "type": "integer",
@@ -4708,6 +4752,13 @@
               "null"
             ],
             "description": "Optional conversation title when creating a new conversation."
+          },
+          "trigger": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional conversation trigger (`manual`, `job`, `heartbeat`; default `manual`)."
           }
         }
       },
@@ -5037,11 +5088,25 @@
           "agent": {
             "type": "string"
           },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional extra CLI arguments."
+          },
           "cabinet": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional executable when `provider == \"custom\"`."
           },
           "cron": {
             "type": "string"
@@ -5051,6 +5116,36 @@
           },
           "id": {
             "type": "string"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional model name forwarded to the provider CLI."
+          },
+          "prompt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional prompt executed via `AgentRunner` when the job triggers."
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional provider id (`claude`, `codex`, `gemini`, `opencode`, `custom`)."
+          },
+          "timeoutSecs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional execution timeout in seconds.",
+            "minimum": 0
           }
         }
       },

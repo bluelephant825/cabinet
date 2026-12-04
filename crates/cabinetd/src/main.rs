@@ -56,7 +56,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let events = EventBus::new(256);
     let pty = PtyManager::new(config.data_dir.clone(), events.clone());
     let runner = AgentRunner::new(config.data_dir.clone(), events.clone());
-    let scheduler = JobScheduler::new(events.clone());
+    let jobs_state_file = config
+        .data_parent_dir
+        .join(".cabinet-state")
+        .join("scheduled-jobs.json");
+    let scheduler =
+        JobScheduler::with_persistence(events.clone(), jobs_state_file).with_runner(runner.clone());
 
     // Minute-aligned background cron ticker.
     let ticker_sched = scheduler.clone();

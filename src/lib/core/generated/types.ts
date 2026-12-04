@@ -390,12 +390,19 @@ export interface RoomsListResponse {
 
 export interface ScheduledJobInfo {
   agent: string;
+  args?: string[];
   cabinet?: string | null;
+  command?: string | null;
   cron: string;
   enabled: boolean;
   id: string;
+  lastRunId?: string | null;
   lastTriggeredAt?: string | null;
+  model?: string | null;
   nextRunAt?: string | null;
+  prompt?: string | null;
+  provider?: string | null;
+  timeoutSecs?: number | null;
   triggerCount: number;
 }
 
@@ -455,6 +462,7 @@ export interface StartAgentRunRequest {
   provider: string;
   timeoutSecs?: number | null;
   title?: string | null;
+  trigger?: string | null;
 }
 
 export interface SystemInfoResponse {
@@ -530,10 +538,16 @@ export interface UpdateRoomRequest {
 
 export interface UpsertScheduledJobRequest {
   agent: string;
+  args?: string[];
   cabinet?: string | null;
+  command?: string | null;
   cron: string;
   enabled?: boolean;
   id: string;
+  model?: string | null;
+  prompt?: string | null;
+  provider?: string | null;
+  timeoutSecs?: number | null;
 }
 
 export interface ValidateTabUrlRequest {
