@@ -99,6 +99,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         scheduler,
         events,
         watcher: Arc::new(watcher),
+        started_at: std::time::Instant::now(),
     };
 
     let router = build_router(state);

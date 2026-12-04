@@ -1,6 +1,6 @@
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
@@ -58,6 +58,19 @@ pub struct AppState {
     pub scheduler: JobScheduler,
     pub events: EventBus,
     pub watcher: Arc<FileWatcherHandle>,
+    pub started_at: Instant,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemInfoResponse {
+    pub version: String,
+    pub os: String,
+    pub arch: String,
+    pub pid: u32,
+    pub uptime_seconds: u64,
+    pub watcher_backend: String,
+    pub static_spa_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -166,6 +179,7 @@ pub struct GitDiffQuery {
     ),
     paths(
         health,
+        system_info_v1,
         db_status_v1,
         search_v1,
         reindex_v1,
@@ -197,6 +211,7 @@ pub struct GitDiffQuery {
     components(schemas(
         ApiErrorBody,
         HealthResponse,
+        SystemInfoResponse,
         DbStatus,
         WatcherStatus,
         CoreEvent,
@@ -251,6 +266,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/openapi.json", get(openapi_spec))
         // Canonical OpenAPI v1 routes
+        .route("/v1/system/info", get(system_info_v1))
         .route("/v1/db/status", get(db_status_v1))
         .route("/v1/search", get(search_v1))
         .route("/v1/search/reindex", post(reindex_v1))
@@ -369,6 +385,30 @@ async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, A
         scheduled_jobs: state.scheduler.job_count(),
         event_subscribers: state.events.subscriber_count(),
         watcher: state.watcher.status(),
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/system/info",
+    responses(
+        (status = 200, description = "Native Rust core runtime and host platform information", body = SystemInfoResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn system_info_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<SystemInfoResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(SystemInfoResponse {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        pid: std::process::id(),
+        uptime_seconds: state.started_at.elapsed().as_secs(),
+        watcher_backend: state.watcher.status().backend,
+        static_spa_enabled: state.config.static_dir.is_some(),
     }))
 }
 
@@ -1170,6 +1210,7 @@ mod tests {
             scheduler,
             events,
             watcher: Arc::new(FileWatcherHandle::disabled()),
+            started_at: Instant::now(),
         };
         (tmp, build_router(state))
     }

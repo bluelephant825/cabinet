@@ -1384,6 +1384,34 @@
         }
       }
     },
+    "/v1/system/info": {
+      "get": {
+        "tags": [],
+        "operationId": "system_info_v1",
+        "responses": {
+          "200": {
+            "description": "Native Rust core runtime and host platform information",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemInfoResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/tree": {
       "get": {
         "tags": [],
@@ -2434,6 +2462,45 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "SystemInfoResponse": {
+        "type": "object",
+        "required": [
+          "version",
+          "os",
+          "arch",
+          "pid",
+          "uptimeSeconds",
+          "watcherBackend",
+          "staticSpaEnabled"
+        ],
+        "properties": {
+          "arch": {
+            "type": "string"
+          },
+          "os": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "staticSpaEnabled": {
+            "type": "boolean"
+          },
+          "uptimeSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "version": {
+            "type": "string"
+          },
+          "watcherBackend": {
+            "type": "string"
           }
         }
       },

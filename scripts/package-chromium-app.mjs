@@ -34,7 +34,7 @@
  *   cabinet-chromium/scripts/build.sh release (produces out/release/Chromium.app)
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, cpSync, rmSync, readFileSync, writeFileSync, readdirSync, realpathSync, readlinkSync } from "node:fs";
+import { existsSync, mkdirSync, cpSync, rmSync, readFileSync, readdirSync, realpathSync, readlinkSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -64,7 +64,8 @@ const outApp = resolve(arg("out", join(projectRoot, "dist", "Cabinet.app")));
 
 const BUNDLE_ID = "com.runcabinet.cabinet";
 const skipBuild = process.argv.includes("--no-build");
-const useRustSupervisor = process.argv.includes("--rust-supervisor");
+const useLegacyNodeSea = process.argv.includes("--legacy-node-sea");
+const useRustSupervisor = !useLegacyNodeSea;
 
 function die(msg) {
   console.error(`package-chromium-app: ${msg}`);

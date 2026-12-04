@@ -76,6 +76,7 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
     assert.match(spec.openapi, /^3\.1\./);
     assert.equal(spec.info.title, "Cabinet Application Core API");
     assert.ok(spec.paths["/health"]);
+    assert.ok(spec.paths["/v1/system/info"]);
     assert.ok(spec.paths["/v1/db/status"]);
     assert.ok(spec.paths["/v1/search"]);
     assert.ok(spec.paths["/v1/search/reindex"]);
@@ -186,7 +187,12 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
         assert.equal(health.watcher.backend, "fsevents");
       }
 
-      // 0. Unified SQLite .cabinet.db status + migrations
+      // 0. Unified SQLite .cabinet.db status + system info
+      const sysInfo = await client.systemInfo();
+      assert.equal(sysInfo.staticSpaEnabled, true);
+      assert.ok(sysInfo.pid > 0);
+      assert.ok(sysInfo.os.length > 0);
+
       const dbStatus = await client.dbStatus();
       assert.equal(dbStatus.schemaVersion, 7);
       assert.deepEqual(dbStatus.appliedVersions, [1, 2, 3, 4, 5, 6, 7]);

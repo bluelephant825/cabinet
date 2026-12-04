@@ -24,6 +24,7 @@ import type {
   SearchScope,
   SpawnPtyRequest,
   SsrfCheckResult,
+  SystemInfoResponse,
   TreeNode,
   UpsertScheduledJobRequest,
   WritePageRequest,
@@ -121,6 +122,10 @@ export class CabinetCoreClient {
 
   health(): Promise<HealthResponse> {
     return this.request<HealthResponse>("/health");
+  }
+
+  systemInfo(): Promise<SystemInfoResponse> {
+    return this.request<SystemInfoResponse>("/v1/system/info");
   }
 
   dbStatus(): Promise<DbStatus> {
