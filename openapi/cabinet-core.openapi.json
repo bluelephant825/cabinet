@@ -653,6 +653,181 @@
         }
       }
     },
+    "/v1/scheduler/jobs": {
+      "get": {
+        "tags": [],
+        "operationId": "list_scheduled_jobs_v1",
+        "responses": {
+          "200": {
+            "description": "List registered scheduled cron jobs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ScheduledJobInfo"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "upsert_scheduled_job_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertScheduledJobRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Register or update a cron job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduledJobInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cron expression or job id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/scheduler/jobs/{id}": {
+      "delete": {
+        "tags": [],
+        "operationId": "delete_scheduled_job_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Scheduled job ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Remove a scheduled job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulerOkResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Job not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/scheduler/jobs/{id}/trigger": {
+      "post": {
+        "tags": [],
+        "operationId": "trigger_scheduled_job_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Scheduled job ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Manually trigger a scheduled job immediately",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduledJobInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Job not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/search": {
       "get": {
         "tags": [],
@@ -1142,6 +1317,7 @@
           "indexedPages",
           "dbSchemaVersion",
           "ptySessions",
+          "scheduledJobs",
           "eventSubscribers",
           "watcher"
         ],
@@ -1162,6 +1338,10 @@
             "minimum": 0
           },
           "ptySessions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "scheduledJobs": {
             "type": "integer",
             "minimum": 0
           },
@@ -1460,6 +1640,68 @@
           "updatedPages": {
             "type": "integer",
             "minimum": 0
+          }
+        }
+      },
+      "ScheduledJobInfo": {
+        "type": "object",
+        "required": [
+          "id",
+          "cron",
+          "agent",
+          "enabled",
+          "triggerCount"
+        ],
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "cabinet": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cron": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "lastTriggeredAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nextRunAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "triggerCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "SchedulerOkResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
           }
         }
       },
@@ -1798,6 +2040,34 @@
             "type": "string"
           },
           "type": {
+            "type": "string"
+          }
+        }
+      },
+      "UpsertScheduledJobRequest": {
+        "type": "object",
+        "required": [
+          "id",
+          "cron",
+          "agent"
+        ],
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "cabinet": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cron": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
             "type": "string"
           }
         }

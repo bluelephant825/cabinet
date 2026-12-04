@@ -11,11 +11,14 @@ import type {
   PtyOutputResponse,
   PtySessionInfo,
   ReindexStats,
+  ScheduledJobInfo,
+  SchedulerOkResponse,
   SearchResponse,
   SearchScope,
   SpawnPtyRequest,
   SsrfCheckResult,
   TreeNode,
+  UpsertScheduledJobRequest,
   WritePageRequest,
   WritePageResponse,
 } from "./generated/types";
@@ -221,6 +224,33 @@ export class CabinetCoreClient {
     return this.request<PtyOkResponse>(
       `/v1/pty/sessions/${encodeURIComponent(id)}`,
       { method: "DELETE" },
+    );
+  }
+
+  listScheduledJobs(): Promise<ScheduledJobInfo[]> {
+    return this.request<ScheduledJobInfo[]>("/v1/scheduler/jobs");
+  }
+
+  upsertScheduledJob(
+    payload: UpsertScheduledJobRequest,
+  ): Promise<ScheduledJobInfo> {
+    return this.request<ScheduledJobInfo>("/v1/scheduler/jobs", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  deleteScheduledJob(id: string): Promise<SchedulerOkResponse> {
+    return this.request<SchedulerOkResponse>(
+      `/v1/scheduler/jobs/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  triggerScheduledJob(id: string): Promise<ScheduledJobInfo> {
+    return this.request<ScheduledJobInfo>(
+      `/v1/scheduler/jobs/${encodeURIComponent(id)}/trigger`,
+      { method: "POST" },
     );
   }
 

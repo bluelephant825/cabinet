@@ -1,3 +1,4 @@
+pub mod cdp;
 pub mod config;
 pub mod db;
 pub mod error;
@@ -6,6 +7,7 @@ pub mod files;
 pub mod markdown;
 pub mod path_policy;
 pub mod pty;
+pub mod scheduler;
 pub mod search;
 pub mod ssrf;
 pub mod tree;

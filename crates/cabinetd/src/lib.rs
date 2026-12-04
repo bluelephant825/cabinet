@@ -28,6 +28,9 @@ use cabinet_core::pty::{
     PtyInputRequest, PtyManager, PtyOkResponse, PtyOutputResponse, PtyResizeRequest,
     PtySessionInfo, SpawnPtyRequest,
 };
+use cabinet_core::scheduler::{
+    JobScheduler, ScheduledJobInfo, SchedulerOkResponse, UpsertScheduledJobRequest,
+};
 use cabinet_core::search::{
     AgentHit, PageHit, ReindexStats, SearchEngine, SearchMatch, SearchResponse, SearchScope,
     TaskHit,
@@ -43,6 +46,7 @@ pub struct AppState {
     pub search: SearchEngine,
     pub tree: TreeCache,
     pub pty: PtyManager,
+    pub scheduler: JobScheduler,
     pub events: EventBus,
     pub watcher: Arc<FileWatcherHandle>,
 }
@@ -56,6 +60,7 @@ pub struct HealthResponse {
     pub indexed_pages: usize,
     pub db_schema_version: i64,
     pub pty_sessions: usize,
+    pub scheduled_jobs: usize,
     pub event_subscribers: usize,
     pub watcher: WatcherStatus,
 }
@@ -150,6 +155,10 @@ pub struct SsrfCheckRequest {
         pty_resize_v1,
         pty_output_v1,
         kill_pty_session_v1,
+        list_scheduled_jobs_v1,
+        upsert_scheduled_job_v1,
+        delete_scheduled_job_v1,
+        trigger_scheduled_job_v1,
     ),
     components(schemas(
         ApiErrorBody,
@@ -184,6 +193,9 @@ pub struct SsrfCheckRequest {
         PtyResizeRequest,
         PtyOutputResponse,
         PtyOkResponse,
+        UpsertScheduledJobRequest,
+        ScheduledJobInfo,
+        SchedulerOkResponse,
     ))
 )]
 pub struct ApiDoc;
@@ -218,6 +230,15 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/pty/sessions/{id}/input", post(pty_input_v1))
         .route("/v1/pty/sessions/{id}/resize", post(pty_resize_v1))
         .route("/v1/pty/sessions/{id}/output", get(pty_output_v1))
+        .route(
+            "/v1/scheduler/jobs",
+            get(list_scheduled_jobs_v1).post(upsert_scheduled_job_v1),
+        )
+        .route("/v1/scheduler/jobs/{id}", delete(delete_scheduled_job_v1))
+        .route(
+            "/v1/scheduler/jobs/{id}/trigger",
+            post(trigger_scheduled_job_v1),
+        )
         .route("/v1/events", get(events_sse_v1))
         // Drop-in compatibility alias for legacy daemon `/search`
         .route("/search", get(search_v1))
@@ -291,6 +312,7 @@ async fn health(State(state): State<AppState>) -> Result<Json<HealthResponse>, A
         indexed_pages,
         db_schema_version: db_status.schema_version,
         pty_sessions: state.pty.active_count(),
+        scheduled_jobs: state.scheduler.job_count(),
         event_subscribers: state.events.subscriber_count(),
         watcher: state.watcher.status(),
     }))
@@ -671,6 +693,79 @@ async fn kill_pty_session_v1(
     Ok(Json(state.pty.kill(&id)?))
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/scheduler/jobs",
+    responses(
+        (status = 200, description = "List registered scheduled cron jobs", body = Vec<ScheduledJobInfo>),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn list_scheduled_jobs_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ScheduledJobInfo>>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(state.scheduler.list()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/scheduler/jobs",
+    request_body = UpsertScheduledJobRequest,
+    responses(
+        (status = 200, description = "Register or update a cron job", body = ScheduledJobInfo),
+        (status = 400, description = "Invalid cron expression or job id", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn upsert_scheduled_job_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<UpsertScheduledJobRequest>,
+) -> Result<Json<ScheduledJobInfo>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(state.scheduler.upsert(payload)?))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/v1/scheduler/jobs/{id}",
+    params(("id" = String, Path, description = "Scheduled job ID")),
+    responses(
+        (status = 200, description = "Remove a scheduled job", body = SchedulerOkResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Job not found", body = ApiErrorBody)
+    )
+)]
+async fn delete_scheduled_job_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<SchedulerOkResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(state.scheduler.remove(&id)?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/scheduler/jobs/{id}/trigger",
+    params(("id" = String, Path, description = "Scheduled job ID")),
+    responses(
+        (status = 200, description = "Manually trigger a scheduled job immediately", body = ScheduledJobInfo),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Job not found", body = ApiErrorBody)
+    )
+)]
+async fn trigger_scheduled_job_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<ScheduledJobInfo>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(state.scheduler.trigger_now(&id)?))
+}
+
 async fn events_sse_v1(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -731,12 +826,14 @@ mod tests {
         let tree = TreeCache::new(data_dir.clone());
         let events = EventBus::new(64);
         let pty = PtyManager::new(data_dir, events.clone());
+        let scheduler = JobScheduler::new(events.clone());
         let state = AppState {
             config: Arc::new(config),
             db,
             search,
             tree,
             pty,
+            scheduler,
             events,
             watcher: Arc::new(FileWatcherHandle::disabled()),
         };

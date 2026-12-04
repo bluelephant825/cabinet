@@ -64,6 +64,7 @@ const outApp = resolve(arg("out", join(projectRoot, "dist", "Cabinet.app")));
 
 const BUNDLE_ID = "com.runcabinet.cabinet";
 const skipBuild = process.argv.includes("--no-build");
+const useRustSupervisor = process.argv.includes("--rust-supervisor");
 
 function die(msg) {
   console.error(`package-chromium-app: ${msg}`);
@@ -177,12 +178,34 @@ for (const key of ["KSProductID", "KSVersion", "KSChannelID", "KSUpdateURL"]) {
   plistDelete(plist, key);
 }
 
-console.log("==> building launcher SEA");
-sh(process.execPath, [
-  join(projectRoot, "scripts", "build-launcher-sea.mjs"),
-  "--out",
-  join(contents, "MacOS"),
-]);
+if (useRustSupervisor) {
+  console.log("==> building native Rust CabinetSupervisor + cabinetd");
+  sh("cargo", ["build", "--release", "-p", "cabinet-supervisor", "-p", "cabinetd"]);
+  const macosDir = join(contents, "MacOS");
+  cpSync(
+    join(projectRoot, "target", "release", "cabinet-supervisor"),
+    join(macosDir, "CabinetSupervisor"),
+  );
+  cpSync(
+    join(projectRoot, "target", "release", "cabinetd"),
+    join(macosDir, "cabinetd"),
+  );
+  if (process.platform === "darwin") {
+    sh("swiftc", [
+      "-O",
+      "-framework", "AppKit",
+      join(projectRoot, "launcher", "cabinet-protocol-bridge.swift"),
+      "-o", join(macosDir, "Cabinet"),
+    ]);
+  }
+} else {
+  console.log("==> building launcher SEA");
+  sh(process.execPath, [
+    join(projectRoot, "scripts", "build-launcher-sea.mjs"),
+    "--out",
+    join(contents, "MacOS"),
+  ]);
+}
 
 console.log("==> staging standalone app tree");
 // Turbopack's NFT ignores outputFileTracingExcludes (verified: test/, dist/,

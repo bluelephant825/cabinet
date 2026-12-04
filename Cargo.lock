@@ -137,11 +137,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "cabinet-supervisor"
+version = "0.7.2"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "cabinetd"
 version = "0.7.2"
 dependencies = [
  "axum",
  "cabinet-core",
+ "chrono",
  "futures-util",
  "serde",
  "serde_json",

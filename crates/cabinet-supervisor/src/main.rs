@@ -1,0 +1,355 @@
+use std::collections::VecDeque;
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use cabinet_supervisor::{
+    BUNDLE_ID, SupervisorPaths, append_rotating_log, copy_dir_bytes, copy_file_bytes,
+    ensure_daemon_token, get_free_port, get_stable_app_port, http_loopback_ok,
+    parse_cabinet_deep_link, resolve_supervisor_paths, seed_default_content, strip_quarantine,
+    wait_for_health,
+};
+
+struct DeepLinkQueue {
+    browser_confirmed: bool,
+    app_origin: Option<String>,
+    chromium_binary: PathBuf,
+    user_data_dir: PathBuf,
+    pending: VecDeque<String>,
+}
+
+impl DeepLinkQueue {
+    fn flush(&mut self, log_file: &Path) {
+        if !self.browser_confirmed {
+            return;
+        }
+        let Some(ref origin) = self.app_origin else {
+            return;
+        };
+        while let Some(uri) = self.pending.pop_front() {
+            append_rotating_log(log_file, "supervisor: dispatching cabinet deep link");
+            let profile = self.user_data_dir.join("Browser").join("Profile");
+            let _ = Command::new(&self.chromium_binary)
+                .arg(format!("--user-data-dir={}", profile.display()))
+                .arg(format!("--cabinet-ui-url={origin}"))
+                .arg(&uri)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    }
+}
+
+fn pid_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+fn acquire_single_instance(user_data_dir: &Path) -> bool {
+    let state_dir = user_data_dir.join(".cabinet-state");
+    let pid_path = state_dir.join("launcher.pid");
+    let my_pid = std::process::id();
+
+    if let Ok(raw) = fs::read_to_string(&pid_path) {
+        if let Ok(existing) = raw.trim().parse::<u32>() {
+            if existing > 0 && existing != my_pid && pid_alive(existing) {
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = Command::new("open").args(["-b", BUNDLE_ID]).spawn();
+                }
+                return false;
+            }
+        }
+    }
+
+    let _ = fs::create_dir_all(&state_dir);
+    let _ = fs::write(&pid_path, my_pid.to_string());
+    true
+}
+
+fn extract_native_modules(paths: &SupervisorPaths) -> PathBuf {
+    #[cfg(not(target_os = "macos"))]
+    {
+        return paths.app_root.join(".native");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let external_modules_dir = paths.user_data_dir.join("native-modules");
+        let external_node_pty = external_modules_dir.join("node-pty");
+        let bundled_node_pty = paths.app_root.join(".native").join("node-pty");
+        if bundled_node_pty.is_dir() {
+            let _ = fs::remove_dir_all(&external_node_pty);
+            let _ = copy_dir_bytes(&bundled_node_pty, &external_node_pty);
+            let prebuilds = external_node_pty.join("prebuilds").join("darwin-arm64");
+            for name in ["spawn-helper", "pty.node"] {
+                strip_quarantine(&prebuilds.join(name));
+            }
+        }
+        external_modules_dir
+    }
+}
+
+fn extract_ocr_helper(paths: &SupervisorPaths) -> Option<PathBuf> {
+    let platform_dir = if cfg!(target_os = "windows") {
+        "win32-x64"
+    } else if cfg!(target_arch = "aarch64") {
+        "darwin-arm64"
+    } else {
+        "darwin-x64"
+    };
+    let bundled_dir = paths
+        .app_root
+        .join("documents")
+        .join("ocr")
+        .join(platform_dir);
+    if !bundled_dir.is_dir() {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let bundled_bin = bundled_dir.join("vision-ocr");
+        if !bundled_bin.is_file() {
+            return None;
+        }
+        let external_dir = paths
+            .user_data_dir
+            .join("documents-ocr")
+            .join(platform_dir);
+        let external_bin = external_dir.join("vision-ocr");
+        let _ = copy_file_bytes(&bundled_bin, &external_bin);
+        strip_quarantine(&external_bin);
+        Some(external_dir)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Some(bundled_dir)
+    }
+}
+
+fn kill_children(children: &mut Vec<Child>) {
+    for child in children.iter_mut() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    children.clear();
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let paths = resolve_supervisor_paths();
+
+    if args.iter().any(|a| a == "--dry-run-config") {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&paths).expect("serialize paths")
+        );
+        return;
+    }
+
+    let log_file = paths
+        .managed_data_dir
+        .join(".cabinet-state")
+        .join("logs")
+        .join("launcher.log");
+
+    if !acquire_single_instance(&paths.user_data_dir) {
+        return;
+    }
+
+    let _ = fs::create_dir_all(&paths.managed_data_dir);
+    seed_default_content(&paths.app_root, &paths.managed_data_dir);
+
+    let external_modules_dir = extract_native_modules(&paths);
+    let ocr_helper_dir = extract_ocr_helper(&paths);
+
+    let app_port = get_stable_app_port(&paths.user_data_dir).unwrap_or(3000);
+    let daemon_port = get_free_port().unwrap_or(3001);
+    let core_port = get_free_port().unwrap_or(3002);
+
+    let app_origin = format!("http://127.0.0.1:{app_port}");
+    let daemon_origin = format!("http://127.0.0.1:{daemon_port}");
+    let daemon_ws_origin = format!("ws://127.0.0.1:{daemon_port}");
+    let core_origin = format!("http://127.0.0.1:{core_port}");
+    let token = ensure_daemon_token(&paths.managed_data_dir);
+
+    let deep_links = Arc::new(Mutex::new(DeepLinkQueue {
+        browser_confirmed: false,
+        app_origin: Some(app_origin.clone()),
+        chromium_binary: paths.chromium_binary.clone(),
+        user_data_dir: paths.user_data_dir.clone(),
+        pending: VecDeque::new(),
+    }));
+
+    if std::env::var("CABINET_PROTOCOL_BRIDGE").as_deref() == Ok("1") {
+        let dl = Arc::clone(&deep_links);
+        let log_clone = log_file.clone();
+        thread::spawn(move || {
+            let stdin = std::io::stdin();
+            for line in BufReader::new(stdin.lock()).lines().map_while(Result::ok) {
+                if let Some(uri) = parse_cabinet_deep_link(&line) {
+                    let mut guard = dl.lock().unwrap();
+                    guard.pending.push_back(uri);
+                    if guard.pending.len() > 16 {
+                        guard.pending.pop_front();
+                    }
+                    guard.flush(&log_clone);
+                }
+            }
+        });
+    }
+
+    let mut children: Vec<Child> = Vec::new();
+
+    // 1. Start bundled Rust core (`cabinetd`) if staged in the bundle.
+    if let Some(ref cabinetd) = paths.cabinetd_binary {
+        append_rotating_log(
+            &log_file,
+            &format!("supervisor: starting cabinetd at {core_origin}"),
+        );
+        if let Ok(child) = Command::new(cabinetd)
+            .env("CABINET_DATA_DIR", &paths.managed_data_dir)
+            .env("CABINET_DATA_PARENT_DIR", &paths.managed_data_dir)
+            .env("CABINET_DAEMON_TOKEN", &token)
+            .env("CABINET_CORE_HOST", "127.0.0.1")
+            .env("CABINET_CORE_PORT", core_port.to_string())
+            .stdin(Stdio::null())
+            .spawn()
+        {
+            children.push(child);
+            let _ = wait_for_health(core_port, "/health", Duration::from_secs(10));
+        }
+    }
+
+    // 2. Start Next.js standalone app and legacy daemon (while Phase 2B/3 transition is active).
+    let node_bin = paths.app_root.join("bin").join(if cfg!(windows) {
+        "node.exe"
+    } else {
+        "node"
+    });
+    let server_entry = paths.app_root.join("server.js");
+    let daemon_entry = paths.app_root.join("server").join("cabinet-daemon.cjs");
+
+    let mut shared_env: Vec<(String, String)> = vec![
+        ("NODE_ENV".into(), "production".into()),
+        ("PORT".into(), app_port.to_string()),
+        ("CABINET_RUNTIME".into(), "chromium".into()),
+        ("CABINET_INSTALL_KIND".into(), "chromium-macos".into()),
+        (
+            "CABINET_DATA_DIR".into(),
+            paths.managed_data_dir.to_string_lossy().to_string(),
+        ),
+        (
+            "CABINET_USER_DATA".into(),
+            paths.user_data_dir.to_string_lossy().to_string(),
+        ),
+        ("CABINET_APP_PORT".into(), app_port.to_string()),
+        ("CABINET_DAEMON_PORT".into(), daemon_port.to_string()),
+        ("CABINET_APP_ORIGIN".into(), app_origin.clone()),
+        ("CABINET_DAEMON_URL".into(), daemon_origin.clone()),
+        ("CABINET_PUBLIC_DAEMON_ORIGIN".into(), daemon_ws_origin),
+        ("CABINET_BROWSER_HOST_MODE".into(), "1".into()),
+        (
+            "CABINET_CHROMIUM_PATH".into(),
+            paths.chromium_binary.to_string_lossy().to_string(),
+        ),
+        ("CABINET_EXIT_ON_BROWSER_QUIT".into(), "1".into()),
+    ];
+    if paths.cabinetd_binary.is_some() {
+        shared_env.push(("CABINET_RUST_CORE_URL".into(), core_origin.clone()));
+    }
+
+    let mut app_cmd = Command::new(&node_bin);
+    app_cmd
+        .arg(&server_entry)
+        .envs(shared_env.iter().cloned())
+        .stdin(Stdio::null());
+    if let Ok(app_child) = app_cmd.spawn() {
+        children.push(app_child);
+    }
+
+    thread::sleep(Duration::from_millis(250));
+
+    let mut daemon_cmd = Command::new(&node_bin);
+    daemon_cmd
+        .arg(&daemon_entry)
+        .envs(shared_env.iter().cloned())
+        .env("NODE_PATH", &external_modules_dir)
+        .env(
+            "CABINET_DOC_WORKER_ENTRY",
+            paths.app_root.join("server").join("document-worker.mjs"),
+        )
+        .env("CABINET_DOC_RESOURCES_DIR", paths.app_root.join("documents"))
+        .stdin(Stdio::null());
+    if let Some(ref ocr_dir) = ocr_helper_dir {
+        daemon_cmd.env("CABINET_OCR_HELPER_DIR", ocr_dir);
+    }
+    let mut daemon_child = match daemon_cmd.spawn() {
+        Ok(c) => c,
+        Err(err) => {
+            append_rotating_log(&log_file, &format!("supervisor: failed to spawn daemon: {err}"));
+            kill_children(&mut children);
+            std::process::exit(1);
+        }
+    };
+
+    if !wait_for_health(app_port, "/api/health", Duration::from_secs(45)) {
+        append_rotating_log(&log_file, "supervisor: timed out waiting for /api/health");
+        let _ = daemon_child.kill();
+        kill_children(&mut children);
+        std::process::exit(1);
+    }
+
+    // Launch Chromium fork via daemon host-mode API.
+    let deadline = Instant::now() + Duration::from_secs(45);
+    let mut confirmed = false;
+    while Instant::now() < deadline {
+        if http_loopback_ok(
+            daemon_port,
+            "POST",
+            "/browser/launch",
+            Some(&token),
+            Duration::from_secs(3),
+        ) {
+            confirmed = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(750));
+    }
+    if confirmed {
+        append_rotating_log(
+            &log_file,
+            &format!("supervisor: Cabinet up at {app_origin} (daemon {daemon_origin}, core {core_origin})"),
+        );
+        let mut guard = deep_links.lock().unwrap();
+        guard.browser_confirmed = true;
+        guard.flush(&log_file);
+    } else {
+        append_rotating_log(&log_file, "supervisor: browser launch did not confirm");
+        let _ = daemon_child.kill();
+        kill_children(&mut children);
+        std::process::exit(1);
+    }
+
+    // Wait for daemon exit (in packaged host mode, quitting Chromium cleanly exits daemon).
+    let _ = daemon_child.wait();
+    append_rotating_log(&log_file, "supervisor: daemon exited — shutting down stack");
+    kill_children(&mut children);
+}

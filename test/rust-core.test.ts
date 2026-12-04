@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -21,6 +21,12 @@ const CABINETD_BIN = path.join(
   "target",
   "debug",
   process.platform === "win32" ? "cabinetd.exe" : "cabinetd",
+);
+const SUPERVISOR_BIN = path.join(
+  PROJECT_ROOT,
+  "target",
+  "debug",
+  process.platform === "win32" ? "cabinet-supervisor.exe" : "cabinet-supervisor",
 );
 
 function getFreePort(): Promise<number> {
@@ -83,10 +89,14 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
     assert.ok(spec.paths["/v1/pty/sessions/{id}/input"]);
     assert.ok(spec.paths["/v1/pty/sessions/{id}/resize"]);
     assert.ok(spec.paths["/v1/pty/sessions/{id}/output"]);
+    assert.ok(spec.paths["/v1/scheduler/jobs"]);
+    assert.ok(spec.paths["/v1/scheduler/jobs/{id}"]);
+    assert.ok(spec.paths["/v1/scheduler/jobs/{id}/trigger"]);
     assert.ok(spec.components.schemas.SearchResponse);
     assert.ok(spec.components.schemas.HealthResponse);
     assert.ok(spec.components.schemas.DbStatus);
     assert.ok(spec.components.schemas.PtySessionInfo);
+    assert.ok(spec.components.schemas.ScheduledJobInfo);
     assert.ok(spec.components.schemas.TreeNode);
     assert.ok(spec.components.schemas.PageDocument);
     assert.ok(spec.components.schemas.CoreEvent);
@@ -352,6 +362,45 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
 
       const killed = await client.killPty(ptySession.id);
       assert.equal(killed.ok, true);
+
+      // 11. Native cron scheduler CRUD + manual trigger
+      const job = await client.upsertScheduledJob({
+        id: "morning-brief",
+        cron: "0 8 * * 1-5",
+        agent: "chief-of-staff",
+        cabinet: "room-alpha",
+        enabled: true,
+      });
+      assert.equal(job.id, "morning-brief");
+      assert.ok(job.nextRunAt);
+
+      const jobs = await client.listScheduledJobs();
+      assert.equal(jobs.length, 1);
+
+      const triggered = await client.triggerScheduledJob("morning-brief");
+      assert.equal(triggered.triggerCount, 1);
+      assert.ok(triggered.lastTriggeredAt);
+
+      const removed = await client.deleteScheduledJob("morning-brief");
+      assert.equal(removed.ok, true);
+
+      // 12. Native Rust supervisor resolves config and finds bundled cabinetd
+      if (fs.existsSync(SUPERVISOR_BIN)) {
+        const dryRunOut = execFileSync(SUPERVISOR_BIN, ["--dry-run-config"], {
+          env: {
+            ...process.env,
+            CABINET_DATA_DIR: dataDir,
+            CABINET_USER_DATA: tmpDir,
+          },
+          encoding: "utf8",
+        });
+        const cfg = JSON.parse(dryRunOut) as {
+          managedDataDir: string;
+          cabinetdBinary: string | null;
+        };
+        assert.equal(cfg.managedDataDir, dataDir);
+        assert.ok(cfg.cabinetdBinary?.endsWith(path.basename(CABINETD_BIN)));
+      }
     } finally {
       sseAbort.abort();
       if (child && child.exitCode === null) {

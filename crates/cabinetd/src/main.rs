@@ -5,6 +5,7 @@ use cabinet_core::config::CoreConfig;
 use cabinet_core::db::CabinetDb;
 use cabinet_core::events::EventBus;
 use cabinet_core::pty::PtyManager;
+use cabinet_core::scheduler::JobScheduler;
 use cabinet_core::search::SearchEngine;
 use cabinet_core::tree::TreeCache;
 use cabinet_core::watcher::FileWatcherHandle;
@@ -51,6 +52,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tree = TreeCache::new(config.data_dir.clone());
     let events = EventBus::new(256);
     let pty = PtyManager::new(config.data_dir.clone(), events.clone());
+    let scheduler = JobScheduler::new(events.clone());
+
+    // Minute-aligned background cron ticker.
+    let ticker_sched = scheduler.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        interval.tick().await; // skip immediate tick at startup
+        loop {
+            interval.tick().await;
+            let triggered = ticker_sched.tick(chrono::Utc::now());
+            if !triggered.is_empty() {
+                info!(?triggered, "cron jobs triggered");
+            }
+        }
+    });
 
     let watcher = if config.watch {
         match FileWatcherHandle::start(
@@ -80,6 +96,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         search,
         tree,
         pty,
+        scheduler,
         events,
         watcher: Arc::new(watcher),
     };

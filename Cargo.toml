@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/cabinet-core",
     "crates/cabinetd",
+    "crates/cabinet-supervisor",
 ]
 exclude = [
     "src/vendor/genoffice/apps/sheets/native/xlsx-engine",
