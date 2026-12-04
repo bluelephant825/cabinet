@@ -399,6 +399,7 @@ export interface SpawnPtyRequest {
   command?: string | null;
   cwd?: string | null;
   env?: Record<string, unknown>;
+  id?: string | null;
   rows?: number | null;
 }
 

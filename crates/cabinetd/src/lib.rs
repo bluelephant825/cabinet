@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
+use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -50,7 +51,7 @@ use cabinet_core::git::{
 use cabinet_core::markdown::FrontmatterData;
 use cabinet_core::pty::{
     PtyInputRequest, PtyManager, PtyOkResponse, PtyOutputResponse, PtyResizeRequest,
-    PtySessionInfo, SpawnPtyRequest,
+    PtySessionInfo, PtyStreamEvent, SpawnPtyRequest,
 };
 use cabinet_core::rooms::{
     CreateRoomRequest, DeleteRoomResponse, HomeConfig, RoomMeta, RoomsListResponse,
@@ -165,6 +166,21 @@ pub struct EventsQuery {
 pub struct PtyOutputQuery {
     /// Byte offset to read from (default 0).
     pub offset: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PtyWsAuthQuery {
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonPtyWsQuery {
+    pub id: String,
+    pub token: Option<String>,
+    pub cwd: Option<String>,
+    pub reconnect: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -392,6 +408,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/pty/sessions/{id}/input", post(pty_input_v1))
         .route("/v1/pty/sessions/{id}/resize", post(pty_resize_v1))
         .route("/v1/pty/sessions/{id}/output", get(pty_output_v1))
+        .route("/v1/pty/sessions/{id}/ws", get(pty_ws_v1))
+        .route("/api/daemon/pty", get(daemon_pty_ws_compat))
         .route(
             "/v1/scheduler/jobs",
             get(list_scheduled_jobs_v1).post(upsert_scheduled_job_v1),
@@ -500,6 +518,19 @@ fn require_auth(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
         .and_then(|v| v.to_str().ok());
     state.config.verify_bearer_token(auth)?;
     Ok(())
+}
+
+fn require_ws_auth(
+    state: &AppState,
+    headers: &HeaderMap,
+    query_token: Option<&str>,
+) -> Result<(), ApiError> {
+    if let Some(tok) = query_token.map(str::trim).filter(|s| !s.is_empty()) {
+        let bearer = format!("Bearer {tok}");
+        state.config.verify_bearer_token(Some(&bearer))?;
+        return Ok(());
+    }
+    require_auth(state, headers)
 }
 
 fn is_truthy(raw: Option<&str>) -> bool {
@@ -939,6 +970,115 @@ async fn kill_pty_session_v1(
 ) -> Result<Json<PtyOkResponse>, ApiError> {
     require_auth(&state, &headers)?;
     Ok(Json(state.pty.kill(&id)?))
+}
+
+async fn pty_ws_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<PtyWsAuthQuery>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    require_ws_auth(&state, &headers, query.token.as_deref())?;
+    let sub = state.pty.subscribe(&id)?;
+    let pty = state.pty.clone();
+    Ok(ws.on_upgrade(move |socket| handle_pty_socket(socket, pty, id, sub)))
+}
+
+async fn daemon_pty_ws_compat(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<DaemonPtyWsQuery>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    require_ws_auth(&state, &headers, query.token.as_deref())?;
+    let id = query.id.trim().to_string();
+    let reconnect = is_truthy(query.reconnect.as_deref());
+    if !reconnect && !state.pty.has_session(&id) {
+        state.pty.spawn(SpawnPtyRequest {
+            id: Some(id.clone()),
+            command: None,
+            args: Vec::new(),
+            cwd: query.cwd.clone(),
+            cols: Some(80),
+            rows: Some(24),
+            env: std::collections::HashMap::new(),
+        })?;
+    }
+    let sub = state.pty.subscribe(&id)?;
+    let pty = state.pty.clone();
+    Ok(ws.on_upgrade(move |socket| handle_pty_socket(socket, pty, id, sub)))
+}
+
+async fn handle_pty_socket(
+    mut socket: WebSocket,
+    pty: PtyManager,
+    id: String,
+    mut sub: cabinet_core::pty::PtySubscription,
+) {
+    if !sub.initial_buffer.is_empty()
+        && socket
+            .send(WsMessage::Binary(sub.initial_buffer.into()))
+            .await
+            .is_err()
+    {
+        return;
+    }
+    if sub.exited {
+        let msg = serde_json::json!({ "type": "exit", "exitCode": sub.exit_code }).to_string();
+        let _ = socket.send(WsMessage::Text(msg.into())).await;
+        let _ = socket.send(WsMessage::Close(None)).await;
+        return;
+    }
+
+    loop {
+        tokio::select! {
+            evt = sub.rx.recv() => {
+                match evt {
+                    Ok(PtyStreamEvent::Chunk(bytes)) => {
+                        if socket.send(WsMessage::Binary(bytes.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(PtyStreamEvent::Exit(code)) => {
+                        let msg = serde_json::json!({ "type": "exit", "exitCode": code }).to_string();
+                        let _ = socket.send(WsMessage::Text(msg.into())).await;
+                        let _ = socket.send(WsMessage::Close(None)).await;
+                        break;
+                    }
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                }
+            }
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(WsMessage::Text(text))) => {
+                        let raw = text.as_str();
+                        if raw.starts_with('{') {
+                            if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) {
+                                if val.get("type").and_then(|v| v.as_str()) == Some("resize") {
+                                    if let (Some(cols), Some(rows)) = (
+                                        val.get("cols").and_then(|v| v.as_u64()),
+                                        val.get("rows").and_then(|v| v.as_u64()),
+                                    ) {
+                                        let _ = pty.resize(&id, cols as u16, rows as u16);
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                        let _ = pty.write_bytes(&id, raw.as_bytes());
+                    }
+                    Some(Ok(WsMessage::Binary(bytes))) => {
+                        let _ = pty.write_bytes(&id, &bytes);
+                    }
+                    Some(Ok(WsMessage::Close(_))) | None => break,
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+        }
+    }
 }
 
 #[utoipa::path(

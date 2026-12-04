@@ -410,6 +410,58 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
       const killed = await client.killPty(ptySession.id);
       assert.equal(killed.ok, true);
 
+      // 10b. Live WebSocket PTY streaming (/api/daemon/pty drop-in WebTerminal protocol)
+      const wsResult = await new Promise<{ output: string; exitCode: number | null }>(
+        (resolve, reject) => {
+          const wsUrl = client.daemonPtyWsUrl({
+            id: "ws-pty-e2e",
+            cwd: "room-alpha",
+          });
+          const ws = new WebSocket(wsUrl);
+          ws.binaryType = "arraybuffer";
+          const wsDecoder = new TextDecoder();
+          let output = "";
+          let exitCode: number | null = null;
+          const timer = setTimeout(() => {
+            ws.close();
+            reject(new Error(`WebSocket PTY timed out; output so far: ${output}`));
+          }, 5_000);
+
+          ws.onopen = () => {
+            ws.send(JSON.stringify({ type: "resize", cols: 110, rows: 32 }));
+            ws.send("echo CABINET_WS_PTY_LIVE && exit 0\n");
+          };
+          ws.onmessage = (event) => {
+            if (event.data instanceof ArrayBuffer) {
+              output += wsDecoder.decode(new Uint8Array(event.data), { stream: true });
+            } else if (typeof event.data === "string") {
+              try {
+                const parsed = JSON.parse(event.data) as {
+                  type?: string;
+                  exitCode?: number | null;
+                };
+                if (parsed.type === "exit") {
+                  exitCode = parsed.exitCode ?? null;
+                }
+              } catch {
+                output += event.data;
+              }
+            }
+          };
+          ws.onerror = (err) => {
+            clearTimeout(timer);
+            reject(new Error(`WebSocket PTY error: ${String(err)}`));
+          };
+          ws.onclose = () => {
+            clearTimeout(timer);
+            resolve({ output, exitCode });
+          };
+        },
+      );
+      assert.match(wsResult.output, /CABINET_WS_PTY_LIVE/);
+      assert.equal(wsResult.exitCode, 0);
+      await client.killPty("ws-pty-e2e");
+
       // 11. Native cron scheduler CRUD + manual trigger
       const job = await client.upsertScheduledJob({
         id: "morning-brief",

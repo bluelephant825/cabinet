@@ -7,6 +7,7 @@ use std::thread;
 use chrono::Utc;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -19,6 +20,9 @@ const MAX_BUFFER_BYTES: usize = 512 * 1024;
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SpawnPtyRequest {
+    /// Optional caller-supplied session id (auto-generated UUID when omitted).
+    #[serde(default)]
+    pub id: Option<String>,
     /// Optional command executable (defaults to user shell).
     pub command: Option<String>,
     /// Optional arguments passed to the command.
@@ -81,6 +85,19 @@ pub struct PtyOkResponse {
     pub id: String,
 }
 
+#[derive(Debug, Clone)]
+pub enum PtyStreamEvent {
+    Chunk(Vec<u8>),
+    Exit(Option<u32>),
+}
+
+pub struct PtySubscription {
+    pub initial_buffer: Vec<u8>,
+    pub exited: bool,
+    pub exit_code: Option<u32>,
+    pub rx: broadcast::Receiver<PtyStreamEvent>,
+}
+
 struct SessionState {
     id: String,
     command: String,
@@ -93,6 +110,7 @@ struct SessionState {
     buffer: Vec<u8>,
     /// Monotonic total bytes received (allows clients to track offsets even if buffer trims).
     total_bytes: usize,
+    stream_tx: broadcast::Sender<PtyStreamEvent>,
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
@@ -204,7 +222,20 @@ impl PtyManager {
             .take_writer()
             .map_err(|e| CoreError::Internal(format!("pty writer failed: {e}")))?;
 
-        let id = Uuid::new_v4().to_string();
+        let id = match req.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(custom) => {
+                if custom.len() > 128
+                    || custom.contains('/')
+                    || custom.contains('\\')
+                    || custom.contains("..")
+                {
+                    return Err(CoreError::InvalidPath(format!("invalid pty session id: {custom}")));
+                }
+                custom.to_string()
+            }
+            None => Uuid::new_v4().to_string(),
+        };
+        let (stream_tx, _) = broadcast::channel(512);
         let state = Arc::new(Mutex::new(SessionState {
             id: id.clone(),
             command: program,
@@ -216,6 +247,7 @@ impl PtyManager {
             exit_code: None,
             buffer: Vec::new(),
             total_bytes: 0,
+            stream_tx: stream_tx.clone(),
             master: pair.master,
             writer,
             killer,
@@ -245,6 +277,7 @@ impl PtyManager {
                                 let excess = guard.buffer.len() - MAX_BUFFER_BYTES;
                                 guard.buffer.drain(..excess);
                             }
+                            let _ = guard.stream_tx.send(PtyStreamEvent::Chunk(chunk[..n].to_vec()));
                         }
                         events.publish("pty", "pty:output", Some(session_id.clone()));
                     }
@@ -257,6 +290,7 @@ impl PtyManager {
                 let mut guard = reader_state.lock().unwrap();
                 guard.exited = true;
                 guard.exit_code = exit_code;
+                let _ = guard.stream_tx.send(PtyStreamEvent::Exit(exit_code));
             }
             events.publish("pty", "pty:exit", Some(session_id));
         });
@@ -266,17 +300,37 @@ impl PtyManager {
     }
 
     pub fn write_input(&self, id: &str, data: &str) -> CoreResult<PtyOkResponse> {
+        self.write_bytes(id, data.as_bytes())?;
+        Ok(PtyOkResponse {
+            ok: true,
+            id: id.to_string(),
+        })
+    }
+
+    pub fn write_bytes(&self, id: &str, data: &[u8]) -> CoreResult<()> {
         let session = self.get_session(id)?;
         let mut guard = session.lock().unwrap();
         if guard.exited {
             return Err(CoreError::InvalidPath(format!("session {id} has exited")));
         }
-        guard.writer.write_all(data.as_bytes())?;
+        guard.writer.write_all(data)?;
         guard.writer.flush()?;
-        Ok(PtyOkResponse {
-            ok: true,
-            id: id.to_string(),
+        Ok(())
+    }
+
+    pub fn subscribe(&self, id: &str) -> CoreResult<PtySubscription> {
+        let session = self.get_session(id)?;
+        let guard = session.lock().unwrap();
+        Ok(PtySubscription {
+            initial_buffer: guard.buffer.clone(),
+            exited: guard.exited,
+            exit_code: guard.exit_code,
+            rx: guard.stream_tx.subscribe(),
         })
+    }
+
+    pub fn has_session(&self, id: &str) -> bool {
+        self.sessions.lock().unwrap().contains_key(id)
     }
 
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> CoreResult<PtyOkResponse> {
@@ -369,6 +423,7 @@ mod tests {
 
         // Traversal cwd is rejected.
         let bad = mgr.spawn(SpawnPtyRequest {
+            id: None,
             command: Some("/bin/sh".into()),
             args: vec!["-c".into(), "echo nope".into()],
             cwd: Some("../../etc".into()),
@@ -380,6 +435,7 @@ mod tests {
 
         let session = mgr
             .spawn(SpawnPtyRequest {
+                id: None,
                 command: Some("/bin/sh".into()),
                 args: vec!["-c".into(), "echo CABINET_RUST_PTY_OK".into()],
                 cwd: None,

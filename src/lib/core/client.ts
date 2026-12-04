@@ -262,6 +262,33 @@ export class CabinetCoreClient {
     );
   }
 
+  /**
+   * Build the authenticated WebSocket URL for attaching to a live Rust PTY session.
+   */
+  ptyWsUrl(id: string): string {
+    const wsBase = this.baseUrl.replace(/^http/i, "ws");
+    const qs = new URLSearchParams();
+    if (this.token) qs.set("token", this.token);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return `${wsBase}/v1/pty/sessions/${encodeURIComponent(id)}/ws${suffix}`;
+  }
+
+  /**
+   * Build the drop-in `WebTerminal`-compatible WebSocket URL (`/api/daemon/pty`).
+   */
+  daemonPtyWsUrl(opts: {
+    id: string;
+    cwd?: string;
+    reconnect?: boolean;
+  }): string {
+    const wsBase = this.baseUrl.replace(/^http/i, "ws");
+    const qs = new URLSearchParams({ id: opts.id });
+    if (this.token) qs.set("token", this.token);
+    if (opts.cwd) qs.set("cwd", opts.cwd);
+    if (opts.reconnect) qs.set("reconnect", "1");
+    return `${wsBase}/api/daemon/pty?${qs.toString()}`;
+  }
+
   listScheduledJobs(): Promise<ScheduledJobInfo[]> {
     return this.request<ScheduledJobInfo[]>("/v1/scheduler/jobs");
   }
