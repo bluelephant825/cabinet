@@ -103,6 +103,8 @@ const nextConfig: NextConfig = {
       "test-results/**/*",
       "Cargo.toml",
       "Cargo.lock",
+      "index.html",
+      "vite.config.ts",
       "**/.DS_Store",
     ],
   },

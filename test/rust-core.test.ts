@@ -905,4 +905,62 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("serves the compiled Vite React 19 SPA directly from cabinetd CABINET_STATIC_DIR", async (t) => {
+    const spaDir = path.join(PROJECT_ROOT, "dist", "spa");
+    if (!fs.existsSync(CABINETD_BIN) || !fs.existsSync(path.join(spaDir, "index.html"))) {
+      t.skip("requires built cabinetd and dist/spa (run npm run core:build && npm run spa:build)");
+      return;
+    }
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cabinet-spa-e2e-"));
+    const dataDir = path.join(tmpDir, "data");
+    fs.mkdirSync(dataDir, { recursive: true });
+    const port = await getFreePort();
+    let child: ChildProcess | null = null;
+
+    try {
+      child = spawn(CABINETD_BIN, [], {
+        env: {
+          ...process.env,
+          CABINET_DATA_DIR: dataDir,
+          CABINET_DATA_PARENT_DIR: tmpDir,
+          CABINET_CORE_HOST: "127.0.0.1",
+          CABINET_CORE_PORT: String(port),
+          CABINET_CORE_DISABLE_WATCHER: "1",
+          CABINET_STATIC_DIR: spaDir,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+
+      const baseUrl = `http://127.0.0.1:${port}`;
+      const client = new CabinetCoreClient({ baseUrl });
+      await waitForHealth(client);
+
+      const indexRes = await fetch(`${baseUrl}/`);
+      assert.equal(indexRes.status, 200);
+      assert.match(indexRes.headers.get("content-type") ?? "", /text\/html/);
+      const html = await indexRes.text();
+      assert.match(html, /<div id="root"/);
+      const jsMatch = html.match(/src="(\/assets\/[^"]+\.js)"/);
+      assert.ok(jsMatch, "built index.html should reference a hashed Vite JS bundle");
+
+      const jsRes = await fetch(`${baseUrl}${jsMatch[1]}`);
+      assert.equal(jsRes.status, 200);
+      assert.match(jsRes.headers.get("content-type") ?? "", /javascript/);
+      assert.match(jsRes.headers.get("cache-control") ?? "", /immutable/);
+
+      const clientRoute = await fetch(`${baseUrl}/tasks/conv-demo`);
+      assert.equal(clientRoute.status, 200);
+      assert.match(clientRoute.headers.get("content-type") ?? "", /text\/html/);
+
+      const missingApi = await fetch(`${baseUrl}/v1/nonexistent`);
+      assert.equal(missingApi.status, 404);
+    } finally {
+      if (child && child.exitCode === null) {
+        child.kill("SIGTERM");
+      }
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
