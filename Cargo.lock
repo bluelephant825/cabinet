@@ -137,6 +137,7 @@ name = "cabinet-core"
 version = "0.8.0"
 dependencies = [
  "chrono",
+ "libc",
  "notify",
  "notify-debouncer-mini",
  "portable-pty",

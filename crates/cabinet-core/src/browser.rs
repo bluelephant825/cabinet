@@ -1,4 +1,6 @@
 use std::collections::{HashMap, HashSet};
+use std::fs::{File, OpenOptions};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -323,11 +325,15 @@ pub fn build_chromium_host_args(
 
 struct ChromiumHostInner {
     chromium_path: Option<PathBuf>,
+    data_parent_dir: PathBuf,
     profile_dir: PathBuf,
     default_ui_url: Option<String>,
     host_mode: bool,
     exit_on_quit: bool,
     child: Option<Child>,
+    /// Parent write end of Chromium's `--remote-debugging-pipe` (child FD 3).
+    /// Must remain open for the lifetime of Chromium or Chromium exits immediately.
+    _cdp_write: Option<File>,
 }
 
 #[derive(Clone)]
@@ -358,11 +364,13 @@ impl ChromiumHostManager {
         Self {
             inner: Arc::new(Mutex::new(ChromiumHostInner {
                 chromium_path,
+                data_parent_dir: data_parent_dir.to_path_buf(),
                 profile_dir,
                 default_ui_url,
                 host_mode,
                 exit_on_quit,
                 child: None,
+                _cdp_write: None,
             })),
         }
     }
@@ -436,14 +444,31 @@ impl ChromiumHostManager {
             req.initial_url.as_deref(),
         );
 
-        let child = Command::new(&bin)
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
+        let log_path = guard
+            .data_parent_dir
+            .join(".cabinet-state")
+            .join("logs")
+            .join("chromium.log");
+        if let Some(parent) = log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let stdout_cfg = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
+        let stderr_cfg = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
+
+        let (child, cdp_write_file) = spawn_chromium_with_cdp_pipes(&bin, &args, stdout_cfg, stderr_cfg)?;
         let pid = child.id();
         guard.child = Some(child);
+        guard._cdp_write = cdp_write_file;
 
         if guard.exit_on_quit {
             let watcher = Arc::clone(&self.inner);
@@ -456,6 +481,7 @@ impl ChromiumHostManager {
                 };
                 if exited {
                     g.child = None;
+                    g._cdp_write = None;
                     drop(g);
                     std::process::exit(0);
                 }
@@ -470,6 +496,130 @@ impl ChromiumHostManager {
             host_mode: guard.host_mode,
         })
     }
+}
+
+/// Spawn `cabinet-chromium` with live OS pipes attached to child FDs 3 (read) and 4 (write),
+/// matching Chromium's `--remote-debugging-pipe` contract (identical to Node's
+/// `stdio: ["ignore", "pipe", "pipe", "pipe", "pipe"]`).
+#[cfg(unix)]
+fn spawn_chromium_with_cdp_pipes(
+    bin: &Path,
+    args: &[String],
+    stdout_cfg: Stdio,
+    stderr_cfg: Stdio,
+) -> CoreResult<(Child, Option<File>)> {
+    use std::os::unix::io::FromRawFd;
+    use std::os::unix::process::CommandExt;
+
+    let mut to_chrome = [0i32; 2];
+    let mut from_chrome = [0i32; 2];
+    unsafe {
+        if libc::pipe(to_chrome.as_mut_ptr()) != 0 {
+            return Err(CoreError::Io(std::io::Error::last_os_error()));
+        }
+        if libc::pipe(from_chrome.as_mut_ptr()) != 0 {
+            libc::close(to_chrome[0]);
+            libc::close(to_chrome[1]);
+            return Err(CoreError::Io(std::io::Error::last_os_error()));
+        }
+        // Mark parent ends FD_CLOEXEC so the child closes them automatically on exec.
+        libc::fcntl(to_chrome[1], libc::F_SETFD, libc::FD_CLOEXEC);
+        libc::fcntl(from_chrome[0], libc::F_SETFD, libc::FD_CLOEXEC);
+    }
+
+    let child_read_fd = to_chrome[0];
+    let child_write_fd = from_chrome[1];
+
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(stdout_cfg)
+        .stderr(stderr_cfg);
+
+    unsafe {
+        cmd.pre_exec(move || {
+            let mut r = child_read_fd;
+            let mut w = child_write_fd;
+            // Relocate out of {3, 4} first so dup2 never clobbers the other end.
+            if r == 3 || r == 4 {
+                let moved = libc::fcntl(r, libc::F_DUPFD, 5);
+                if moved < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                libc::close(r);
+                r = moved;
+            }
+            if w == 3 || w == 4 {
+                let moved = libc::fcntl(w, libc::F_DUPFD, 5);
+                if moved < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                libc::close(w);
+                w = moved;
+            }
+            if libc::dup2(r, 3) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::dup2(w, 4) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            libc::fcntl(3, libc::F_SETFD, 0);
+            libc::fcntl(4, libc::F_SETFD, 0);
+            if r >= 5 {
+                libc::close(r);
+            }
+            if w >= 5 {
+                libc::close(w);
+            }
+            Ok(())
+        });
+    }
+
+    let spawn_res = cmd.spawn();
+    unsafe {
+        libc::close(child_read_fd);
+        libc::close(child_write_fd);
+    }
+
+    match spawn_res {
+        Ok(child) => {
+            let cdp_write = unsafe { File::from_raw_fd(to_chrome[1]) };
+            let mut cdp_read = unsafe { File::from_raw_fd(from_chrome[0]) };
+            // Drain FD 4 on a background thread so Chromium never blocks writing CDP events.
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = cdp_read.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                }
+            });
+            Ok((child, Some(cdp_write)))
+        }
+        Err(err) => {
+            unsafe {
+                libc::close(to_chrome[1]);
+                libc::close(from_chrome[0]);
+            }
+            Err(CoreError::Io(err))
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn spawn_chromium_with_cdp_pipes(
+    bin: &Path,
+    args: &[String],
+    stdout_cfg: Stdio,
+    stderr_cfg: Stdio,
+) -> CoreResult<(Child, Option<File>)> {
+    let child = Command::new(bin)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(stdout_cfg)
+        .stderr(stderr_cfg)
+        .spawn()?;
+    Ok((child, None))
 }
 
 #[cfg(test)]
