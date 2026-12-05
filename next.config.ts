@@ -80,11 +80,13 @@ const nextConfig: NextConfig = {
     ],
   },
   outputFileTracingExcludes: {
-    "/*": [
+    "*": [
       ".next/dev/**/*",
       ".next/cache/**/*",
       ".next/standalone/**/*",
       "dist/**/*",
+      "build/**/*",
+      "_build/**/*",
       "data-backup-*/**/*",
       "**/data-backup-*/**/*",
       ".git/**/*",
@@ -94,8 +96,13 @@ const nextConfig: NextConfig = {
       "coverage/**/*",
       "crates/**/*",
       "target/**/*",
+      "openapi/**/*",
       "out/**/*",
+      "e2e/**/*",
       "test/**/*",
+      "test-results/**/*",
+      "Cargo.toml",
+      "Cargo.lock",
       "**/.DS_Store",
     ],
   },

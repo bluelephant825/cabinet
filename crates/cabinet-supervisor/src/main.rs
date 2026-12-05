@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -217,24 +217,62 @@ fn main() {
     }
 
     let mut children: Vec<Child> = Vec::new();
+    let disable_rust_core = std::env::var("CABINET_DISABLE_RUST_CORE").as_deref() == Ok("1");
+    let mut rust_core_ready = false;
 
-    // 1. Start bundled Rust core (`cabinetd`) if staged in the bundle.
-    if let Some(ref cabinetd) = paths.cabinetd_binary {
-        append_rotating_log(
-            &log_file,
-            &format!("supervisor: starting cabinetd at {core_origin}"),
-        );
-        if let Ok(child) = Command::new(cabinetd)
-            .env("CABINET_DATA_DIR", &paths.managed_data_dir)
-            .env("CABINET_DATA_PARENT_DIR", &paths.managed_data_dir)
-            .env("CABINET_DAEMON_TOKEN", &token)
-            .env("CABINET_CORE_HOST", "127.0.0.1")
-            .env("CABINET_CORE_PORT", core_port.to_string())
-            .stdin(Stdio::null())
-            .spawn()
-        {
-            children.push(child);
-            let _ = wait_for_health(core_port, "/health", Duration::from_secs(10));
+    // 1. Start bundled Rust core (`cabinetd`) if staged in the bundle and not disabled.
+    if !disable_rust_core {
+        if let Some(ref cabinetd) = paths.cabinetd_binary {
+            let core_log_path = paths
+                .managed_data_dir
+                .join(".cabinet-state")
+                .join("logs")
+                .join("cabinetd.log");
+            if let Some(parent) = core_log_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let stdout_cfg = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&core_log_path)
+                .map(Stdio::from)
+                .unwrap_or_else(|_| Stdio::null());
+            let stderr_cfg = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&core_log_path)
+                .map(Stdio::from)
+                .unwrap_or_else(|_| Stdio::null());
+
+            append_rotating_log(
+                &log_file,
+                &format!("supervisor: starting cabinetd at {core_origin}"),
+            );
+            if let Ok(child) = Command::new(cabinetd)
+                .env("CABINET_DATA_DIR", &paths.managed_data_dir)
+                .env("CABINET_DATA_PARENT_DIR", &paths.managed_data_dir)
+                .env("CABINET_DAEMON_TOKEN", &token)
+                .env("CABINET_CORE_HOST", "127.0.0.1")
+                .env("CABINET_CORE_PORT", core_port.to_string())
+                .stdin(Stdio::null())
+                .stdout(stdout_cfg)
+                .stderr(stderr_cfg)
+                .spawn()
+            {
+                children.push(child);
+                if wait_for_health(core_port, "/health", Duration::from_secs(10)) {
+                    rust_core_ready = true;
+                    append_rotating_log(
+                        &log_file,
+                        &format!("supervisor: cabinetd healthy at {core_origin}"),
+                    );
+                } else {
+                    append_rotating_log(
+                        &log_file,
+                        "supervisor: cabinetd failed health check; continuing with legacy routes",
+                    );
+                }
+            }
         }
     }
 
@@ -271,8 +309,9 @@ fn main() {
             paths.chromium_binary.to_string_lossy().to_string(),
         ),
         ("CABINET_EXIT_ON_BROWSER_QUIT".into(), "1".into()),
+        ("CABINET_DAEMON_TOKEN".into(), token.clone()),
     ];
-    if paths.cabinetd_binary.is_some() {
+    if rust_core_ready {
         shared_env.push(("CABINET_RUST_CORE_URL".into(), core_origin.clone()));
     }
 
@@ -352,4 +391,10 @@ fn main() {
     let _ = daemon_child.wait();
     append_rotating_log(&log_file, "supervisor: daemon exited — shutting down stack");
     kill_children(&mut children);
+    let _ = fs::remove_file(
+        paths
+            .user_data_dir
+            .join(".cabinet-state")
+            .join("launcher.pid"),
+    );
 }

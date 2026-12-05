@@ -37,6 +37,23 @@ if (!fs.existsSync(path.join(STANDALONE, "server.js")) || fs.existsSync(path.joi
 }
 
 function copyAssets(standaloneDir) {
+  // Defense-in-depth: prune build/dev/Rust workspace directories that Next.js
+  // dynamic path traces can accidentally pull into .next/standalone.
+  for (const rel of [
+    "target",
+    "crates",
+    "build",
+    "_build",
+    "openapi",
+    "e2e",
+    "test-results",
+    "Cargo.toml",
+    "Cargo.lock",
+    "test.log",
+    "test_flaky.log",
+  ]) {
+    fs.rmSync(path.join(standaloneDir, rel), { recursive: true, force: true });
+  }
   copyDir(
     path.join(ROOT, ".next", "static"),
     path.join(standaloneDir, ".next", "static")

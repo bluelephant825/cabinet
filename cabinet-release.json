@@ -1,32 +1,32 @@
 {
   "manifestVersion": 1,
-  "version": "0.7.2",
+  "version": "0.7.3",
   "channel": "stable",
-  "releaseDate": "2026-12-04T20:32:25.435Z",
-  "gitTag": "v0.7.2",
+  "releaseDate": "2026-12-05T09:23:27.990Z",
+  "gitTag": "v0.7.3",
   "repositoryUrl": "https://github.com/bluelephant825/cabinet",
-  "releaseNotesUrl": "https://github.com/bluelephant825/cabinet/releases/tag/v0.7.2",
-  "sourceTarballUrl": "https://github.com/bluelephant825/cabinet/archive/refs/tags/v0.7.2.tar.gz",
+  "releaseNotesUrl": "https://github.com/bluelephant825/cabinet/releases/tag/v0.7.3",
+  "sourceTarballUrl": "https://github.com/bluelephant825/cabinet/archive/refs/tags/v0.7.3.tar.gz",
   "appBundles": {
     "darwin-arm64": {
-      "assetName": "cabinet-app-darwin-arm64-v0.7.2.tgz",
-      "url": "https://github.com/bluelephant825/cabinet/releases/download/v0.7.2/cabinet-app-darwin-arm64-v0.7.2.tgz"
+      "assetName": "cabinet-app-darwin-arm64-v0.7.3.tgz",
+      "url": "https://github.com/bluelephant825/cabinet/releases/download/v0.7.3/cabinet-app-darwin-arm64-v0.7.3.tgz"
     },
     "darwin-x64": {
-      "assetName": "cabinet-app-darwin-x64-v0.7.2.tgz",
-      "url": "https://github.com/bluelephant825/cabinet/releases/download/v0.7.2/cabinet-app-darwin-x64-v0.7.2.tgz"
+      "assetName": "cabinet-app-darwin-x64-v0.7.3.tgz",
+      "url": "https://github.com/bluelephant825/cabinet/releases/download/v0.7.3/cabinet-app-darwin-x64-v0.7.3.tgz"
     },
     "linux-arm64": {
-      "assetName": "cabinet-app-linux-arm64-v0.7.2.tgz",
-      "url": "https://github.com/bluelephant825/cabinet/releases/download/v0.7.2/cabinet-app-linux-arm64-v0.7.2.tgz"
+      "assetName": "cabinet-app-linux-arm64-v0.7.3.tgz",
+      "url": "https://github.com/bluelephant825/cabinet/releases/download/v0.7.3/cabinet-app-linux-arm64-v0.7.3.tgz"
     },
     "linux-x64": {
-      "assetName": "cabinet-app-linux-x64-v0.7.2.tgz",
-      "url": "https://github.com/bluelephant825/cabinet/releases/download/v0.7.2/cabinet-app-linux-x64-v0.7.2.tgz"
+      "assetName": "cabinet-app-linux-x64-v0.7.3.tgz",
+      "url": "https://github.com/bluelephant825/cabinet/releases/download/v0.7.3/cabinet-app-linux-x64-v0.7.3.tgz"
     }
   },
   "npmPackage": "create-cabinet",
-  "createCabinetVersion": "0.7.2",
+  "createCabinetVersion": "0.7.3",
   "cabinetaiPackage": "cabinetai",
-  "cabinetaiVersion": "0.7.2"
+  "cabinetaiVersion": "0.7.3"
 }
