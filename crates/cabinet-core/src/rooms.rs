@@ -221,6 +221,98 @@ pub fn patch_home_config(
     Ok(get_home_config(data_parent_dir))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RootCabinetMeta {
+    pub name: String,
+    pub active: bool,
+}
+
+const SHARED_TOP_LEVEL: &[&str] = &[".home", ".cabinet-state", "cabinet-backups", "bookmarks.json"];
+
+fn is_root_cabinet_dir(data_parent_dir: &Path, name: &str) -> bool {
+    if name.starts_with('.') || SHARED_TOP_LEVEL.contains(&name) {
+        return false;
+    }
+    let dir = data_parent_dir.join(name);
+    if !dir.is_dir() {
+        return false;
+    }
+    if dir.join(CABINET_MANIFEST_FILE).is_file() {
+        return true;
+    }
+    dir.join(".home").join("home.json").is_file()
+        && dir.join("Cabinet").join(CABINET_MANIFEST_FILE).is_file()
+}
+
+pub fn list_root_cabinets(
+    data_parent_dir: &Path,
+    active_data_dir: &Path,
+) -> (Vec<RootCabinetMeta>, String) {
+    let home = get_home_config(data_parent_dir);
+    let active_name = home
+        .active_cabinet
+        .or_else(|| {
+            active_data_dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(String::from)
+        })
+        .unwrap_or_else(|| "Cabinet".to_string());
+
+    let mut names = Vec::new();
+    if let Ok(entries) = fs::read_dir(data_parent_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if is_root_cabinet_dir(data_parent_dir, &name) {
+                names.push(name);
+            }
+        }
+    }
+    names.sort_by_key(|a| a.to_ascii_lowercase());
+    let cabinets = names
+        .into_iter()
+        .map(|name| RootCabinetMeta {
+            active: name == active_name,
+            name,
+        })
+        .collect();
+    (cabinets, active_name)
+}
+
+pub fn set_active_cabinet(data_parent_dir: &Path, raw_name: &str) -> CoreResult<String> {
+    let name = raw_name.trim();
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || !is_root_cabinet_dir(data_parent_dir, name)
+    {
+        return Err(CoreError::InvalidPath(format!("unknown cabinet: {raw_name}")));
+    }
+    let home_dir = data_parent_dir.join(".home");
+    fs::create_dir_all(&home_dir)?;
+    let path = home_dir.join("home.json");
+    let mut obj = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    obj.insert("activeCabinet".into(), serde_json::Value::String(name.to_string()));
+    let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(obj))
+        .map_err(|e| CoreError::Internal(format!("home.json serialize failed: {e}")))?;
+    let mut tmp = NamedTempFile::new_in(&home_dir)?;
+    tmp.write_all(serialized.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(&path).map_err(|e| CoreError::Io(e.error))?;
+    Ok(name.to_string())
+}
+
+pub fn read_cabinet_manifest_json(dir: &Path) -> Option<serde_json::Value> {
+    let raw = fs::read_to_string(dir.join(CABINET_MANIFEST_FILE)).ok()?;
+    serde_yaml_ng::from_str::<serde_json::Value>(&raw).ok()
+}
+
 pub fn list_rooms(data_dir: &Path, data_parent_dir: &Path) -> CoreResult<RoomsListResponse> {
     let mut rooms = Vec::new();
     if let Ok(entries) = fs::read_dir(data_dir) {

@@ -31,7 +31,8 @@ use cabinet_core::files::{
 };
 use cabinet_core::git::{git_commit, git_diff, git_log, git_status};
 use cabinet_core::rooms::{
-    UpdateRoomRequest, delete_room, list_rooms, patch_home_config, update_room_meta,
+    UpdateRoomRequest, delete_room, list_rooms, list_root_cabinets, patch_home_config,
+    read_cabinet_manifest_json, set_active_cabinet, update_room_meta,
 };
 use cabinet_core::runner::detect_providers;
 use cabinet_core::search::SearchScope;
@@ -121,7 +122,10 @@ pub fn router() -> Router<AppState> {
                 .delete(api_rooms_delete),
         )
         .route("/api/rooms/active", post(api_rooms_active))
-        .route("/api/cabinets", get(api_cabinets_get))
+        .route(
+            "/api/cabinets",
+            get(api_cabinets_get).patch(api_cabinets_patch),
+        )
         .route("/api/cabinets/overview", get(api_cabinets_overview))
         // Git
         .route("/api/git/commit", get(api_git_status).post(api_git_commit))
@@ -680,8 +684,36 @@ async fn api_cabinets_get(
     headers: HeaderMap,
 ) -> Result<Json<JsonValue>, ApiError> {
     require_browser_auth(&state, &headers)?;
-    let res = list_rooms(&state.config.data_dir, &state.config.data_parent_dir)?;
-    Ok(Json(json!({ "cabinets": res.rooms })))
+    let (cabinets, active_cabinet) =
+        list_root_cabinets(&state.config.data_parent_dir, &state.config.data_dir);
+    Ok(Json(json!({
+        "cabinets": cabinets,
+        "activeCabinet": active_cabinet,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct SwitchCabinetBody {
+    name: Option<String>,
+}
+
+async fn api_cabinets_patch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<SwitchCabinetBody>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let name = body
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CoreError::InvalidPath("name is required".into()))?;
+    let active = set_active_cabinet(&state.config.data_parent_dir, name)?;
+    Ok(Json(json!({
+        "activeCabinet": active,
+        "requiresRestart": true,
+    })))
 }
 
 async fn api_git_status(
@@ -1513,7 +1545,20 @@ async fn api_cabinets_overview(
     let rooms_resp = list_rooms(&state.config.data_dir, &state.config.data_parent_dir)?;
 
     let cabinet_name = if cabinet_path == "." {
-        "Home".to_string()
+        rooms_resp
+            .rooms
+            .iter()
+            .find(|r| r.path == ".")
+            .map(|r| r.name.clone())
+            .or_else(|| {
+                state
+                    .config
+                    .data_dir
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(String::from)
+            })
+            .unwrap_or_else(|| "Home".to_string())
     } else {
         rooms_resp
             .rooms
@@ -1527,6 +1572,7 @@ async fn api_cabinets_overview(
         rooms_resp
             .rooms
             .iter()
+            .filter(|r| r.path != ".")
             .map(|r| {
                 json!({
                     "id": r.path,
@@ -1658,12 +1704,10 @@ async fn api_system_cabinet_manifest(
     headers: HeaderMap,
 ) -> Result<Json<JsonValue>, ApiError> {
     require_browser_auth(&state, &headers)?;
-    let manifest_path = state.config.data_dir.join(".cabinet");
-    if manifest_path.is_file() {
-        let raw = fs::read_to_string(&manifest_path).unwrap_or_default();
+    if let Some(manifest) = read_cabinet_manifest_json(&state.config.data_dir) {
         return Ok(Json(json!({
             "exists": true,
-            "manifest": { "raw": raw },
+            "manifest": manifest,
         })));
     }
     Ok(Json(json!({ "exists": false })))
