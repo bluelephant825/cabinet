@@ -134,7 +134,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cabinet-core"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "notify",
@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "cabinet-supervisor"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "serde",
@@ -167,7 +167,7 @@ dependencies = [
 
 [[package]]
 name = "cabinetd"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "axum",
  "cabinet-core",

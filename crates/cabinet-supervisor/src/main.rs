@@ -115,14 +115,20 @@ fn extract_ocr_helper(paths: &SupervisorPaths) -> Option<PathBuf> {
     } else {
         "darwin-x64"
     };
-    let bundled_dir = paths
-        .app_root
-        .join("documents")
-        .join("ocr")
-        .join(platform_dir);
-    if !bundled_dir.is_dir() {
-        return None;
-    }
+    let bundled_dir = [
+        paths
+            .resources_dir
+            .join("documents")
+            .join("ocr")
+            .join(platform_dir),
+        paths
+            .app_root
+            .join("documents")
+            .join("ocr")
+            .join(platform_dir),
+    ]
+    .into_iter()
+    .find(|d| d.is_dir())?;
     #[cfg(target_os = "macos")]
     {
         let bundled_bin = bundled_dir.join("vision-ocr");
@@ -175,19 +181,14 @@ fn main() {
     }
 
     let _ = fs::create_dir_all(&paths.managed_data_dir);
+    seed_default_content(&paths.resources_dir, &paths.managed_data_dir);
     seed_default_content(&paths.app_root, &paths.managed_data_dir);
 
     let external_modules_dir = extract_native_modules(&paths);
     let ocr_helper_dir = extract_ocr_helper(&paths);
 
     let app_port = get_stable_app_port(&paths.user_data_dir).unwrap_or(3000);
-    let daemon_port = get_free_port().unwrap_or(3001);
-    let core_port = get_free_port().unwrap_or(3002);
-
     let app_origin = format!("http://127.0.0.1:{app_port}");
-    let daemon_origin = format!("http://127.0.0.1:{daemon_port}");
-    let daemon_ws_origin = format!("ws://127.0.0.1:{daemon_port}");
-    let core_origin = format!("http://127.0.0.1:{core_port}");
     let token = ensure_daemon_token(&paths.managed_data_dir);
 
     let deep_links = Arc::new(Mutex::new(DeepLinkQueue {
@@ -215,6 +216,144 @@ fn main() {
             }
         });
     }
+
+    // Node-free native Rust mode (Cabinet v0.8.0+):
+    // `cabinetd` is the sole backend on `app_port`, serving the Vite React 19 SPA from
+    // `Resources/spa`, hosting all OpenAPI `/v1/*` + `/api/*` + WebSocket PTY endpoints,
+    // and launching `cabinet-chromium` via `POST /browser/launch`. Zero Node processes.
+    if paths.node_free_mode {
+        let Some(ref cabinetd) = paths.cabinetd_binary else {
+            append_rotating_log(&log_file, "supervisor: node-free mode missing cabinetd binary");
+            std::process::exit(1);
+        };
+        let Some(ref spa_dir) = paths.spa_dir else {
+            append_rotating_log(&log_file, "supervisor: node-free mode missing spa directory");
+            std::process::exit(1);
+        };
+
+        let core_log_path = paths
+            .managed_data_dir
+            .join(".cabinet-state")
+            .join("logs")
+            .join("cabinetd.log");
+        if let Some(parent) = core_log_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let stdout_cfg = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&core_log_path)
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
+        let stderr_cfg = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&core_log_path)
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
+
+        let docs_dir = if paths.resources_dir.join("documents").is_dir() {
+            paths.resources_dir.join("documents")
+        } else {
+            paths.app_root.join("documents")
+        };
+
+        append_rotating_log(
+            &log_file,
+            &format!("supervisor: starting Node-free cabinetd + SPA at {app_origin}"),
+        );
+
+        let mut cmd = Command::new(cabinetd);
+        cmd.env("CABINET_DATA_DIR", &paths.managed_data_dir)
+            .env("CABINET_DATA_PARENT_DIR", &paths.managed_data_dir)
+            .env("CABINET_USER_DATA", &paths.user_data_dir)
+            .env("CABINET_DAEMON_TOKEN", &token)
+            .env("CABINET_CORE_HOST", "127.0.0.1")
+            .env("CABINET_CORE_PORT", app_port.to_string())
+            .env("CABINET_STATIC_DIR", spa_dir)
+            .env("CABINET_APP_ORIGIN", &app_origin)
+            .env("CABINET_CHROMIUM_PATH", &paths.chromium_binary)
+            .env("CABINET_BROWSER_HOST_MODE", "1")
+            .env("CABINET_EXIT_ON_BROWSER_QUIT", "1")
+            .env("CABINET_DOC_RESOURCES_DIR", &docs_dir)
+            .stdin(Stdio::null())
+            .stdout(stdout_cfg)
+            .stderr(stderr_cfg);
+        if let Some(ref ocr_dir) = ocr_helper_dir {
+            cmd.env("CABINET_OCR_HELPER_DIR", ocr_dir);
+        }
+
+        let mut core_child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(err) => {
+                append_rotating_log(
+                    &log_file,
+                    &format!("supervisor: failed to spawn cabinetd: {err}"),
+                );
+                std::process::exit(1);
+            }
+        };
+
+        if !wait_for_health(app_port, "/health", Duration::from_secs(15)) {
+            append_rotating_log(&log_file, "supervisor: timed out waiting for cabinetd /health");
+            let _ = core_child.kill();
+            let _ = core_child.wait();
+            std::process::exit(1);
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut confirmed = false;
+        while Instant::now() < deadline {
+            if http_loopback_ok(
+                app_port,
+                "POST",
+                "/browser/launch",
+                Some(&token),
+                Duration::from_secs(3),
+            ) {
+                confirmed = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+
+        if confirmed {
+            append_rotating_log(
+                &log_file,
+                &format!("supervisor: Node-free Cabinet up at {app_origin}"),
+            );
+            let mut guard = deep_links.lock().unwrap();
+            guard.browser_confirmed = true;
+            guard.flush(&log_file);
+        } else {
+            append_rotating_log(
+                &log_file,
+                "supervisor: browser launch via cabinetd did not confirm",
+            );
+            let _ = core_child.kill();
+            let _ = core_child.wait();
+            std::process::exit(1);
+        }
+
+        let _ = core_child.wait();
+        append_rotating_log(
+            &log_file,
+            "supervisor: cabinetd exited — shutting down Node-free stack",
+        );
+        let _ = fs::remove_file(
+            paths
+                .user_data_dir
+                .join(".cabinet-state")
+                .join("launcher.pid"),
+        );
+        return;
+    }
+
+    let daemon_port = get_free_port().unwrap_or(3001);
+    let core_port = get_free_port().unwrap_or(3002);
+    let daemon_origin = format!("http://127.0.0.1:{daemon_port}");
+    let daemon_ws_origin = format!("ws://127.0.0.1:{daemon_port}");
+    let core_origin = format!("http://127.0.0.1:{core_port}");
 
     let mut children: Vec<Child> = Vec::new();
     let disable_rust_core = std::env::var("CABINET_DISABLE_RUST_CORE").as_deref() == Ok("1");

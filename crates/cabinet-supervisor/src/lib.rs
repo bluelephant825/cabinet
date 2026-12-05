@@ -18,10 +18,12 @@ pub struct SupervisorPaths {
     pub exec_dir: PathBuf,
     pub resources_dir: PathBuf,
     pub app_root: PathBuf,
+    pub spa_dir: Option<PathBuf>,
     pub user_data_dir: PathBuf,
     pub managed_data_dir: PathBuf,
     pub chromium_binary: PathBuf,
     pub cabinetd_binary: Option<PathBuf>,
+    pub node_free_mode: bool,
 }
 
 pub fn home_dir() -> PathBuf {
@@ -213,14 +215,33 @@ pub fn resolve_supervisor_paths() -> SupervisorPaths {
     .into_iter()
     .find(|p| p.is_file());
 
+    let spa_dir = [
+        std::env::var("CABINET_STATIC_DIR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from),
+        Some(resources_dir.join("spa")),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|p| p.join("index.html").is_file());
+
+    let force_node_free = std::env::var("CABINET_NODE_FREE").as_deref() == Ok("1");
+    let has_node_server = app_root.join("server.js").is_file();
+    let node_free_mode =
+        cabinetd_binary.is_some() && spa_dir.is_some() && (force_node_free || !has_node_server);
+
     SupervisorPaths {
         exec_dir,
         resources_dir,
         app_root,
+        spa_dir,
         user_data_dir,
         managed_data_dir,
         chromium_binary,
         cabinetd_binary,
+        node_free_mode,
     }
 }
 

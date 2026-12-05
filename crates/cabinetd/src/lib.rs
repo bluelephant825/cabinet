@@ -260,7 +260,7 @@ pub struct CabinetHintQuery {
 #[openapi(
     info(
         title = "Cabinet Application Core API",
-        version = "0.7.3",
+        version = "0.8.0",
         description = "OpenAPI-first native Rust core API (`cabinetd`) for Cabinet file management, sidebar tree, persistent SQLite FTS5 search, `.cabinet.db` migrations, native PTY sessions, native OS file watching, SSE event bus, and security guards."
     ),
     paths(

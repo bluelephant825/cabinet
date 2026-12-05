@@ -65,7 +65,10 @@ const outApp = resolve(arg("out", join(projectRoot, "dist", "Cabinet.app")));
 const BUNDLE_ID = "com.runcabinet.cabinet";
 const skipBuild = process.argv.includes("--no-build");
 const useLegacyNodeSea = process.argv.includes("--legacy-node-sea");
+const useWithNodeBackend = process.argv.includes("--with-node-backend");
 const useRustSupervisor = !useLegacyNodeSea;
+const useNodeFree = useRustSupervisor && !useWithNodeBackend;
+const spaDir = resolve(arg("spa-dir", join(projectRoot, "dist", "spa")));
 
 function die(msg) {
   console.error(`package-chromium-app: ${msg}`);
@@ -95,9 +98,14 @@ function plistDelete(plist, key) {
   }
 }
 
-// --- build the standalone tree ----------------------------------------------
+// --- build frontend / backend inputs ----------------------------------------
 
-if (!skipBuild) {
+if (useNodeFree) {
+  if (!skipBuild || !existsSync(join(spaDir, "index.html"))) {
+    console.log("==> building Vite React 19 SPA (Node-free bundle)");
+    sh("npm", ["run", "spa:build"]);
+  }
+} else if (!skipBuild) {
   console.log("==> building Next standalone + daemon bundle");
   sh("npm", ["run", "build"]);
   sh("npm", ["run", "package:prep"]);
@@ -108,25 +116,31 @@ if (!skipBuild) {
 if (!existsSync(join(chromiumApp, "Contents", "MacOS", "Chromium"))) {
   die(`no Chromium.app at ${chromiumApp} — build the fork first (build.sh release)`);
 }
-for (const rel of [
-  "server.js",
-  join("server", "cabinet-daemon.cjs"),
-  join("server", "clipper-native-host.cjs"),
-  join("bin", "node"),
-]) {
-  if (!existsSync(join(standalone, rel))) {
-    die(`standalone tree missing ${rel} — run npm run build && npm run package:prep`);
+if (useNodeFree) {
+  if (!existsSync(join(spaDir, "index.html"))) {
+    die(`SPA bundle missing ${join(spaDir, "index.html")} — run npm run spa:build`);
   }
-}
-// Staleness guard: the packaged daemon must understand browser host mode.
-// (An older staged build launches Chromium without --cabinet-ui-url and the
-// app boots a plain Chromium window instead of the Cabinet shell.)
-const daemonBundle = readFileSync(join(standalone, "server", "cabinet-daemon.cjs"), "utf8");
-if (!daemonBundle.includes("cabinet-ui-url")) {
-  die("staged cabinet-daemon.cjs lacks host-mode support — the standalone build is stale; drop --no-build");
-}
-if (!existsSync(join(standalone, ".native", "node-pty"))) {
-  die("standalone tree missing .native/node-pty — run npm run package:prep");
+} else {
+  for (const rel of [
+    "server.js",
+    join("server", "cabinet-daemon.cjs"),
+    join("server", "clipper-native-host.cjs"),
+    join("bin", "node"),
+  ]) {
+    if (!existsSync(join(standalone, rel))) {
+      die(`standalone tree missing ${rel} — run npm run build && npm run package:prep`);
+    }
+  }
+  // Staleness guard: the packaged daemon must understand browser host mode.
+  // (An older staged build launches Chromium without --cabinet-ui-url and the
+  // app boots a plain Chromium window instead of the Cabinet shell.)
+  const daemonBundle = readFileSync(join(standalone, "server", "cabinet-daemon.cjs"), "utf8");
+  if (!daemonBundle.includes("cabinet-ui-url")) {
+    die("staged cabinet-daemon.cjs lacks host-mode support — the standalone build is stale; drop --no-build");
+  }
+  if (!existsSync(join(standalone, ".native", "node-pty"))) {
+    die("standalone tree missing .native/node-pty — run npm run package:prep");
+  }
 }
 
 // --- assemble ---------------------------------------------------------------
@@ -208,63 +222,82 @@ if (useRustSupervisor) {
   ]);
 }
 
-console.log("==> staging standalone app tree");
-// Turbopack's NFT ignores outputFileTracingExcludes (verified: test/, dist/,
-// .git/ and data-backup-*/ all land in .next/standalone anyway). Broad
-// dynamic fs patterns in the routes trace the whole project tree — and
-// data-backup-* dirs holding retired .app bundles amplify recursively
-// (standalone/dist/Cabinet.app → Resources/app/data-backup-* → …). Prune
-// the junk here so the shipped bundle can't balloon no matter what NFT
-// decided to include.
-for (const entry of readdirSync(standalone)) {
-  if (/^data-backup-/.test(entry)) {
-    rmSync(join(standalone, entry), { recursive: true, force: true });
+if (useNodeFree) {
+  console.log("==> staging Node-free Vite SPA + native document sidecars");
+  cpSync(spaDir, join(contents, "Resources", "spa"), { recursive: true });
+  for (const sub of ["ocr", "xlsx"]) {
+    const src = join(projectRoot, "resources", "documents", sub);
+    if (existsSync(src)) {
+      cpSync(src, join(contents, "Resources", "documents", sub), { recursive: true });
+    }
   }
-}
-for (const junk of ["dist", "out", "test", "coverage", ".git", ".github", ".claude", ".agents"]) {
-  rmSync(join(standalone, junk), { recursive: true, force: true });
-}
-// verbatimSymlinks: Next's output tracing emits RELATIVE dedup links in
-// .next/node_modules (<pkg>-<hash> -> ../../node_modules/<pkg>) which resolve
-// fine inside the bundle — but cpSync's default rewrites them to absolute
-// source paths, leaking the build dir into the shipped app and breaking on
-// any other machine. Copying the link text verbatim keeps them in-bundle.
-const redundantAssets = existsSync(join(standalone, "server.js"))
-  ? ["public", join(".next", "static")]
-    .filter((asset) => existsSync(join(standalone, asset)))
-    .map((asset) => join(standalone, "cabinet", asset))
-  : [];
-cpSync(standalone, join(contents, "Resources", "app"), {
-  recursive: true,
-  verbatimSymlinks: true,
-  filter: (source) => !redundantAssets.some((asset) => source === asset || source.startsWith(`${asset}${sep}`)),
-});
-
-// The agent library templates are read at runtime via
-// PROJECT_ROOT/src/lib/agents/library (resolveAgentLibraryDir). The src/
-// tree is never traced into .next/standalone, so stage the templates
-// explicitly — without this, packaged builds ship an empty agent library
-// and every boot warns "library template for editor not found".
-cpSync(
-  join(projectRoot, "src", "lib", "agents", "library"),
-  join(contents, "Resources", "app", "src", "lib", "agents", "library"),
-  { recursive: true },
-);
-
-// Guard: no symlink inside Resources/app may resolve to a path outside the
-// bundle. Catches leaks from any staging step, not just the one above.
-const stagedApp = join(contents, "Resources", "app");
-for (const entry of readdirSync(stagedApp, { recursive: true, withFileTypes: true })) {
-  const p = join(entry.parentPath ?? stagedApp, entry.name);
-  if (!entry.isSymbolicLink()) continue;
-  let target;
-  try {
-    target = realpathSync(p);
-  } catch {
-    die(`staged symlink is dangling: ${p} -> ${readlinkSync(p)}`);
+  const skillsSrc = join(projectRoot, "skills");
+  if (existsSync(skillsSrc)) {
+    cpSync(skillsSrc, join(contents, "Resources", "skills"), { recursive: true });
   }
-  if (!target.startsWith(stagedApp)) {
-    die(`staged symlink escapes the bundle: ${p} -> ${target}`);
+  const seedSrc = join(projectRoot, "data-seed");
+  if (existsSync(seedSrc)) {
+    cpSync(seedSrc, join(contents, "Resources", ".seed"), { recursive: true });
+  }
+} else {
+  console.log("==> staging standalone app tree");
+  // Turbopack's NFT ignores outputFileTracingExcludes (verified: test/, dist/,
+  // .git/ and data-backup-*/ all land in .next/standalone anyway). Broad
+  // dynamic fs patterns in the routes trace the whole project tree — and
+  // data-backup-* dirs holding retired .app bundles amplify recursively
+  // (standalone/dist/Cabinet.app → Resources/app/data-backup-* → …). Prune
+  // the junk here so the shipped bundle can't balloon no matter what NFT
+  // decided to include.
+  for (const entry of readdirSync(standalone)) {
+    if (/^data-backup-/.test(entry)) {
+      rmSync(join(standalone, entry), { recursive: true, force: true });
+    }
+  }
+  for (const junk of ["dist", "out", "test", "coverage", ".git", ".github", ".claude", ".agents"]) {
+    rmSync(join(standalone, junk), { recursive: true, force: true });
+  }
+  // verbatimSymlinks: Next's output tracing emits RELATIVE dedup links in
+  // .next/node_modules (<pkg>-<hash> -> ../../node_modules/<pkg>) which resolve
+  // fine inside the bundle — but cpSync's default rewrites them to absolute
+  // source paths, leaking the build dir into the shipped app and breaking on
+  // any other machine. Copying the link text verbatim keeps them in-bundle.
+  const redundantAssets = existsSync(join(standalone, "server.js"))
+    ? ["public", join(".next", "static")]
+      .filter((asset) => existsSync(join(standalone, asset)))
+      .map((asset) => join(standalone, "cabinet", asset))
+    : [];
+  cpSync(standalone, join(contents, "Resources", "app"), {
+    recursive: true,
+    verbatimSymlinks: true,
+    filter: (source) => !redundantAssets.some((asset) => source === asset || source.startsWith(`${asset}${sep}`)),
+  });
+
+  // The agent library templates are read at runtime via
+  // PROJECT_ROOT/src/lib/agents/library (resolveAgentLibraryDir). The src/
+  // tree is never traced into .next/standalone, so stage the templates
+  // explicitly — without this, packaged builds ship an empty agent library
+  // and every boot warns "library template for editor not found".
+  cpSync(
+    join(projectRoot, "src", "lib", "agents", "library"),
+    join(contents, "Resources", "app", "src", "lib", "agents", "library"),
+    { recursive: true },
+  );
+
+  // Guard: no symlink inside Resources/app may resolve to a path outside the
+  // bundle. Catches leaks from any staging step, not just the one above.
+  const stagedApp = join(contents, "Resources", "app");
+  for (const entry of readdirSync(stagedApp, { recursive: true, withFileTypes: true })) {
+    const p = join(entry.parentPath ?? stagedApp, entry.name);
+    if (!entry.isSymbolicLink()) continue;
+    let target;
+    try {
+      target = realpathSync(p);
+    } catch {
+      die(`staged symlink is dangling: ${p} -> ${readlinkSync(p)}`);
+    }
+    if (!target.startsWith(stagedApp)) {
+      die(`staged symlink escapes the bundle: ${p} -> ${target}`);
+    }
   }
 }
 
