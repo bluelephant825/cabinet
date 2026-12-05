@@ -1,3 +1,5 @@
+mod spa_compat;
+
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -504,12 +506,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/events", get(events_sse_v1))
         // Drop-in compatibility alias for legacy daemon `/search`
         .route("/search", get(search_v1))
+        // Browser-facing `/api/*` compatibility router for standalone Vite SPA mode
+        .merge(spa_compat::router())
         .fallback(static_spa_fallback)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
 
-struct ApiError(CoreError);
+pub(crate) struct ApiError(CoreError);
 
 impl From<CoreError> for ApiError {
     fn from(value: CoreError) -> Self {
@@ -554,11 +558,11 @@ fn require_ws_auth(
     require_auth(state, headers)
 }
 
-fn is_truthy(raw: Option<&str>) -> bool {
+pub(crate) fn is_truthy(raw: Option<&str>) -> bool {
     matches!(raw, Some("1" | "true" | "TRUE" | "yes"))
 }
 
-fn sync_md_vpath(state: &AppState, vpath: &str) {
+pub(crate) fn sync_md_vpath(state: &AppState, vpath: &str) {
     let md_path = if vpath.ends_with(".md") || vpath.ends_with(".mdx") {
         vpath.to_string()
     } else {

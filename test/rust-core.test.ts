@@ -956,6 +956,101 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
 
       const missingApi = await fetch(`${baseUrl}/v1/nonexistent`);
       assert.equal(missingApi.status, 404);
+
+      // Verify full standalone SPA /api/* compatibility lifecycle directly against cabinetd
+      fs.mkdirSync(path.join(dataDir, "work"), { recursive: true });
+      fs.writeFileSync(path.join(dataDir, "work", ".cabinet"), "name: Work\n", "utf8");
+
+      const apiHealth = (await (await fetch(`${baseUrl}/api/health`)).json()) as {
+        status: string;
+        core: string;
+      };
+      assert.equal(apiHealth.status, "ok");
+      assert.equal(apiHealth.core, "rust");
+
+      const authCheck = (await (await fetch(`${baseUrl}/api/auth/check`)).json()) as {
+        authenticated: boolean;
+        authEnabled: boolean;
+      };
+      assert.equal(authCheck.authenticated, true);
+      assert.equal(authCheck.authEnabled, false);
+
+      const createPageRes = await fetch(`${baseUrl}/api/pages/work/roadmap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "Rust Roadmap" }),
+      });
+      assert.equal(createPageRes.status, 201);
+
+      const putPageRes = await fetch(`${baseUrl}/api/pages/work/roadmap`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          content: "# Roadmap\nPhase8SpaToken lives directly in cabinetd.",
+          frontmatter: {
+            title: "Rust Roadmap",
+            customField: "rust-spa-preserved",
+            tags: ["rust", "vite"],
+          },
+        }),
+      });
+      assert.equal(putPageRes.status, 200);
+
+      const gotPage = (await (await fetch(`${baseUrl}/api/pages/work/roadmap`)).json()) as {
+        path: string;
+        assetBase: string;
+        content: string;
+        frontmatter: Record<string, unknown>;
+      };
+      assert.equal(gotPage.assetBase, "work");
+      assert.equal(gotPage.frontmatter.customField, "rust-spa-preserved");
+      assert.match(gotPage.content, /Phase8SpaToken/);
+
+      const apiSearch = (await (
+        await fetch(`${baseUrl}/api/search?q=Phase8SpaToken&cabinet=work`)
+      ).json()) as { pages: Array<{ path: string }> };
+      assert.equal(apiSearch.pages.length, 1);
+      assert.equal(apiSearch.pages[0].path, "work/roadmap");
+
+      const renameRes = (await (
+        await fetch(`${baseUrl}/api/pages/work/roadmap`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rename: "roadmap-v2" }),
+        })
+      ).json()) as { ok: boolean; newPath: string };
+      assert.equal(renameRes.ok, true);
+      assert.equal(renameRes.newPath, "work/roadmap-v2");
+
+      const setActive = await fetch(`${baseUrl}/api/rooms/active`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ room: "work", path: "work/roadmap-v2" }),
+      });
+      assert.equal(setActive.status, 200);
+
+      const apiRooms = (await (await fetch(`${baseUrl}/api/rooms`)).json()) as {
+        rooms: Array<{ path: string }>;
+        reopen: { room: string; path: string };
+      };
+      assert.ok(apiRooms.rooms.some((r) => r.path === "work"));
+      assert.equal(apiRooms.reopen.path, "work/roadmap-v2");
+
+      const saveBm = await fetch(`${baseUrl}/api/browser/bookmarks`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bookmarks: [{ title: "Cabinet", url: "https://runcabinet.com" }] }),
+      });
+      assert.equal(saveBm.status, 200);
+      const getBm = (await (await fetch(`${baseUrl}/api/browser/bookmarks`)).json()) as {
+        bookmarks: Array<{ title: string }>;
+      };
+      assert.equal(getBm.bookmarks[0].title, "Cabinet");
+
+      const delPage = await fetch(`${baseUrl}/api/pages/work/roadmap-v2`, {
+        method: "DELETE",
+      });
+      assert.equal(delPage.status, 200);
     } finally {
       if (child && child.exitCode === null) {
         child.kill("SIGTERM");

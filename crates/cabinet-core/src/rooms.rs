@@ -180,6 +180,47 @@ pub fn get_home_config(data_parent_dir: &Path) -> HomeConfig {
     }
 }
 
+pub fn patch_home_config(
+    data_parent_dir: &Path,
+    last_active_room: Option<&str>,
+    last_active_path: Option<Option<&str>>,
+    default_room: Option<&str>,
+) -> CoreResult<HomeConfig> {
+    let home_dir = data_parent_dir.join(".home");
+    fs::create_dir_all(&home_dir)?;
+    let path = home_dir.join("home.json");
+    let mut obj = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+
+    if let Some(room) = last_active_room {
+        obj.insert("lastActiveRoom".into(), serde_json::Value::String(room.to_string()));
+    }
+    if let Some(p) = last_active_path {
+        match p {
+            Some(v) => {
+                obj.insert("lastActivePath".into(), serde_json::Value::String(v.to_string()));
+            }
+            None => {
+                obj.insert("lastActivePath".into(), serde_json::Value::Null);
+            }
+        }
+    }
+    if let Some(def) = default_room {
+        obj.insert("defaultRoom".into(), serde_json::Value::String(def.to_string()));
+    }
+
+    let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(obj))
+        .map_err(|e| CoreError::Internal(format!("home.json serialize failed: {e}")))?;
+    let mut tmp = NamedTempFile::new_in(&home_dir)?;
+    tmp.write_all(serialized.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(&path).map_err(|e| CoreError::Io(e.error))?;
+    Ok(get_home_config(data_parent_dir))
+}
+
 pub fn list_rooms(data_dir: &Path, data_parent_dir: &Path) -> CoreResult<RoomsListResponse> {
     let mut rooms = Vec::new();
     if let Ok(entries) = fs::read_dir(data_dir) {

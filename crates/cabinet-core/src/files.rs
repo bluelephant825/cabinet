@@ -282,6 +282,209 @@ pub fn move_page(
     })
 }
 
+pub fn create_folder(data_dir: &Path, virtual_path: &str) -> CoreResult<String> {
+    let normalized = normalize_virtual_path(virtual_path);
+    if normalized.is_empty() {
+        return Err(CoreError::InvalidPath("folder path cannot be empty".into()));
+    }
+    let fs_path = resolve_content_path(data_dir, &normalized)?;
+    fs::create_dir_all(&fs_path)?;
+    Ok(normalized)
+}
+
+pub fn create_page(
+    data_dir: &Path,
+    virtual_path: &str,
+    title: Option<&str>,
+) -> CoreResult<WritePageResponse> {
+    let (normalized, fs_path) = resolve_markdown_target(data_dir, virtual_path)?;
+    if fs_path.is_file() {
+        return Err(CoreError::InvalidPath(format!(
+            "page already exists: {normalized}"
+        )));
+    }
+    let fallback_title = normalized
+        .rsplit('/')
+        .next()
+        .unwrap_or("Untitled")
+        .trim_end_matches(".md")
+        .trim_end_matches(".mdx");
+    let display_title = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_title);
+    let now = Utc::now().to_rfc3339();
+    let mut fm = serde_json::Map::new();
+    fm.insert("type".into(), serde_json::Value::String("Untyped".into()));
+    fm.insert(
+        "title".into(),
+        serde_json::Value::String(display_title.to_string()),
+    );
+    fm.insert("created".into(), serde_json::Value::String(now.clone()));
+    fm.insert("modified".into(), serde_json::Value::String(now));
+    fm.insert("tags".into(), serde_json::Value::Array(Vec::new()));
+    write_page_with_frontmatter(data_dir, &normalized, "", Some(&fm))
+}
+
+fn json_to_yaml(val: &serde_json::Value) -> serde_yaml_ng::Value {
+    serde_json::to_string(val)
+        .ok()
+        .and_then(|s| serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&s).ok())
+        .unwrap_or(serde_yaml_ng::Value::Null)
+}
+
+fn yaml_to_json(val: &serde_yaml_ng::Value) -> serde_json::Value {
+    serde_json::to_value(val).unwrap_or(serde_json::Value::Null)
+}
+
+pub fn write_page_with_frontmatter(
+    data_dir: &Path,
+    virtual_path: &str,
+    content: &str,
+    frontmatter: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> CoreResult<WritePageResponse> {
+    let (normalized, existing_fs) = resolve_markdown_target(data_dir, virtual_path)?;
+    let target_vpath = if existing_fs.is_file()
+        && existing_fs.file_name().and_then(|n| n.to_str()) == Some("index.md")
+    {
+        format!("{normalized}/index.md")
+    } else if normalized.ends_with(".md") || normalized.ends_with(".mdx") {
+        normalized.clone()
+    } else {
+        format!("{normalized}.md")
+    };
+
+    let full_text = if let Some(fm_map) = frontmatter {
+        let mut merged = fm_map.clone();
+        merged.insert(
+            "modified".into(),
+            serde_json::Value::String(Utc::now().to_rfc3339()),
+        );
+        let yaml_val = json_to_yaml(&serde_json::Value::Object(merged));
+        let yaml_str = serde_yaml_ng::to_string(&yaml_val)
+            .map_err(|e| CoreError::Internal(format!("frontmatter yaml error: {e}")))?;
+        let trimmed_body = content.trim_start_matches('\n');
+        if trimmed_body.is_empty() {
+            format!("---\n{yaml_str}---\n")
+        } else {
+            format!("---\n{yaml_str}---\n\n{trimmed_body}\n")
+        }
+    } else {
+        content.to_string()
+    };
+
+    write_page_atomic(data_dir, &target_vpath, &full_text)
+}
+
+/// Read a markdown page preserving ALL arbitrary YAML frontmatter keys plus Cabinet defaults,
+/// matching the exact `PageData` JSON shape consumed by `src/lib/api/client.ts`.
+pub fn read_page_data_json(data_dir: &Path, virtual_path: &str) -> CoreResult<serde_json::Value> {
+    let doc = read_page(data_dir, virtual_path)?;
+    let normalized = doc.raw.replace("\r\n", "\n");
+    let mut fm_obj = serde_json::Map::new();
+    if let Some(rest) = normalized.strip_prefix("---\n") {
+        if let Some(end_idx) = rest.find("\n---\n").or_else(|| rest.find("\n---")) {
+            let yaml_block = &rest[..end_idx];
+            if let Ok(yaml_val) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(yaml_block) {
+                if let serde_json::Value::Object(map) = yaml_to_json(&yaml_val) {
+                    fm_obj = map;
+                }
+            }
+        }
+    }
+
+    let now = doc
+        .modified
+        .clone()
+        .unwrap_or_else(|| Utc::now().to_rfc3339());
+    let fallback_title = doc
+        .path
+        .rsplit('/')
+        .next()
+        .unwrap_or("Untitled")
+        .trim_end_matches(".md")
+        .trim_end_matches(".mdx")
+        .to_string();
+    fm_obj
+        .entry("type".to_string())
+        .or_insert_with(|| serde_json::Value::String("Untyped".into()));
+    fm_obj
+        .entry("title".to_string())
+        .or_insert_with(|| serde_json::Value::String(fallback_title));
+    fm_obj
+        .entry("created".to_string())
+        .or_insert_with(|| serde_json::Value::String(now.clone()));
+    fm_obj
+        .entry("modified".to_string())
+        .or_insert_with(|| serde_json::Value::String(now));
+    fm_obj
+        .entry("tags".to_string())
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+
+    Ok(serde_json::json!({
+        "path": doc.path,
+        "assetBase": doc.asset_base,
+        "content": doc.content.trim(),
+        "frontmatter": serde_json::Value::Object(fm_obj),
+    }))
+}
+
+pub fn rename_page(
+    data_dir: &Path,
+    from_virtual_path: &str,
+    new_name: &str,
+) -> CoreResult<String> {
+    let clean_name = new_name.trim().trim_matches('/');
+    if clean_name.is_empty()
+        || clean_name.contains('/')
+        || clean_name.contains('\\')
+        || clean_name.contains("..")
+    {
+        return Err(CoreError::InvalidPath(format!(
+            "invalid new page name: {new_name}"
+        )));
+    }
+    let from_norm = normalize_virtual_path(from_virtual_path);
+    let parent = from_norm
+        .rsplit_once('/')
+        .map(|(p, _)| p)
+        .unwrap_or("");
+    let to_norm = if parent.is_empty() {
+        clean_name.to_string()
+    } else {
+        format!("{parent}/{clean_name}")
+    };
+
+    let from_dir = resolve_content_path(data_dir, &from_norm)?;
+    if from_dir.is_dir() {
+        let to_dir = resolve_content_path(data_dir, &to_norm)?;
+        fs::rename(&from_dir, &to_dir)?;
+        return Ok(to_norm);
+    }
+
+    let moved = move_page(data_dir, &from_norm, &to_norm)?;
+    Ok(moved.to_path)
+}
+
+pub fn delete_page_or_dir(data_dir: &Path, virtual_path: &str) -> CoreResult<DeletePageResponse> {
+    let norm = normalize_virtual_path(virtual_path);
+    if norm.is_empty() {
+        return Err(CoreError::InvalidPath("cannot delete root".into()));
+    }
+    if let Ok(res) = delete_page(data_dir, &norm) {
+        return Ok(res);
+    }
+    let fs_path = resolve_content_path(data_dir, &norm)?;
+    if fs_path.is_dir() {
+        fs::remove_dir_all(&fs_path)?;
+        return Ok(DeletePageResponse {
+            ok: true,
+            path: norm,
+        });
+    }
+    Err(CoreError::NotFound(norm))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
