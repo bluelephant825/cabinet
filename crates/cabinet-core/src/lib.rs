@@ -5,6 +5,7 @@ pub mod browser;
 pub mod cdp;
 pub mod config;
 pub mod db;
+pub mod documents;
 pub mod error;
 pub mod events;
 pub mod files;

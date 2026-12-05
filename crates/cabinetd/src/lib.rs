@@ -33,12 +33,17 @@ use cabinet_core::auth::{
     AuthStatusResponse, AuthVerifyRequest, AuthVerifyResponse, KbAuthGate,
 };
 use cabinet_core::browser::{
-    AutomationRunInfo, AutomationRunRegistry, CreateAutomationRunRequest,
-    RegisterOwnedTargetRequest, TargetPolicyCheckResponse, ValidateTabUrlRequest,
-    ValidateTabUrlResponse, is_loopback_origin, validate_tab_url,
+    AutomationRunInfo, AutomationRunRegistry, ChromiumHostManager, ChromiumHostStatus,
+    CreateAutomationRunRequest, LaunchChromiumRequest, RegisterOwnedTargetRequest,
+    TargetPolicyCheckResponse, ValidateTabUrlRequest, ValidateTabUrlResponse, is_loopback_origin,
+    validate_tab_url,
 };
 use cabinet_core::config::CoreConfig;
 use cabinet_core::db::{CabinetDb, DbStatus};
+use cabinet_core::documents::{
+    DocumentSidecarStatus, OcrRequest, OcrResponse, XlsxSidecarRequest, XlsxSidecarResponse,
+    detect_document_sidecars, run_ocr, run_xlsx_sidecar,
+};
 use cabinet_core::error::{ApiErrorBody, CoreError};
 use cabinet_core::events::{CoreEvent, EventBus};
 use cabinet_core::files::{
@@ -79,6 +84,7 @@ pub struct AppState {
     pub config: Arc<CoreConfig>,
     pub auth: KbAuthGate,
     pub browser_runs: AutomationRunRegistry,
+    pub chromium: ChromiumHostManager,
     pub db: CabinetDb,
     pub search: SearchEngine,
     pub tree: TreeCache,
@@ -314,6 +320,11 @@ pub struct CabinetHintQuery {
         start_agent_run_v1,
         get_agent_run_v1,
         cancel_agent_run_v1,
+        documents_status_v1,
+        documents_ocr_v1,
+        documents_xlsx_v1,
+        browser_host_status_v1,
+        browser_host_launch_v1,
     ),
     components(schemas(
         ApiErrorBody,
@@ -389,6 +400,13 @@ pub struct CabinetHintQuery {
         ErrorClassification,
         StartAgentRunRequest,
         AgentRunInfo,
+        DocumentSidecarStatus,
+        OcrRequest,
+        OcrResponse,
+        XlsxSidecarRequest,
+        XlsxSidecarResponse,
+        ChromiumHostStatus,
+        LaunchChromiumRequest,
     ))
 )]
 pub struct ApiDoc;
@@ -503,6 +521,12 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/v1/agents/runs/{id}", get(get_agent_run_v1))
         .route("/v1/agents/runs/{id}/cancel", post(cancel_agent_run_v1))
+        .route("/v1/documents/status", get(documents_status_v1))
+        .route("/v1/documents/ocr", post(documents_ocr_v1))
+        .route("/v1/documents/xlsx", post(documents_xlsx_v1))
+        .route("/v1/browser/host/status", get(browser_host_status_v1))
+        .route("/v1/browser/host/launch", post(browser_host_launch_v1))
+        .route("/browser/launch", post(browser_host_launch_compat))
         .route("/v1/events", get(events_sse_v1))
         // Drop-in compatibility alias for legacy daemon `/search`
         .route("/search", get(search_v1))
@@ -2032,6 +2056,111 @@ async fn cancel_agent_run_v1(
     Ok(Json(state.runner.cancel(&id)?))
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/documents/status",
+    responses(
+        (status = 200, description = "Availability of native document sidecars (vision-ocr, xlsx-sidecar, genoffice)", body = DocumentSidecarStatus),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn documents_status_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<DocumentSidecarStatus>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(detect_document_sidecars()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/documents/ocr",
+    request_body = OcrRequest,
+    responses(
+        (status = 200, description = "Run native Vision OCR helper on a room-confined image or PDF", body = OcrResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 403, description = "Path traversal rejected", body = ApiErrorBody),
+        (status = 404, description = "File not found", body = ApiErrorBody)
+    )
+)]
+async fn documents_ocr_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<OcrRequest>,
+) -> Result<Json<OcrResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(run_ocr(&state.config.data_dir, &payload)?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/documents/xlsx",
+    request_body = XlsxSidecarRequest,
+    responses(
+        (status = 200, description = "Execute a structured command against the native Rust xlsx-sidecar binary", body = XlsxSidecarResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 403, description = "Path traversal rejected", body = ApiErrorBody)
+    )
+)]
+async fn documents_xlsx_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<XlsxSidecarRequest>,
+) -> Result<Json<XlsxSidecarResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(run_xlsx_sidecar(&state.config.data_dir, &payload)?))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/browser/host/status",
+    responses(
+        (status = 200, description = "Status of the daemon-owned cabinet-chromium host browser process", body = ChromiumHostStatus),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn browser_host_status_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<ChromiumHostStatus>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(state.chromium.status()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/host/launch",
+    request_body = LaunchChromiumRequest,
+    responses(
+        (status = 200, description = "Launch or confirm the daemon-owned cabinet-chromium host browser (--remote-debugging-pipe only)", body = ChromiumHostStatus),
+        (status = 400, description = "CABINET_CHROMIUM_PATH not configured", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Chromium binary not found", body = ApiErrorBody)
+    )
+)]
+async fn browser_host_launch_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<LaunchChromiumRequest>,
+) -> Result<Json<ChromiumHostStatus>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(state.chromium.launch(payload)?))
+}
+
+async fn browser_host_launch_compat(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<ChromiumHostStatus>, ApiError> {
+    require_auth(&state, &headers)?;
+    let req = if body.is_empty() {
+        LaunchChromiumRequest::default()
+    } else {
+        serde_json::from_slice(&body).unwrap_or_default()
+    };
+    Ok(Json(state.chromium.launch(req)?))
+}
+
 /// Optional static SPA host (`CABINET_STATIC_DIR`): serves built frontend files directly
 /// from `cabinetd` with safe path confinement and `index.html` fallback for client routes.
 async fn static_spa_fallback(State(state): State<AppState>, uri: Uri) -> Response {
@@ -2137,10 +2266,12 @@ mod tests {
         let pty = PtyManager::new(data_dir.clone(), events.clone());
         let runner = AgentRunner::new(data_dir, events.clone());
         let scheduler = JobScheduler::new(events.clone()).with_runner(runner.clone());
+        let chromium = ChromiumHostManager::from_env(&config.data_parent_dir);
         let state = AppState {
             config: Arc::new(config),
             auth: KbAuthGate::new(),
             browser_runs: AutomationRunRegistry::new(),
+            chromium,
             db,
             search,
             tree,

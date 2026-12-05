@@ -22,6 +22,7 @@ use cabinet_core::assets::{
     delete_asset, parse_byte_range, read_asset_range, stat_asset, write_asset_atomic,
 };
 use cabinet_core::auth::AuthVerifyRequest;
+use cabinet_core::documents::detect_document_sidecars;
 use cabinet_core::error::CoreError;
 use cabinet_core::files::{
     create_folder, create_page, delete_page_or_dir, move_page, read_page_data_json, rename_page,
@@ -144,6 +145,21 @@ pub fn router() -> Router<AppState> {
             "/api/browser/bookmarks",
             get(api_browser_bookmarks_get).post(api_browser_bookmarks_post),
         )
+        // Phase 9 workspace utilities: documents status, uploads, canvas, user profile, skills, history, public pages, telemetry
+        .route("/api/documents/status", get(api_documents_status))
+        .route(
+            "/api/upload/{*path}",
+            post(api_upload_post).layer(DefaultBodyLimit::max(300 * 1024 * 1024)),
+        )
+        .route("/api/canvas", get(api_canvas_get).put(api_canvas_put))
+        .route(
+            "/api/user/profile",
+            get(api_user_profile_get).put(api_user_profile_put),
+        )
+        .route("/api/agents/skills", get(api_agents_skills))
+        .route("/api/history/activity", get(api_history_activity))
+        .route("/api/pages/public", get(api_pages_public))
+        .route("/api/telemetry", post(api_telemetry_noop))
 }
 
 async fn api_health() -> Json<JsonValue> {
@@ -852,4 +868,166 @@ async fn api_browser_bookmarks_post(
     fs::write(&tmp_path, serialized.as_bytes()).map_err(CoreError::Io)?;
     fs::rename(&tmp_path, &target).map_err(CoreError::Io)?;
     Ok(Json(json!({ "ok": true, "bookmarks": data })))
+}
+
+async fn api_documents_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let status = detect_document_sidecars();
+    Ok(Json(serde_json::to_value(status).unwrap_or_else(|_| json!({}))))
+}
+
+async fn api_upload_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(asset_path): AxumPath<String>,
+    body: Bytes,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let res = write_asset_atomic(&state.config.data_dir, &asset_path, &body)?;
+    state.tree.invalidate();
+    state.events.publish("tree", "tree:invalidated", None);
+    Ok(Json(json!({
+        "ok": true,
+        "path": res.path,
+        "bytesWritten": res.bytes_written,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct CanvasQuery {
+    path: String,
+}
+
+async fn api_canvas_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<CanvasQuery>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let fs_path = cabinet_core::path_policy::resolve_content_path(&state.config.data_dir, &q.path)?;
+    if !fs_path.is_file() {
+        return Err(CoreError::NotFound(q.path).into());
+    }
+    let raw = fs::read_to_string(&fs_path).map_err(CoreError::Io)?;
+    let parsed: JsonValue = serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "nodes": [], "edges": [] }));
+    Ok(Json(parsed))
+}
+
+async fn api_canvas_put(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<CanvasQuery>,
+    Json(payload): Json<JsonValue>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let serialized = serde_json::to_string_pretty(&payload)
+        .map_err(|e| CoreError::Internal(format!("canvas json error: {e}")))?;
+    let res = write_asset_atomic(&state.config.data_dir, &q.path, serialized.as_bytes())?;
+    state.tree.invalidate();
+    Ok(Json(json!({ "ok": true, "path": res.path })))
+}
+
+async fn api_user_profile_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let path = state
+        .config
+        .data_parent_dir
+        .join(".cabinet-state")
+        .join("user-profile.json");
+    let profile = fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<JsonValue>(&raw).ok())
+        .unwrap_or_else(|| json!({ "name": "User", "role": "" }));
+    Ok(Json(profile))
+}
+
+async fn api_user_profile_put(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<JsonValue>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let state_dir = state.config.data_parent_dir.join(".cabinet-state");
+    fs::create_dir_all(&state_dir).map_err(CoreError::Io)?;
+    let target = state_dir.join("user-profile.json");
+    let serialized = serde_json::to_string_pretty(&payload)
+        .map_err(|e| CoreError::Internal(format!("user profile json failed: {e}")))?;
+    let tmp = state_dir.join(format!("user-profile.json.tmp-{}", std::process::id()));
+    fs::write(&tmp, serialized.as_bytes()).map_err(CoreError::Io)?;
+    fs::rename(&tmp, &target).map_err(CoreError::Io)?;
+    Ok(Json(json!({ "ok": true, "profile": payload })))
+}
+
+async fn api_agents_skills(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let mut skills = Vec::new();
+    let mut scan_roots = vec![state.config.data_dir.join(".agents").join("skills")];
+    if let Ok(cwd) = std::env::current_dir() {
+        scan_roots.push(cwd.join("skills"));
+    }
+    for root in scan_roots {
+        let Ok(entries) = fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() && p.join("SKILL.md").is_file() {
+                let key = entry.file_name().to_string_lossy().to_string();
+                skills.push(json!({
+                    "key": key,
+                    "path": p.join("SKILL.md").to_string_lossy(),
+                }));
+            }
+        }
+    }
+    Ok(Json(json!({ "skills": skills })))
+}
+
+async fn api_history_activity(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<LimitQuery>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let commits = git_log(&state.config.data_dir, None, q.limit.unwrap_or(50))?;
+    Ok(Json(json!({ "entries": commits })))
+}
+
+fn collect_public_pages(nodes: &[cabinet_core::tree::TreeNode], out: &mut Vec<JsonValue>) {
+    for n in nodes {
+        if n.frontmatter.as_ref().and_then(|f| f.public) == Some(true) {
+            out.push(json!({
+                "path": n.path,
+                "name": n.name,
+                "title": n.frontmatter.as_ref().and_then(|f| f.title.clone()),
+            }));
+        }
+        if let Some(ref children) = n.children {
+            collect_public_pages(children, out);
+        }
+    }
+}
+
+async fn api_pages_public(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let tree = state.tree.get_tree(false, false)?;
+    let mut pages = Vec::new();
+    collect_public_pages(&tree, &mut pages);
+    Ok(Json(json!({ "pages": pages })))
+}
+
+async fn api_telemetry_noop() -> Json<JsonValue> {
+    Json(json!({ "ok": true }))
 }

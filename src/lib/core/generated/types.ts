@@ -88,6 +88,14 @@ export interface AutomationRunInfo {
   runId: string;
 }
 
+export interface ChromiumHostStatus {
+  chromiumPath?: string | null;
+  hostMode: boolean;
+  pid?: number | null;
+  profileDir: string;
+  running: boolean;
+}
+
 export interface ConversationDetail {
   agent?: string | null;
   awaitingInput?: boolean | null;
@@ -191,6 +199,15 @@ export interface DirectoryListing {
   path: string;
 }
 
+export interface DocumentSidecarStatus {
+  genofficeAvailable: boolean;
+  genofficeEntry?: string | null;
+  ocrAvailable: boolean;
+  ocrBinary?: string | null;
+  xlsxAvailable: boolean;
+  xlsxBinary?: string | null;
+}
+
 export interface ErrorClassification {
   hint: string;
   kind: string;
@@ -265,6 +282,13 @@ export interface HomeConfig {
   lastActiveRoom?: string | null;
 }
 
+export interface LaunchChromiumRequest {
+  height?: number | null;
+  initialUrl?: string | null;
+  uiUrl?: string | null;
+  width?: number | null;
+}
+
 export interface MovePageRequest {
   fromPath: string;
   toPath: string;
@@ -274,6 +298,17 @@ export interface MovePageResponse {
   fromPath: string;
   ok: boolean;
   toPath: string;
+}
+
+export interface OcrRequest {
+  language?: string | null;
+  path: string;
+}
+
+export interface OcrResponse {
+  path: string;
+  text: string;
+  tookMs: number;
 }
 
 export interface PageDocument {
@@ -561,6 +596,8 @@ export interface ValidateTabUrlResponse {
   reason?: string | null;
 }
 
+export type Value = unknown;
+
 export interface WatcherStatus {
   active: boolean;
   backend: string;
@@ -583,4 +620,15 @@ export interface WritePersonaRequest {
   content: string;
 }
 
-export type CoreApiPath = "/health" | "/v1/agents/conversations" | "/v1/agents/conversations/{id}" | "/v1/agents/conversations/{id}/turns" | "/v1/agents/personas" | "/v1/agents/personas/{slug}" | "/v1/agents/providers" | "/v1/agents/runs" | "/v1/agents/runs/{id}" | "/v1/agents/runs/{id}/cancel" | "/v1/assets/{path}" | "/v1/auth/status" | "/v1/auth/verify" | "/v1/browser/automation/runs" | "/v1/browser/automation/runs/{run_id}" | "/v1/browser/automation/runs/{run_id}/targets" | "/v1/browser/automation/runs/{run_id}/targets/{target_id}/can-close" | "/v1/browser/policy/validate-url" | "/v1/db/status" | "/v1/files/list" | "/v1/files/page" | "/v1/files/page/move" | "/v1/git/commit" | "/v1/git/diff" | "/v1/git/log" | "/v1/git/status" | "/v1/pty/sessions" | "/v1/pty/sessions/{id}" | "/v1/pty/sessions/{id}/input" | "/v1/pty/sessions/{id}/output" | "/v1/pty/sessions/{id}/resize" | "/v1/rooms" | "/v1/scheduler/jobs" | "/v1/scheduler/jobs/{id}" | "/v1/scheduler/jobs/{id}/trigger" | "/v1/search" | "/v1/search/reindex" | "/v1/security/ssrf-check" | "/v1/system/info" | "/v1/tree";
+export interface XlsxSidecarRequest {
+  path?: string | null;
+  payload: Value;
+}
+
+export interface XlsxSidecarResponse {
+  ok: boolean;
+  result: Value;
+  tookMs: number;
+}
+
+export type CoreApiPath = "/health" | "/v1/agents/conversations" | "/v1/agents/conversations/{id}" | "/v1/agents/conversations/{id}/turns" | "/v1/agents/personas" | "/v1/agents/personas/{slug}" | "/v1/agents/providers" | "/v1/agents/runs" | "/v1/agents/runs/{id}" | "/v1/agents/runs/{id}/cancel" | "/v1/assets/{path}" | "/v1/auth/status" | "/v1/auth/verify" | "/v1/browser/automation/runs" | "/v1/browser/automation/runs/{run_id}" | "/v1/browser/automation/runs/{run_id}/targets" | "/v1/browser/automation/runs/{run_id}/targets/{target_id}/can-close" | "/v1/browser/host/launch" | "/v1/browser/host/status" | "/v1/browser/policy/validate-url" | "/v1/db/status" | "/v1/documents/ocr" | "/v1/documents/status" | "/v1/documents/xlsx" | "/v1/files/list" | "/v1/files/page" | "/v1/files/page/move" | "/v1/git/commit" | "/v1/git/diff" | "/v1/git/log" | "/v1/git/status" | "/v1/pty/sessions" | "/v1/pty/sessions/{id}" | "/v1/pty/sessions/{id}/input" | "/v1/pty/sessions/{id}/output" | "/v1/pty/sessions/{id}/resize" | "/v1/rooms" | "/v1/scheduler/jobs" | "/v1/scheduler/jobs/{id}" | "/v1/scheduler/jobs/{id}/trigger" | "/v1/search" | "/v1/search/reindex" | "/v1/security/ssrf-check" | "/v1/system/info" | "/v1/tree";

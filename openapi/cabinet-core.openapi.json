@@ -1326,6 +1326,92 @@
         }
       }
     },
+    "/v1/browser/host/launch": {
+      "post": {
+        "tags": [],
+        "operationId": "browser_host_launch_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LaunchChromiumRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Launch or confirm the daemon-owned cabinet-chromium host browser (--remote-debugging-pipe only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChromiumHostStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "CABINET_CHROMIUM_PATH not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Chromium binary not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/browser/host/status": {
+      "get": {
+        "tags": [],
+        "operationId": "browser_host_status_v1",
+        "responses": {
+          "200": {
+            "description": "Status of the daemon-owned cabinet-chromium host browser process",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChromiumHostStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/browser/policy/validate-url": {
       "post": {
         "tags": [],
@@ -1381,6 +1467,140 @@
           },
           "401": {
             "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/documents/ocr": {
+      "post": {
+        "tags": [],
+        "operationId": "documents_ocr_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OcrRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Run native Vision OCR helper on a room-confined image or PDF",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OcrResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Path traversal rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "File not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/documents/status": {
+      "get": {
+        "tags": [],
+        "operationId": "documents_status_v1",
+        "responses": {
+          "200": {
+            "description": "Availability of native document sidecars (vision-ocr, xlsx-sidecar, genoffice)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentSidecarStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/documents/xlsx": {
+      "post": {
+        "tags": [],
+        "operationId": "documents_xlsx_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/XlsxSidecarRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Execute a structured command against the native Rust xlsx-sidecar binary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/XlsxSidecarResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Path traversal rejected",
             "content": {
               "application/json": {
                 "schema": {
@@ -3172,6 +3392,39 @@
           }
         }
       },
+      "ChromiumHostStatus": {
+        "type": "object",
+        "required": [
+          "running",
+          "profileDir",
+          "hostMode"
+        ],
+        "properties": {
+          "chromiumPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hostMode": {
+            "type": "boolean"
+          },
+          "pid": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "profileDir": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          }
+        }
+      },
       "ConversationDetail": {
         "type": "object",
         "required": [
@@ -3608,6 +3861,43 @@
           }
         }
       },
+      "DocumentSidecarStatus": {
+        "type": "object",
+        "required": [
+          "ocrAvailable",
+          "xlsxAvailable",
+          "genofficeAvailable"
+        ],
+        "properties": {
+          "genofficeAvailable": {
+            "type": "boolean"
+          },
+          "genofficeEntry": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ocrAvailable": {
+            "type": "boolean"
+          },
+          "ocrBinary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "xlsxAvailable": {
+            "type": "boolean"
+          },
+          "xlsxBinary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "ErrorClassification": {
         "type": "object",
         "required": [
@@ -3900,6 +4190,39 @@
           }
         }
       },
+      "LaunchChromiumRequest": {
+        "type": "object",
+        "properties": {
+          "height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "initialUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uiUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "width": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "MovePageRequest": {
         "type": "object",
         "required": [
@@ -3931,6 +4254,46 @@
           },
           "toPath": {
             "type": "string"
+          }
+        }
+      },
+      "OcrRequest": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional BCP-47 language hint (e.g. `en-US`)."
+          },
+          "path": {
+            "type": "string",
+            "description": "Virtual path to an image or PDF inside `CABINET_DATA_DIR`."
+          }
+        }
+      },
+      "OcrResponse": {
+        "type": "object",
+        "required": [
+          "path",
+          "text",
+          "tookMs"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "tookMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -5187,6 +5550,7 @@
           }
         }
       },
+      "Value": {},
       "WatcherStatus": {
         "type": "object",
         "required": [
@@ -5257,6 +5621,46 @@
           },
           "content": {
             "type": "string"
+          }
+        }
+      },
+      "XlsxSidecarRequest": {
+        "type": "object",
+        "required": [
+          "payload"
+        ],
+        "properties": {
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional virtual path to a `.xlsx` file inside `CABINET_DATA_DIR` (validated for path confinement)."
+          },
+          "payload": {
+            "$ref": "#/components/schemas/Value",
+            "description": "JSON command object piped to `xlsx-sidecar` stdin."
+          }
+        }
+      },
+      "XlsxSidecarResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "result",
+          "tookMs"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "result": {
+            "$ref": "#/components/schemas/Value"
+          },
+          "tookMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       }

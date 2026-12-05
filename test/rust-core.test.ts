@@ -113,6 +113,11 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
     assert.ok(spec.paths["/v1/agents/runs"]);
     assert.ok(spec.paths["/v1/agents/runs/{id}"]);
     assert.ok(spec.paths["/v1/agents/runs/{id}/cancel"]);
+    assert.ok(spec.paths["/v1/documents/status"]);
+    assert.ok(spec.paths["/v1/documents/ocr"]);
+    assert.ok(spec.paths["/v1/documents/xlsx"]);
+    assert.ok(spec.paths["/v1/browser/host/status"]);
+    assert.ok(spec.paths["/v1/browser/host/launch"]);
     assert.ok(spec.components.schemas.SearchResponse);
     assert.ok(spec.components.schemas.HealthResponse);
     assert.ok(spec.components.schemas.DbStatus);
@@ -132,6 +137,8 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
     assert.ok(spec.components.schemas.ConversationTurn);
     assert.ok(spec.components.schemas.ProviderInfo);
     assert.ok(spec.components.schemas.AgentRunInfo);
+    assert.ok(spec.components.schemas.DocumentSidecarStatus);
+    assert.ok(spec.components.schemas.ChromiumHostStatus);
   });
 
   it("runs health, auth, tree, search, page CRUD, SSRF, and live SSE/FSEvents end-to-end", async (t) => {
@@ -880,6 +887,16 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
       const allRuns = await client.listAgentRuns();
       assert.ok(allRuns.length >= 3);
 
+      // 20b. Document sidecars status + Chromium host status
+      const docStatus = await client.documentsStatus();
+      assert.equal(typeof docStatus.ocrAvailable, "boolean");
+      assert.equal(typeof docStatus.xlsxAvailable, "boolean");
+      assert.equal(typeof docStatus.genofficeAvailable, "boolean");
+
+      const hostStatus = await client.browserHostStatus();
+      assert.equal(hostStatus.running, false);
+      assert.ok(hostStatus.profileDir.length > 0);
+
       // 21. Native Rust supervisor resolves config and finds bundled cabinetd
       if (fs.existsSync(SUPERVISOR_BIN)) {
         const dryRunOut = execFileSync(SUPERVISOR_BIN, ["--dry-run-config"], {
@@ -1051,6 +1068,45 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
         method: "DELETE",
       });
       assert.equal(delPage.status, 200);
+
+      // Phase 9 SPA workspace routes: upload, canvas, user profile, skills, documents status
+      const uploadRes = await fetch(`${baseUrl}/api/upload/work/hello.txt`, {
+        method: "POST",
+        body: "uploaded-via-cabinetd",
+      });
+      assert.equal(uploadRes.status, 200);
+
+      const canvasPut = await fetch(`${baseUrl}/api/canvas?path=work/board.canvas`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nodes: [{ id: "n1", text: "Rust Core" }], edges: [] }),
+      });
+      assert.equal(canvasPut.status, 200);
+      const canvasGet = (await (
+        await fetch(`${baseUrl}/api/canvas?path=work/board.canvas`)
+      ).json()) as { nodes: Array<{ id: string }> };
+      assert.equal(canvasGet.nodes[0].id, "n1");
+
+      const profilePut = await fetch(`${baseUrl}/api/user/profile`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Olivier", role: "Founder" }),
+      });
+      assert.equal(profilePut.status, 200);
+      const profileGet = (await (
+        await fetch(`${baseUrl}/api/user/profile`)
+      ).json()) as { name: string };
+      assert.equal(profileGet.name, "Olivier");
+
+      const skillsRes = (await (
+        await fetch(`${baseUrl}/api/agents/skills`)
+      ).json()) as { skills: unknown[] };
+      assert.ok(Array.isArray(skillsRes.skills));
+
+      const docsStatusCompat = (await (
+        await fetch(`${baseUrl}/api/documents/status`)
+      ).json()) as { ocrAvailable: boolean };
+      assert.equal(typeof docsStatusCompat.ocrAvailable, "boolean");
     } finally {
       if (child && child.exitCode === null) {
         child.kill("SIGTERM");

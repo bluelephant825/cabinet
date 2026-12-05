@@ -9,6 +9,7 @@ import type {
   AuthVerifyRequest,
   AuthVerifyResponse,
   AutomationRunInfo,
+  ChromiumHostStatus,
   ConversationDetail,
   ConversationSummary,
   ConversationTurn,
@@ -19,14 +20,18 @@ import type {
   DeletePageResponse,
   DeleteRoomResponse,
   DirectoryListing,
+  DocumentSidecarStatus,
   GitCommitEntry,
   GitCommitRequest,
   GitCommitResponse,
   GitDiffResponse,
   GitStatusResponse,
   HealthResponse,
+  LaunchChromiumRequest,
   MovePageRequest,
   MovePageResponse,
+  OcrRequest,
+  OcrResponse,
   PageDocument,
   PersonaDetail,
   PersonaSummary,
@@ -55,6 +60,8 @@ import type {
   WritePageRequest,
   WritePageResponse,
   WritePersonaRequest,
+  XlsxSidecarRequest,
+  XlsxSidecarResponse,
 } from "./generated/types";
 
 export type * from "./generated/types";
@@ -619,6 +626,37 @@ export class CabinetCoreClient {
       `/v1/agents/runs/${encodeURIComponent(id)}/cancel`,
       { method: "POST" },
     );
+  }
+
+  documentsStatus(): Promise<DocumentSidecarStatus> {
+    return this.request<DocumentSidecarStatus>("/v1/documents/status");
+  }
+
+  runOcr(payload: OcrRequest): Promise<OcrResponse> {
+    return this.request<OcrResponse>("/v1/documents/ocr", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  runXlsxSidecar(payload: XlsxSidecarRequest): Promise<XlsxSidecarResponse> {
+    return this.request<XlsxSidecarResponse>("/v1/documents/xlsx", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  browserHostStatus(): Promise<ChromiumHostStatus> {
+    return this.request<ChromiumHostStatus>("/v1/browser/host/status");
+  }
+
+  launchBrowserHost(
+    payload: LaunchChromiumRequest = {},
+  ): Promise<ChromiumHostStatus> {
+    return this.request<ChromiumHostStatus>("/v1/browser/host/launch", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
   }
 
   /**

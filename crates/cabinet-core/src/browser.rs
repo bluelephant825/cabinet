@@ -1,4 +1,6 @@
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
@@ -259,6 +261,217 @@ impl AutomationRunRegistry {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChromiumHostStatus {
+    pub running: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chromium_path: Option<String>,
+    pub profile_dir: String,
+    pub host_mode: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchChromiumRequest {
+    #[serde(default)]
+    pub ui_url: Option<String>,
+    #[serde(default)]
+    pub initial_url: Option<String>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+}
+
+/// Build `cabinet-chromium` host-mode launch flags matching `server/browser/chromium-manager.ts`.
+/// Strictly uses `--remote-debugging-pipe` and NEVER exposes a TCP debug port.
+pub fn build_chromium_host_args(
+    profile_dir: &Path,
+    ui_url: Option<&str>,
+    width: u32,
+    height: u32,
+    initial_url: Option<&str>,
+) -> Vec<String> {
+    let w = width.clamp(640, 7680);
+    let h = height.clamp(480, 4320);
+    let mut args = vec![
+        format!("--user-data-dir={}", profile_dir.display()),
+        "--remote-debugging-pipe".into(),
+        "--enable-unsafe-extension-debugging".into(),
+        "--no-first-run".into(),
+        "--no-default-browser-check".into(),
+        "--disable-infobars".into(),
+        "--disable-features=Translate,MediaRouter".into(),
+        "--disable-sync".into(),
+        "--disable-background-networking".into(),
+        "--disable-blink-features=AutomationControlled".into(),
+        format!("--window-size={w},{h}"),
+    ];
+    if let Some(ui) = ui_url.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push(format!("--cabinet-ui-url={ui}"));
+    }
+    let tab = initial_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && validate_tab_url(s).is_ok())
+        .unwrap_or("about:blank");
+    args.push(tab.to_string());
+    args
+}
+
+struct ChromiumHostInner {
+    chromium_path: Option<PathBuf>,
+    profile_dir: PathBuf,
+    default_ui_url: Option<String>,
+    host_mode: bool,
+    exit_on_quit: bool,
+    child: Option<Child>,
+}
+
+#[derive(Clone)]
+pub struct ChromiumHostManager {
+    inner: Arc<Mutex<ChromiumHostInner>>,
+}
+
+impl ChromiumHostManager {
+    pub fn from_env(data_parent_dir: &Path) -> Self {
+        let chromium_path = std::env::var("CABINET_CHROMIUM_PATH")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let profile_dir = std::env::var("CABINET_USER_DATA")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(|d| PathBuf::from(d).join("Browser").join("Profile"))
+            .unwrap_or_else(|| data_parent_dir.join(".cabinet-state").join("browser-profile"));
+        let default_ui_url = std::env::var("CABINET_APP_ORIGIN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let host_mode = std::env::var("CABINET_BROWSER_HOST_MODE").as_deref() == Ok("1");
+        let exit_on_quit = std::env::var("CABINET_EXIT_ON_BROWSER_QUIT").as_deref() == Ok("1");
+
+        Self {
+            inner: Arc::new(Mutex::new(ChromiumHostInner {
+                chromium_path,
+                profile_dir,
+                default_ui_url,
+                host_mode,
+                exit_on_quit,
+                child: None,
+            })),
+        }
+    }
+
+    pub fn status(&self) -> ChromiumHostStatus {
+        let mut guard = self.inner.lock().unwrap();
+        let pid = if let Some(ref mut child) = guard.child {
+            match child.try_wait() {
+                Ok(None) => Some(child.id()),
+                _ => {
+                    guard.child = None;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        ChromiumHostStatus {
+            running: pid.is_some(),
+            pid,
+            chromium_path: guard
+                .chromium_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            profile_dir: guard.profile_dir.to_string_lossy().into_owned(),
+            host_mode: guard.host_mode,
+        }
+    }
+
+    pub fn launch(&self, req: LaunchChromiumRequest) -> CoreResult<ChromiumHostStatus> {
+        let mut guard = self.inner.lock().unwrap();
+        if let Some(ref mut child) = guard.child {
+            if matches!(child.try_wait(), Ok(None)) {
+                return Ok(ChromiumHostStatus {
+                    running: true,
+                    pid: Some(child.id()),
+                    chromium_path: guard
+                        .chromium_path
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().into_owned()),
+                    profile_dir: guard.profile_dir.to_string_lossy().into_owned(),
+                    host_mode: guard.host_mode,
+                });
+            }
+            guard.child = None;
+        }
+
+        let Some(bin) = guard.chromium_path.clone() else {
+            return Err(CoreError::InvalidPath(
+                "CABINET_CHROMIUM_PATH is not configured".into(),
+            ));
+        };
+        if !bin.is_file() {
+            return Err(CoreError::NotFound(format!(
+                "chromium binary not found at {}",
+                bin.display()
+            )));
+        }
+
+        let _ = std::fs::create_dir_all(&guard.profile_dir);
+        let ui_url = req
+            .ui_url
+            .as_deref()
+            .or(guard.default_ui_url.as_deref())
+            .filter(|_| guard.host_mode || req.ui_url.is_some());
+        let args = build_chromium_host_args(
+            &guard.profile_dir,
+            ui_url,
+            req.width.unwrap_or(1200),
+            req.height.unwrap_or(800),
+            req.initial_url.as_deref(),
+        );
+
+        let child = Command::new(&bin)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let pid = child.id();
+        guard.child = Some(child);
+
+        if guard.exit_on_quit {
+            let watcher = Arc::clone(&self.inner);
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let mut g = watcher.lock().unwrap();
+                let exited = match g.child.as_mut() {
+                    Some(c) => matches!(c.try_wait(), Ok(Some(_)) | Err(_)),
+                    None => true,
+                };
+                if exited {
+                    g.child = None;
+                    drop(g);
+                    std::process::exit(0);
+                }
+            });
+        }
+
+        Ok(ChromiumHostStatus {
+            running: true,
+            pid: Some(pid),
+            chromium_path: Some(bin.to_string_lossy().into_owned()),
+            profile_dir: guard.profile_dir.to_string_lossy().into_owned(),
+            host_mode: guard.host_mode,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,5 +517,21 @@ mod tests {
         assert!(reg.can_close_target("run-1", "tab-created").unwrap());
         assert!(!reg.can_close_target("run-1", "user-tab").unwrap());
         reg.release("run-1").unwrap();
+    }
+
+    #[test]
+    fn builds_chromium_host_args_without_tcp_debug_port() {
+        let args = build_chromium_host_args(
+            Path::new("/tmp/cabinet-profile"),
+            Some("http://127.0.0.1:4000"),
+            1440,
+            900,
+            Some("https://example.com"),
+        );
+        assert!(args.iter().any(|a| a == "--remote-debugging-pipe"));
+        assert!(args.iter().any(|a| a == "--cabinet-ui-url=http://127.0.0.1:4000"));
+        assert!(args.iter().any(|a| a == "--window-size=1440,900"));
+        assert!(args.iter().any(|a| a == "https://example.com"));
+        assert!(!args.iter().any(|a| a.starts_with("--remote-debugging-port")));
     }
 }
