@@ -173,6 +173,10 @@ pub fn router() -> Router<AppState> {
         )
         // Phase 9 workspace utilities: documents status, uploads, canvas, user profile, skills, history, public pages, telemetry
         .route("/api/documents/status", get(api_documents_status))
+        .route("/api/documents/events", get(api_agents_events_sse))
+        .route("/api/llm-wiki/reader", get(api_llm_wiki_reader))
+        .route("/api/llm-wiki/graph", get(api_llm_wiki_graph))
+        .route("/api/llm-wiki/workflow", get(api_llm_wiki_workflow))
         .route(
             "/api/upload/{*path}",
             post(api_upload_post).layer(DefaultBodyLimit::max(300 * 1024 * 1024)),
@@ -199,6 +203,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/system/update", get(api_system_update))
         .route("/api/telemetry", post(api_telemetry_noop))
+        .route("/api/{*rest}", axum::routing::any(api_not_found_json))
 }
 
 async fn api_health(State(state): State<AppState>) -> Json<JsonValue> {
@@ -1793,6 +1798,141 @@ async fn api_system_update(State(state): State<AppState>) -> Json<JsonValue> {
             "installKind": install_kind,
         }
     }))
+}
+
+#[derive(Debug, Deserialize)]
+struct LlmWikiReaderQuery {
+    path: Option<String>,
+    writable: Option<String>,
+}
+
+async fn api_llm_wiki_reader(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<LlmWikiReaderQuery>,
+) -> Result<Response, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    if q.writable.is_some() {
+        return Ok((
+            StatusCode::OK,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({ "writable": true })),
+        )
+            .into_response());
+    }
+
+    let req_path = q.path.unwrap_or_default();
+    let trimmed = req_path.trim().trim_matches('/');
+
+    // Return `{ kind: "ordinary" }` for all regular KB pages, folders, PDFs,
+    // notes, wiki pages, etc. so `<RawSourceBoundary>` renders the normal viewer/editor.
+    // For the `raw` root itself, if there are no managed captured sources, still
+    // treat as ordinary so users can browse raw files directly.
+    let _ = trimmed;
+    Ok((
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "kind": "ordinary" })),
+    )
+        .into_response())
+}
+
+#[derive(Debug, Deserialize)]
+struct LlmWikiGraphQuery {
+    path: Option<String>,
+    diagnostics: Option<String>,
+}
+
+async fn api_llm_wiki_graph(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<LlmWikiGraphQuery>,
+) -> Result<Response, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let manifest = read_cabinet_manifest_json(&state.config.data_dir);
+    let wiki_dir = manifest
+        .as_ref()
+        .and_then(|m| m.pointer("/llmWiki/paths/wiki"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("wiki");
+    let expected_graph_path = format!("{}/graph.json", wiki_dir.trim_matches('/'));
+    let requested = q
+        .path
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .trim_matches('/');
+    if !requested.is_empty() && requested != expected_graph_path {
+        return Ok((
+            StatusCode::NOT_FOUND,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({ "error": "Not a Wiki graph" })),
+        )
+            .into_response());
+    }
+    let fs_path = cabinet_core::path_policy::resolve_content_path(
+        &state.config.data_dir,
+        &expected_graph_path,
+    )?;
+    let Ok(raw) = fs::read_to_string(&fs_path) else {
+        return Ok((
+            StatusCode::NOT_FOUND,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({ "error": "No knowledge graph yet" })),
+        )
+            .into_response());
+    };
+    let graph: JsonValue = serde_json::from_str(&raw)
+        .map_err(|e| CoreError::Internal(format!("invalid wiki graph.json: {e}")))?;
+    if q.diagnostics.as_deref() == Some("1") {
+        return Ok((
+            StatusCode::OK,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({
+                "kind": "cabinet-wiki-graph-diagnostics",
+                "generatedAt": graph.get("generatedAt").cloned().unwrap_or(JsonValue::Null),
+                "stats": graph.get("stats").cloned().unwrap_or_else(|| json!({})),
+                "warnings": graph.get("warnings").cloned().unwrap_or_else(|| json!([])),
+                "diagnostics": {},
+            })),
+        )
+            .into_response());
+    }
+    Ok((
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(graph),
+    )
+        .into_response())
+}
+
+async fn api_llm_wiki_workflow(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let manifest = read_cabinet_manifest_json(&state.config.data_dir);
+    let llm_wiki = manifest
+        .as_ref()
+        .and_then(|m| m.get("llmWiki"))
+        .cloned()
+        .unwrap_or_else(|| json!({ "enabled": false }));
+    Ok(Json(json!({
+        "ok": true,
+        "config": llm_wiki,
+        "jobs": [],
+        "sources": [],
+    })))
+}
+
+async fn api_not_found_json(AxumPath(rest): AxumPath<String>) -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": format!("API route not found: /api/{rest}") })),
+    )
+        .into_response()
 }
 
 async fn api_telemetry_noop() -> Json<JsonValue> {
