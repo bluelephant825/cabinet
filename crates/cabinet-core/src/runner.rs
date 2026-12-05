@@ -121,8 +121,27 @@ pub fn find_executable_on_path(cmd: &str) -> Option<PathBuf> {
     if candidate.components().count() > 1 {
         return candidate.is_file().then(|| candidate.to_path_buf());
     }
-    let path_var = env::var_os("PATH")?;
-    for dir in env::split_paths(&path_var) {
+    let mut dirs: Vec<PathBuf> = env::var_os("PATH")
+        .map(|p| env::split_paths(&p).collect())
+        .unwrap_or_default();
+    #[cfg(not(windows))]
+    {
+        for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            let p = PathBuf::from(extra);
+            if !dirs.contains(&p) {
+                dirs.push(p);
+            }
+        }
+        if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+            for rel in [".local/bin", ".npm-global/bin", ".bun/bin", ".cargo/bin"] {
+                let p = home.join(rel);
+                if !dirs.contains(&p) {
+                    dirs.push(p);
+                }
+            }
+        }
+    }
+    for dir in dirs {
         let full = dir.join(cmd);
         if full.is_file() {
             return Some(full);

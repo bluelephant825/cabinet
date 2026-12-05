@@ -1090,13 +1090,14 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
       const profilePut = await fetch(`${baseUrl}/api/user/profile`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: "Olivier", role: "Founder" }),
+        body: JSON.stringify({ profile: { name: "Olivier", displayName: "Olivier", role: "Founder" } }),
       });
       assert.equal(profilePut.status, 200);
       const profileGet = (await (
         await fetch(`${baseUrl}/api/user/profile`)
-      ).json()) as { name: string };
-      assert.equal(profileGet.name, "Olivier");
+      ).json()) as { profile: { name: string; displayName: string } };
+      assert.equal(profileGet.profile.name, "Olivier");
+      assert.equal(profileGet.profile.displayName, "Olivier");
 
       const skillsRes = (await (
         await fetch(`${baseUrl}/api/agents/skills`)

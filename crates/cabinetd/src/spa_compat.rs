@@ -9,6 +9,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use chrono::Utc;
 use futures_util::stream::{self, Stream};
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, json};
@@ -121,17 +122,38 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/rooms/active", post(api_rooms_active))
         .route("/api/cabinets", get(api_cabinets_get))
+        .route("/api/cabinets/overview", get(api_cabinets_overview))
         // Git
         .route("/api/git/commit", get(api_git_status).post(api_git_commit))
+        .route("/api/git/pull", post(api_git_pull))
         .route("/api/git/log/{*path}", get(api_git_log_path))
         .route("/api/git/diff/{hash}", get(api_git_diff_hash))
         // Agents, Providers, Conversations & SSE Events
+        .route(
+            "/api/agents/config",
+            get(api_agents_config_get).post(api_agents_config_post),
+        )
+        .route(
+            "/api/agents/config/mcp-catalog",
+            get(api_agents_mcp_catalog),
+        )
         .route("/api/agents/providers", get(api_agents_providers))
         .route("/api/agents/providers/status", get(api_agents_providers))
         .route("/api/agents/personas", get(api_agents_personas))
+        .route("/api/agents/library", get(api_agents_library))
+        .route("/api/agents/channels", get(api_agents_channels))
+        .route("/api/agents/tasks", get(api_agents_tasks))
         .route(
             "/api/agents/conversations",
             get(api_agents_conversations_list).post(api_agents_conversations_create),
+        )
+        .route(
+            "/api/agents/conversations/events",
+            get(api_agents_events_sse),
+        )
+        .route(
+            "/api/agents/conversations/{id}/events",
+            get(api_agents_conversation_events_sse),
         )
         .route(
             "/api/agents/conversations/{id}",
@@ -159,14 +181,34 @@ pub fn router() -> Router<AppState> {
         .route("/api/agents/skills", get(api_agents_skills))
         .route("/api/history/activity", get(api_history_activity))
         .route("/api/pages/public", get(api_pages_public))
+        .route("/api/kb/pages/meta", post(api_kb_pages_meta))
+        .route("/api/registry", get(api_registry))
+        .route("/api/google-drive/mounts", get(api_google_drive_mounts))
+        .route("/api/google-drive/tree", get(api_google_drive_tree))
+        .route("/api/github/repo", get(api_github_repo))
+        .route("/api/system/cabinet-manifest", get(api_system_cabinet_manifest))
+        .route(
+            "/api/system/diagnostics",
+            get(api_system_diagnostics_get)
+                .patch(api_system_diagnostics_patch)
+                .delete(api_system_diagnostics_delete),
+        )
+        .route("/api/system/update", get(api_system_update))
         .route("/api/telemetry", post(api_telemetry_noop))
 }
 
-async fn api_health() -> Json<JsonValue> {
+async fn api_health(State(state): State<AppState>) -> Json<JsonValue> {
+    let install_kind = if cfg!(target_os = "windows") {
+        "chromium-windows"
+    } else {
+        "chromium-macos"
+    };
     Json(json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
         "core": "rust",
+        "installKind": install_kind,
+        "dataDir": state.config.data_dir.to_string_lossy(),
     }))
 }
 
@@ -713,8 +755,36 @@ async fn api_agents_providers(
     headers: HeaderMap,
 ) -> Result<Json<JsonValue>, ApiError> {
     require_browser_auth(&state, &headers)?;
-    let providers = detect_providers();
-    Ok(Json(json!({ "providers": providers })))
+    let raw = detect_providers();
+    let default_provider = raw
+        .iter()
+        .find(|p| p.installed)
+        .map(|p| p.id.clone())
+        .unwrap_or_else(|| "claude".to_string());
+    let providers: Vec<JsonValue> = raw
+        .into_iter()
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "name": p.display_name,
+                "command": p.command,
+                "binaryPath": p.resolved_path,
+                "available": p.installed,
+                "installed": p.installed,
+                "authenticated": p.installed,
+                "enabled": true,
+                "models": [],
+                "effortLevels": [],
+                "adapters": [],
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "providers": providers,
+        "defaultProvider": default_provider,
+        "defaultModel": JsonValue::Null,
+        "defaultEffort": JsonValue::Null,
+    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -723,6 +793,90 @@ struct CompatAgentQuery {
     cabinet: Option<String>,
     cabinet_path: Option<String>,
     include_other_rooms: Option<String>,
+}
+
+fn persona_to_frontend_json(p: &cabinet_core::agents::PersonaSummary) -> JsonValue {
+    let cab = p.cabinet.clone().unwrap_or_else(|| ".".into());
+    json!({
+        "slug": p.slug,
+        "name": p.title,
+        "title": p.title,
+        "emoji": "",
+        "role": p.role.clone().unwrap_or_default(),
+        "active": true,
+        "department": p.department,
+        "provider": p.provider,
+        "tags": p.tags,
+        "cabinet": p.cabinet,
+        "cabinetPath": cab,
+    })
+}
+
+fn conversation_summary_to_frontend_json(c: &cabinet_core::agents::ConversationSummary) -> JsonValue {
+    let agent_slug = c
+        .agent
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("assistant");
+    let started_at = c
+        .created_at
+        .clone()
+        .or_else(|| c.updated_at.clone())
+        .unwrap_or_else(|| Utc::now().to_rfc3339());
+    let cab = c.cabinet.clone().unwrap_or_else(|| ".".into());
+    json!({
+        "id": c.id,
+        "agentSlug": agent_slug,
+        "agent": agent_slug,
+        "cabinetPath": cab,
+        "cabinet": c.cabinet,
+        "title": c.title.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "Untitled task".into()),
+        "trigger": "manual",
+        "status": c.status.clone().unwrap_or_else(|| "completed".into()),
+        "startedAt": started_at,
+        "createdAt": c.created_at,
+        "updatedAt": c.updated_at,
+        "promptPath": "",
+        "transcriptPath": "",
+        "mentionedPaths": [],
+        "turnCount": c.turn_count,
+    })
+}
+
+fn conversation_detail_to_frontend_json(d: &cabinet_core::agents::ConversationDetail) -> JsonValue {
+    let mut val = serde_json::to_value(d).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        let agent_slug = d
+            .agent
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("assistant");
+        obj.insert("agentSlug".into(), json!(agent_slug));
+        obj.insert(
+            "cabinetPath".into(),
+            json!(d.cabinet.clone().unwrap_or_else(|| ".".into())),
+        );
+        obj.insert(
+            "startedAt".into(),
+            json!(
+                d.created_at
+                    .clone()
+                    .or_else(|| d.updated_at.clone())
+                    .unwrap_or_else(|| Utc::now().to_rfc3339())
+            ),
+        );
+        obj.entry("trigger".to_string())
+            .or_insert_with(|| json!("manual"));
+        obj.entry("status".to_string())
+            .or_insert_with(|| json!("completed"));
+        obj.entry("promptPath".to_string())
+            .or_insert_with(|| json!(""));
+        obj.entry("transcriptPath".to_string())
+            .or_insert_with(|| json!(""));
+        obj.entry("mentionedPaths".to_string())
+            .or_insert_with(|| json!([]));
+    }
+    val
 }
 
 async fn api_agents_personas(
@@ -734,7 +888,8 @@ async fn api_agents_personas(
     let cab = q.cabinet.as_deref().or(q.cabinet_path.as_deref());
     let include_other = is_truthy(q.include_other_rooms.as_deref()) || cab.is_none();
     let personas = list_personas(&state.config.data_dir, cab, include_other)?;
-    Ok(Json(json!({ "personas": personas })))
+    let mapped: Vec<JsonValue> = personas.iter().map(persona_to_frontend_json).collect();
+    Ok(Json(json!({ "personas": mapped })))
 }
 
 async fn api_agents_conversations_list(
@@ -750,7 +905,11 @@ async fn api_agents_conversations_list(
         include_other,
         q.limit.unwrap_or(200),
     )?;
-    Ok(Json(json!({ "conversations": conversations })))
+    let mapped: Vec<JsonValue> = conversations
+        .iter()
+        .map(conversation_summary_to_frontend_json)
+        .collect();
+    Ok(Json(json!({ "conversations": mapped })))
 }
 
 async fn api_agents_conversations_create(
@@ -763,7 +922,7 @@ async fn api_agents_conversations_create(
     state
         .events
         .publish("agents", "conversation:created", Some(detail.id.clone()));
-    Ok(Json(json!({ "conversation": detail })))
+    Ok(Json(json!({ "conversation": conversation_detail_to_frontend_json(&detail) })))
 }
 
 async fn api_agents_conversation_get(
@@ -774,7 +933,7 @@ async fn api_agents_conversation_get(
 ) -> Result<Json<JsonValue>, ApiError> {
     require_browser_auth(&state, &headers)?;
     let detail = get_conversation(&state.config.data_dir, &id, q.cabinet.as_deref())?;
-    Ok(Json(serde_json::to_value(detail).unwrap_or_else(|_| json!({}))))
+    Ok(Json(conversation_detail_to_frontend_json(&detail)))
 }
 
 async fn api_agents_conversation_patch(
@@ -788,7 +947,7 @@ async fn api_agents_conversation_patch(
     state
         .events
         .publish("agents", "conversation:updated", Some(detail.id.clone()));
-    Ok(Json(serde_json::to_value(detail).unwrap_or_else(|_| json!({}))))
+    Ok(Json(conversation_detail_to_frontend_json(&detail)))
 }
 
 async fn api_agents_conversation_delete(
@@ -930,21 +1089,85 @@ async fn api_canvas_put(
     Ok(Json(json!({ "ok": true, "path": res.path })))
 }
 
+fn read_json_file(path: &std::path::Path) -> Option<JsonValue> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<JsonValue>(&raw).ok())
+}
+
 async fn api_user_profile_get(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<JsonValue>, ApiError> {
     require_browser_auth(&state, &headers)?;
-    let path = state
+    let config_dir = state.config.data_dir.join(".agents").join(".config");
+    let user_file = config_dir.join("user.json");
+    let workspace_file = config_dir.join("workspace.json");
+    let company_file = config_dir.join("company.json");
+    let state_file = state
         .config
         .data_parent_dir
         .join(".cabinet-state")
         .join("user-profile.json");
-    let profile = fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<JsonValue>(&raw).ok())
-        .unwrap_or_else(|| json!({ "name": "User", "role": "" }));
-    Ok(Json(profile))
+
+    let workspace_json = read_json_file(&workspace_file);
+    let company_json = read_json_file(&company_file);
+    let workspace_fields = json!({
+        "workspaceName": workspace_json
+            .as_ref()
+            .and_then(|w| w.pointer("/cabinet/name"))
+            .and_then(|v| v.as_str())
+            .or_else(|| company_json.as_ref().and_then(|c| c.pointer("/company/name")).and_then(|v| v.as_str()))
+            .unwrap_or(""),
+        "description": workspace_json
+            .as_ref()
+            .and_then(|w| w.pointer("/cabinet/description"))
+            .and_then(|v| v.as_str())
+            .or_else(|| company_json.as_ref().and_then(|c| c.pointer("/company/description")).and_then(|v| v.as_str()))
+            .unwrap_or(""),
+        "teamSize": workspace_json
+            .as_ref()
+            .and_then(|w| w.pointer("/cabinet/size"))
+            .and_then(|v| v.as_str())
+            .or_else(|| company_json.as_ref().and_then(|c| c.pointer("/company/teamSize")).and_then(|v| v.as_str()))
+            .unwrap_or(""),
+        "homeName": workspace_json
+            .as_ref()
+            .and_then(|w| w.pointer("/home/name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+    });
+
+    let profile = if let Some(u) = read_json_file(&user_file).filter(|v| v.is_object()) {
+        u
+    } else if let Some(stored) = read_json_file(&state_file) {
+        if let Some(p) = stored.get("profile").filter(|v| v.is_object()) {
+            p.clone()
+        } else if stored.is_object() {
+            stored
+        } else {
+            json!({ "name": "You", "displayName": "", "role": "", "avatar": "" })
+        }
+    } else {
+        let inferred = workspace_json
+            .as_ref()
+            .and_then(|w| w.pointer("/home/name"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().trim_end_matches("'s Home").trim_end_matches("’s Home").trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("You");
+        json!({
+            "name": inferred,
+            "displayName": "",
+            "role": "",
+            "avatar": "",
+        })
+    };
+
+    Ok(Json(json!({
+        "profile": profile,
+        "workspace": workspace_fields,
+    })))
 }
 
 async fn api_user_profile_put(
@@ -953,15 +1176,69 @@ async fn api_user_profile_put(
     Json(payload): Json<JsonValue>,
 ) -> Result<Json<JsonValue>, ApiError> {
     require_browser_auth(&state, &headers)?;
-    let state_dir = state.config.data_parent_dir.join(".cabinet-state");
-    fs::create_dir_all(&state_dir).map_err(CoreError::Io)?;
-    let target = state_dir.join("user-profile.json");
-    let serialized = serde_json::to_string_pretty(&payload)
+    let config_dir = state.config.data_dir.join(".agents").join(".config");
+    fs::create_dir_all(&config_dir).map_err(CoreError::Io)?;
+    let user_file = config_dir.join("user.json");
+    let existing_profile = read_json_file(&user_file)
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+
+    let mut profile = existing_profile;
+    if let Some(p_patch) = payload.get("profile").and_then(|v| v.as_object()) {
+        for (k, v) in p_patch {
+            profile.insert(k.clone(), v.clone());
+        }
+    } else if payload.get("workspace").is_none() {
+        if let Some(obj) = payload.as_object() {
+            for (k, v) in obj {
+                profile.insert(k.clone(), v.clone());
+            }
+        }
+    }
+
+    let profile_val = JsonValue::Object(profile);
+    let serialized = serde_json::to_string_pretty(&profile_val)
         .map_err(|e| CoreError::Internal(format!("user profile json failed: {e}")))?;
-    let tmp = state_dir.join(format!("user-profile.json.tmp-{}", std::process::id()));
+    let tmp = config_dir.join(format!("user.json.tmp-{}", std::process::id()));
     fs::write(&tmp, serialized.as_bytes()).map_err(CoreError::Io)?;
-    fs::rename(&tmp, &target).map_err(CoreError::Io)?;
-    Ok(Json(json!({ "ok": true, "profile": payload })))
+    fs::rename(&tmp, &user_file).map_err(CoreError::Io)?;
+
+    if let Some(w_patch) = payload.get("workspace").and_then(|v| v.as_object()) {
+        let workspace_file = config_dir.join("workspace.json");
+        let mut ws = read_json_file(&workspace_file)
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        ws.insert("exists".into(), json!(true));
+        if let Some(home_name) = w_patch.get("homeName") {
+            let mut home = ws
+                .get("home")
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            home.insert("name".into(), home_name.clone());
+            ws.insert("home".into(), JsonValue::Object(home));
+        }
+        let mut cab = ws
+            .get("cabinet")
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        if let Some(v) = w_patch.get("workspaceName") {
+            cab.insert("name".into(), v.clone());
+        }
+        if let Some(v) = w_patch.get("description") {
+            cab.insert("description".into(), v.clone());
+        }
+        if let Some(v) = w_patch.get("teamSize") {
+            cab.insert("size".into(), v.clone());
+        }
+        ws.insert("cabinet".into(), JsonValue::Object(cab));
+        let ws_ser = serde_json::to_string_pretty(&JsonValue::Object(ws))
+            .map_err(|e| CoreError::Internal(format!("workspace json failed: {e}")))?;
+        let ws_tmp = config_dir.join(format!("workspace.json.tmp-{}", std::process::id()));
+        fs::write(&ws_tmp, ws_ser.as_bytes()).map_err(CoreError::Io)?;
+        fs::rename(&ws_tmp, &workspace_file).map_err(CoreError::Io)?;
+    }
+
+    api_user_profile_get(State(state), headers).await
 }
 
 async fn api_agents_skills(
@@ -1026,6 +1303,452 @@ async fn api_pages_public(
     let mut pages = Vec::new();
     collect_public_pages(&tree, &mut pages);
     Ok(Json(json!({ "pages": pages })))
+}
+
+async fn api_agents_conversation_events_sse(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(_id): AxumPath<String>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    api_agents_events_sse(State(state), headers).await
+}
+
+async fn api_agents_config_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let config_dir = state.config.data_dir.join(".agents").join(".config");
+    let workspace_file = config_dir.join("workspace.json");
+    if let Some(JsonValue::Object(mut obj)) = read_json_file(&workspace_file) {
+        obj.insert("exists".into(), json!(true));
+        return Ok(Json(JsonValue::Object(obj)));
+    }
+    let company_file = config_dir.join("company.json");
+    if let Some(company) = read_json_file(&company_file) {
+        let company_data = company
+            .get("company")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let name = company_data
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("My Cabinet");
+        let desc = company_data
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let size = company_data
+            .get("teamSize")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        return Ok(Json(json!({
+            "exists": true,
+            "version": 1,
+            "home": { "name": "Home" },
+            "room": { "id": "office-01", "type": "office", "name": "The Office" },
+            "cabinet": {
+                "name": name,
+                "description": desc,
+                "size": size,
+            },
+            "setupDate": company.get("setupDate").cloned().unwrap_or(JsonValue::Null),
+            "company": company_data,
+        })));
+    }
+    Ok(Json(json!({ "exists": false })))
+}
+
+async fn api_agents_config_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<JsonValue>,
+) -> Result<(StatusCode, Json<JsonValue>), ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let config_dir = state.config.data_dir.join(".agents").join(".config");
+    fs::create_dir_all(&config_dir).map_err(CoreError::Io)?;
+    let company_file = config_dir.join("company.json");
+    let serialized = serde_json::to_string_pretty(&body)
+        .map_err(|e| CoreError::Internal(format!("company config json failed: {e}")))?;
+    fs::write(&company_file, serialized.as_bytes()).map_err(CoreError::Io)?;
+    Ok((StatusCode::CREATED, Json(json!({ "ok": true }))))
+}
+
+async fn api_agents_mcp_catalog(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({
+        "deploymentMode": "local",
+        "providers": [],
+        "selectedEnvironments": [],
+        "defaultProvider": null,
+        "approved": [],
+        "builtins": [],
+    })))
+}
+
+async fn api_agents_library(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({ "templates": [] })))
+}
+
+#[derive(Debug, Deserialize)]
+struct ChannelsQuery {
+    channels: Option<String>,
+}
+
+async fn api_agents_channels(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ChannelsQuery>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    if is_truthy(q.channels.as_deref()) {
+        return Ok(Json(json!({
+            "channels": ["general", "marketing", "alerts"],
+        })));
+    }
+    Ok(Json(json!({ "messages": [] })))
+}
+
+async fn api_agents_tasks(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({ "tasks": [] })))
+}
+
+#[derive(Debug, Deserialize)]
+struct PageMetaRequest {
+    paths: Option<Vec<String>>,
+}
+
+fn infer_page_type(vpath: &str) -> &'static str {
+    let lower = vpath.to_ascii_lowercase();
+    if lower.ends_with(".pdf") {
+        "pdf"
+    } else if lower.ends_with(".xlsx") || lower.ends_with(".xls") || lower.ends_with(".csv") {
+        "spreadsheet"
+    } else if lower.ends_with(".docx") || lower.ends_with(".doc") {
+        "document"
+    } else if lower.ends_with(".pptx") || lower.ends_with(".ppt") {
+        "presentation"
+    } else if lower.ends_with(".canvas") {
+        "canvas"
+    } else {
+        "markdown"
+    }
+}
+
+fn page_basename(vpath: &str) -> String {
+    let cleaned = vpath
+        .trim_end_matches("/index.md")
+        .trim_end_matches(".md");
+    cleaned
+        .rsplit('/')
+        .find(|s| !s.is_empty())
+        .unwrap_or(vpath)
+        .to_string()
+}
+
+async fn api_kb_pages_meta(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<PageMetaRequest>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let mut entries = Vec::new();
+    for p in body.paths.unwrap_or_default() {
+        let trimmed = p.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let title = read_page_data_json(&state.config.data_dir, trimmed)
+            .ok()
+            .and_then(|page| {
+                page.pointer("/frontmatter/title")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+            })
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| page_basename(trimmed));
+        entries.push(json!({
+            "path": trimmed,
+            "title": title,
+            "type": infer_page_type(trimmed),
+        }));
+    }
+    Ok(Json(json!({ "entries": entries })))
+}
+
+async fn api_registry(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({ "templates": [] })))
+}
+
+#[derive(Debug, Deserialize)]
+struct CabinetOverviewQuery {
+    path: Option<String>,
+    visibility: Option<String>,
+}
+
+async fn api_cabinets_overview(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<CabinetOverviewQuery>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let raw_path = q.path.as_deref().unwrap_or(".").trim();
+    let cabinet_path = if raw_path.is_empty() { "." } else { raw_path };
+    let visibility = q.visibility.as_deref().unwrap_or("own");
+    let rooms_resp = list_rooms(&state.config.data_dir, &state.config.data_parent_dir)?;
+
+    let cabinet_name = if cabinet_path == "." {
+        "Home".to_string()
+    } else {
+        rooms_resp
+            .rooms
+            .iter()
+            .find(|r| r.path == cabinet_path)
+            .map(|r| r.name.clone())
+            .unwrap_or_else(|| cabinet_path.rsplit('/').next().unwrap_or(cabinet_path).to_string())
+    };
+
+    let children: Vec<JsonValue> = if cabinet_path == "." {
+        rooms_resp
+            .rooms
+            .iter()
+            .map(|r| {
+                json!({
+                    "id": r.path,
+                    "name": r.name,
+                    "kind": "room",
+                    "path": r.path,
+                    "cabinetDepth": 1,
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let self_ref = json!({
+        "name": cabinet_name,
+        "path": cabinet_path,
+        "cabinetDepth": 0,
+    });
+    let mut visible_cabinets = vec![self_ref];
+    if visibility != "own" {
+        visible_cabinets.extend(children.iter().cloned());
+    }
+
+    let cab_filter = if cabinet_path == "." {
+        None
+    } else {
+        Some(cabinet_path)
+    };
+    let include_other = visibility != "own" || cab_filter.is_none();
+    let personas = list_personas(&state.config.data_dir, cab_filter, include_other)?;
+    let agents: Vec<JsonValue> = personas
+        .iter()
+        .map(|p| {
+            let p_cab = p.cabinet.clone().unwrap_or_else(|| cabinet_path.to_string());
+            let p_cab_name = rooms_resp
+                .rooms
+                .iter()
+                .find(|r| r.path == p_cab)
+                .map(|r| r.name.clone())
+                .unwrap_or_else(|| cabinet_name.clone());
+            let inherited = p_cab != cabinet_path;
+            json!({
+                "scopedId": format!("{p_cab}::{}", p.slug),
+                "name": p.title,
+                "slug": p.slug,
+                "emoji": "",
+                "role": p.role.clone().unwrap_or_default(),
+                "active": true,
+                "department": p.department,
+                "jobCount": 0,
+                "taskCount": 0,
+                "runningCount": 0,
+                "cabinetPath": p_cab,
+                "cabinetName": p_cab_name,
+                "cabinetDepth": if inherited { 1 } else { 0 },
+                "inherited": inherited,
+                "scope": "cabinet",
+            })
+        })
+        .collect();
+
+    let jobs: Vec<JsonValue> = state
+        .scheduler
+        .list()
+        .into_iter()
+        .map(|j| {
+            let j_cab = j.cabinet.clone().unwrap_or_else(|| cabinet_path.to_string());
+            json!({
+                "scopedId": format!("{j_cab}::{}", j.id),
+                "id": j.id,
+                "name": j.id,
+                "ownerAgent": j.agent,
+                "enabled": j.enabled,
+                "schedule": j.cron,
+                "prompt": j.prompt,
+                "cabinetPath": j_cab,
+                "cabinetName": cabinet_name,
+                "cabinetDepth": 0,
+                "inherited": j_cab != cabinet_path,
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "cabinet": {
+            "name": cabinet_name,
+            "path": cabinet_path,
+            "kind": "cabinet",
+        },
+        "parent": JsonValue::Null,
+        "children": children,
+        "visibleCabinets": visible_cabinets,
+        "visibilityMode": visibility,
+        "agents": agents,
+        "jobs": jobs,
+    })))
+}
+
+async fn api_git_pull(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({
+        "pulled": false,
+        "summary": "Local workspace",
+    })))
+}
+
+async fn api_google_drive_mounts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({ "mounts": [] })))
+}
+
+async fn api_google_drive_tree(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({ "sections": [] })))
+}
+
+async fn api_system_cabinet_manifest(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let manifest_path = state.config.data_dir.join(".cabinet");
+    if manifest_path.is_file() {
+        let raw = fs::read_to_string(&manifest_path).unwrap_or_default();
+        return Ok(Json(json!({
+            "exists": true,
+            "manifest": { "raw": raw },
+        })));
+    }
+    Ok(Json(json!({ "exists": false })))
+}
+
+async fn api_system_diagnostics_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({
+        "ok": true,
+        "logLevel": "info",
+        "crashMarker": JsonValue::Null,
+        "files": [],
+        "sizes": {
+            "logsBytes": 0,
+            "gitBytes": 0,
+        }
+    })))
+}
+
+async fn api_system_diagnostics_patch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({ "ok": true, "logLevel": "info" })))
+}
+
+async fn api_system_diagnostics_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn api_github_repo() -> Json<JsonValue> {
+    Json(json!({
+        "stars": null,
+        "url": "https://github.com/bluelephant825/cabinet",
+    }))
+}
+
+async fn api_system_update(State(state): State<AppState>) -> Json<JsonValue> {
+    let version = env!("CARGO_PKG_VERSION");
+    let tag = format!("v{version}");
+    let install_kind = if cfg!(target_os = "windows") {
+        "chromium-windows"
+    } else {
+        "chromium-macos"
+    };
+    let release_notes_url = format!("https://github.com/bluelephant825/cabinet/releases/tag/{tag}");
+    let manifest = json!({
+        "manifestVersion": 1,
+        "version": version,
+        "channel": "stable",
+        "releaseDate": "2026-12-05T00:00:00Z",
+        "gitTag": tag,
+        "repositoryUrl": "https://github.com/bluelephant825/cabinet",
+        "releaseNotesUrl": release_notes_url,
+        "sourceTarballUrl": format!("https://github.com/bluelephant825/cabinet/archive/refs/tags/{tag}.tar.gz"),
+    });
+    let backup_root = state.config.data_parent_dir.join("backups");
+    Json(json!({
+        "current": manifest,
+        "latest": manifest,
+        "manifestUrl": "",
+        "installKind": install_kind,
+        "managed": false,
+        "updateAvailable": false,
+        "canApplyUpdate": false,
+        "dirtyAppFiles": [],
+        "dataDir": state.config.data_dir.to_string_lossy(),
+        "projectRoot": state.config.data_parent_dir.to_string_lossy(),
+        "backupRoot": backup_root.to_string_lossy(),
+        "instructions": ["You already have the latest Cabinet release this install can see."],
+        "latestReleaseNotesUrl": release_notes_url,
+        "updateStatus": {
+            "state": "idle",
+            "currentVersion": version,
+            "installKind": install_kind,
+        }
+    }))
 }
 
 async fn api_telemetry_noop() -> Json<JsonValue> {
