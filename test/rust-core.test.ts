@@ -1056,13 +1056,20 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
       const saveBm = await fetch(`${baseUrl}/api/browser/bookmarks`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ bookmarks: [{ title: "Cabinet", url: "https://runcabinet.com" }] }),
+        body: JSON.stringify({
+          action: "addBookmark",
+          name: "Cabinet",
+          url: "https://runcabinet.com",
+        }),
       });
       assert.equal(saveBm.status, 200);
       const getBm = (await (await fetch(`${baseUrl}/api/browser/bookmarks`)).json()) as {
-        bookmarks: Array<{ title: string }>;
+        version: number;
+        roots: { bookmark_bar: { children: Array<{ id: string; name: string; url: string }> } };
       };
-      assert.equal(getBm.bookmarks[0].title, "Cabinet");
+      assert.equal(getBm.version, 1);
+      assert.equal(getBm.roots.bookmark_bar.children[0]?.name, "Cabinet");
+      assert.equal(getBm.roots.bookmark_bar.children[0]?.url, "https://runcabinet.com");
 
       const delPage = await fetch(`${baseUrl}/api/pages/work/roadmap-v2`, {
         method: "DELETE",

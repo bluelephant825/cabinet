@@ -179,11 +179,16 @@ pub fn router() -> Router<AppState> {
                 .delete(api_agents_conversation_delete),
         )
         .route("/api/agents/events", get(api_agents_events_sse))
-        // Browser Bookmarks
+        // Browser Bookmarks & helpers
         .route(
             "/api/browser/bookmarks",
-            get(api_browser_bookmarks_get).post(api_browser_bookmarks_post),
+            get(api_browser_bookmarks_get)
+                .post(api_browser_bookmarks_post)
+                .patch(api_browser_bookmarks_patch)
+                .delete(api_browser_bookmarks_delete),
         )
+        .route("/api/browser/frame-check", get(api_browser_frame_check))
+        .route("/api/browser/tabs", get(api_browser_tabs_get))
         // Phase 9 workspace utilities: documents status, uploads, canvas, user profile, skills, history, public pages, telemetry
         .route("/api/documents/status", get(api_documents_status))
         .route("/api/documents/events", get(api_agents_events_sse))
@@ -1619,21 +1624,358 @@ async fn api_agents_events_sse(
     ))
 }
 
+const CHROME_EPOCH_OFFSET_US: u128 = 11_644_473_600_000_000;
+
+fn chrome_now_string() -> String {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    (ms.saturating_mul(1000).saturating_add(CHROME_EPOCH_OFFSET_US)).to_string()
+}
+
+fn normalize_bookmark_tags(value: Option<&JsonValue>) -> Vec<String> {
+    value
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn normalize_bookmark_url(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return "about:blank".to_string();
+    }
+    let has_scheme = trimmed.find(':').is_some_and(|idx| {
+        idx > 0
+            && trimmed[..idx]
+                .chars()
+                .enumerate()
+                .all(|(i, c)| {
+                    if i == 0 {
+                        c.is_ascii_alphabetic()
+                    } else {
+                        c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')
+                    }
+                })
+    });
+    if has_scheme || trimmed.starts_with("//") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    }
+}
+
+fn sanitize_bookmark_node(input: &JsonValue) -> Option<JsonValue> {
+    let obj = input.as_object()?;
+    let node_type = obj.get("type")?.as_str()?;
+    let id = obj.get("id")?.as_str()?.to_string();
+    let name = obj.get("name")?.as_str()?.to_string();
+    let now = chrome_now_string();
+    match node_type {
+        "url" => {
+            let url = obj.get("url")?.as_str()?.to_string();
+            let date_added = obj
+                .get("date_added")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or(now);
+            let date_last_used = obj
+                .get("date_last_used")
+                .and_then(|v| v.as_str())
+                .unwrap_or("0")
+                .to_string();
+            let tags = normalize_bookmark_tags(obj.get("tags"));
+            let mut out = json!({
+                "id": id,
+                "name": name,
+                "type": "url",
+                "url": if url.is_empty() { "about:blank".to_string() } else { url },
+                "date_added": date_added,
+                "date_last_used": date_last_used,
+                "tags": tags,
+            });
+            if let Some(meta) = obj.get("meta_info").filter(|v| v.is_object()) {
+                out["meta_info"] = meta.clone();
+            }
+            Some(out)
+        }
+        "folder" => {
+            let children: Vec<JsonValue> = obj
+                .get("children")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(sanitize_bookmark_node).collect())
+                .unwrap_or_default();
+            let date_added = obj
+                .get("date_added")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| now.clone());
+            let date_modified = obj
+                .get("date_modified")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or(now);
+            Some(json!({
+                "id": id,
+                "name": name,
+                "type": "folder",
+                "date_added": date_added,
+                "date_modified": date_modified,
+                "children": children,
+            }))
+        }
+        _ => None,
+    }
+}
+
+fn sanitize_bookmark_root(input: Option<&JsonValue>, fallback_name: &str, fallback_id: &str) -> JsonValue {
+    if let Some(node) = input.and_then(sanitize_bookmark_node) {
+        if node.get("type").and_then(|v| v.as_str()) == Some("folder") {
+            return node;
+        }
+    }
+    let now = chrome_now_string();
+    json!({
+        "id": fallback_id,
+        "name": fallback_name,
+        "type": "folder",
+        "date_added": now,
+        "date_modified": now,
+        "children": [],
+    })
+}
+
+fn compute_bookmarks_checksum(roots: &JsonValue) -> String {
+    let payload = json!({ "roots": roots, "version": 1 });
+    let bytes = serde_json::to_vec(&payload).unwrap_or_default();
+    sha256_hex(&bytes)[..40].to_string()
+}
+
+fn sanitize_bookmark_file(raw: Option<&JsonValue>) -> JsonValue {
+    let roots_obj = raw.and_then(|v| v.get("roots"));
+    let roots = json!({
+        "bookmark_bar": sanitize_bookmark_root(
+            roots_obj.and_then(|r| r.get("bookmark_bar")),
+            "Bookmarks bar",
+            "1",
+        ),
+        "other": sanitize_bookmark_root(
+            roots_obj.and_then(|r| r.get("other")),
+            "Other bookmarks",
+            "2",
+        ),
+    });
+    let checksum = compute_bookmarks_checksum(&roots);
+    json!({
+        "checksum": checksum,
+        "roots": roots,
+        "version": 1,
+    })
+}
+
+fn bookmarks_file_path(state: &AppState) -> std::path::PathBuf {
+    state.config.data_parent_dir.join("bookmarks.json")
+}
+
+fn read_bookmarks_file(state: &AppState) -> JsonValue {
+    let primary = bookmarks_file_path(state);
+    if let Some(raw) = read_json_file(&primary) {
+        return sanitize_bookmark_file(Some(&raw));
+    }
+    sanitize_bookmark_file(None)
+}
+
+fn write_bookmarks_file(state: &AppState, bookmarks: &mut JsonValue) -> Result<(), ApiError> {
+    if let Some(roots) = bookmarks.get("roots").cloned() {
+        bookmarks["checksum"] = json!(compute_bookmarks_checksum(&roots));
+        bookmarks["version"] = json!(1);
+    }
+    let target = bookmarks_file_path(state);
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(CoreError::Io)?;
+    }
+    let mut serialized = serde_json::to_string_pretty(bookmarks)
+        .map_err(|e| CoreError::Internal(format!("bookmarks json failed: {e}")))?;
+    serialized.push('\n');
+    let tmp = target.with_extension(format!("json.tmp-{}", std::process::id()));
+    fs::write(&tmp, serialized.as_bytes()).map_err(CoreError::Io)?;
+    fs::rename(&tmp, &target).map_err(CoreError::Io)?;
+    Ok(())
+}
+
+fn collect_max_bookmark_id(node: &JsonValue, max_id: &mut u64) {
+    if let Some(id_num) = node
+        .get("id")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        if id_num > *max_id {
+            *max_id = id_num;
+        }
+    }
+    if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
+        for child in children {
+            collect_max_bookmark_id(child, max_id);
+        }
+    }
+}
+
+fn next_bookmark_id(bookmarks: &JsonValue) -> String {
+    let mut max_id = 0u64;
+    if let Some(bar) = bookmarks.pointer("/roots/bookmark_bar") {
+        collect_max_bookmark_id(bar, &mut max_id);
+    }
+    if let Some(other) = bookmarks.pointer("/roots/other") {
+        collect_max_bookmark_id(other, &mut max_id);
+    }
+    (max_id + 1).to_string()
+}
+
+fn find_folder_mut<'a>(folder: &'a mut JsonValue, folder_id: &str) -> Option<&'a mut JsonValue> {
+    if folder.get("type").and_then(|v| v.as_str()) != Some("folder") {
+        return None;
+    }
+    if folder.get("id").and_then(|v| v.as_str()) == Some(folder_id) {
+        return Some(folder);
+    }
+    if let Some(children) = folder.get_mut("children").and_then(|v| v.as_array_mut()) {
+        for child in children.iter_mut() {
+            if let Some(found) = find_folder_mut(child, folder_id) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn push_into_bookmark_folder(
+    bookmarks: &mut JsonValue,
+    parent_id: Option<&str>,
+    node: JsonValue,
+    now: &str,
+) {
+    if let Some(pid) = parent_id {
+        if let Some(bar) = bookmarks.pointer_mut("/roots/bookmark_bar") {
+            if let Some(folder) = find_folder_mut(bar, pid) {
+                if let Some(arr) = folder.get_mut("children").and_then(|v| v.as_array_mut()) {
+                    arr.push(node);
+                    folder["date_modified"] = json!(now);
+                    return;
+                }
+            }
+        }
+        if let Some(other) = bookmarks.pointer_mut("/roots/other") {
+            if let Some(folder) = find_folder_mut(other, pid) {
+                if let Some(arr) = folder.get_mut("children").and_then(|v| v.as_array_mut()) {
+                    arr.push(node);
+                    folder["date_modified"] = json!(now);
+                    return;
+                }
+            }
+        }
+    }
+    if let Some(bar) = bookmarks.pointer_mut("/roots/bookmark_bar") {
+        if let Some(arr) = bar.get_mut("children").and_then(|v| v.as_array_mut()) {
+            arr.push(node);
+            bar["date_modified"] = json!(now);
+        }
+    }
+}
+
+fn remove_bookmark_node(folder: &mut JsonValue, node_id: &str, now: &str) -> Option<(JsonValue, String)> {
+    let folder_id = folder
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let children = folder.get_mut("children")?.as_array_mut()?;
+    if let Some(idx) = children
+        .iter()
+        .position(|c| c.get("id").and_then(|v| v.as_str()) == Some(node_id))
+    {
+        let removed = children.remove(idx);
+        folder["date_modified"] = json!(now);
+        return Some((removed, folder_id));
+    }
+    for child in children.iter_mut() {
+        if child.get("type").and_then(|v| v.as_str()) == Some("folder") {
+            if let Some(res) = remove_bookmark_node(child, node_id, now) {
+                return Some(res);
+            }
+        }
+    }
+    None
+}
+
+fn mark_bookmark_used(folder: &mut JsonValue, node_id: &str, now: &str) -> bool {
+    let Some(children) = folder.get_mut("children").and_then(|v| v.as_array_mut()) else {
+        return false;
+    };
+    for child in children.iter_mut() {
+        if child.get("id").and_then(|v| v.as_str()) == Some(node_id)
+            && child.get("type").and_then(|v| v.as_str()) == Some("url")
+        {
+            child["date_last_used"] = json!(now);
+            folder["date_modified"] = json!(now);
+            return true;
+        }
+        if child.get("type").and_then(|v| v.as_str()) == Some("folder")
+            && mark_bookmark_used(child, node_id, now)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn patch_bookmark_in_place(
+    folder: &mut JsonValue,
+    node_id: &str,
+    name: Option<&str>,
+    url: Option<&str>,
+    tags: Option<Vec<String>>,
+    now: &str,
+) -> bool {
+    let Some(children) = folder.get_mut("children").and_then(|v| v.as_array_mut()) else {
+        return false;
+    };
+    for child in children.iter_mut() {
+        if child.get("id").and_then(|v| v.as_str()) == Some(node_id) {
+            if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+                child["name"] = json!(n);
+            }
+            if child.get("type").and_then(|v| v.as_str()) == Some("url") {
+                if let Some(u) = url {
+                    child["url"] = json!(normalize_bookmark_url(u));
+                }
+                if let Some(t) = tags {
+                    child["tags"] = json!(t);
+                }
+            }
+            folder["date_modified"] = json!(now);
+            return true;
+        }
+        if child.get("type").and_then(|v| v.as_str()) == Some("folder")
+            && patch_bookmark_in_place(child, node_id, name, url, tags.clone(), now)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 async fn api_browser_bookmarks_get(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<JsonValue>, ApiError> {
     require_browser_auth(&state, &headers)?;
-    let path = state
-        .config
-        .data_parent_dir
-        .join(".cabinet-state")
-        .join("bookmarks.json");
-    let bookmarks = fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<JsonValue>(&raw).ok())
-        .unwrap_or_else(|| json!([]));
-    Ok(Json(json!({ "bookmarks": bookmarks })))
+    Ok(Json(read_bookmarks_file(&state)))
 }
 
 async fn api_browser_bookmarks_post(
@@ -1642,19 +1984,175 @@ async fn api_browser_bookmarks_post(
     Json(payload): Json<JsonValue>,
 ) -> Result<Json<JsonValue>, ApiError> {
     require_browser_auth(&state, &headers)?;
-    let state_dir = state.config.data_parent_dir.join(".cabinet-state");
-    fs::create_dir_all(&state_dir).map_err(CoreError::Io)?;
-    let target = state_dir.join("bookmarks.json");
-    let data = payload
-        .get("bookmarks")
-        .cloned()
-        .unwrap_or(payload);
-    let serialized = serde_json::to_string_pretty(&data)
-        .map_err(|e| CoreError::Internal(format!("bookmarks json failed: {e}")))?;
-    let tmp_path = state_dir.join(format!("bookmarks.json.tmp-{}", std::process::id()));
-    fs::write(&tmp_path, serialized.as_bytes()).map_err(CoreError::Io)?;
-    fs::rename(&tmp_path, &target).map_err(CoreError::Io)?;
-    Ok(Json(json!({ "ok": true, "bookmarks": data })))
+    let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    let now = chrome_now_string();
+    let mut bookmarks = read_bookmarks_file(&state);
+
+    match action {
+        "addBookmark" => {
+            let raw_url = payload.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            let next_url = normalize_bookmark_url(raw_url);
+            let next_name = payload
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&next_url)
+                .to_string();
+            let node = json!({
+                "id": next_bookmark_id(&bookmarks),
+                "name": next_name,
+                "type": "url",
+                "url": next_url,
+                "date_added": now,
+                "date_last_used": "0",
+                "tags": normalize_bookmark_tags(payload.get("tags")),
+            });
+            let parent_id = payload.get("parentId").and_then(|v| v.as_str());
+            push_into_bookmark_folder(&mut bookmarks, parent_id, node.clone(), &now);
+            write_bookmarks_file(&state, &mut bookmarks)?;
+            Ok(Json(json!({ "ok": true, "bookmarks": bookmarks, "node": node })))
+        }
+        "createFolder" => {
+            let folder_name = payload
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("New Folder")
+                .to_string();
+            let folder = json!({
+                "id": next_bookmark_id(&bookmarks),
+                "name": folder_name,
+                "type": "folder",
+                "date_added": now,
+                "date_modified": now,
+                "children": [],
+            });
+            let parent_id = payload.get("parentId").and_then(|v| v.as_str());
+            push_into_bookmark_folder(&mut bookmarks, parent_id, folder.clone(), &now);
+            write_bookmarks_file(&state, &mut bookmarks)?;
+            Ok(Json(json!({ "ok": true, "bookmarks": bookmarks, "node": folder })))
+        }
+        "markUsed" => {
+            let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let updated = bookmarks
+                .pointer_mut("/roots/bookmark_bar")
+                .is_some_and(|r| mark_bookmark_used(r, id, &now))
+                || bookmarks
+                    .pointer_mut("/roots/other")
+                    .is_some_and(|r| mark_bookmark_used(r, id, &now));
+            if updated {
+                write_bookmarks_file(&state, &mut bookmarks)?;
+            }
+            Ok(Json(json!({ "ok": true, "bookmarks": bookmarks })))
+        }
+        "resolveTitle" => {
+            Ok(Json(json!({ "ok": true, "title": JsonValue::Null })))
+        }
+        _ => Err(CoreError::InvalidPath("Unsupported bookmark action".into()).into()),
+    }
+}
+
+async fn api_browser_bookmarks_patch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<JsonValue>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let id = payload
+        .get("id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CoreError::InvalidPath("id is required".into()))?;
+    let name = payload.get("name").and_then(|v| v.as_str());
+    let url = payload.get("url").and_then(|v| v.as_str());
+    let tags = payload
+        .get("tags")
+        .map(|v| normalize_bookmark_tags(Some(v)));
+    let parent_id = payload.get("parentId").and_then(|v| v.as_str());
+    let now = chrome_now_string();
+    let mut bookmarks = read_bookmarks_file(&state);
+
+    let updated = bookmarks
+        .pointer_mut("/roots/bookmark_bar")
+        .is_some_and(|r| patch_bookmark_in_place(r, id, name, url, tags.clone(), &now))
+        || bookmarks
+            .pointer_mut("/roots/other")
+            .is_some_and(|r| patch_bookmark_in_place(r, id, name, url, tags, &now));
+    if !updated {
+        return Err(CoreError::NotFound("Node not found".into()).into());
+    }
+
+    if let Some(target_parent) = parent_id {
+        let removed = bookmarks
+            .pointer_mut("/roots/bookmark_bar")
+            .and_then(|r| remove_bookmark_node(r, id, &now))
+            .or_else(|| {
+                bookmarks
+                    .pointer_mut("/roots/other")
+                    .and_then(|r| remove_bookmark_node(r, id, &now))
+            });
+        if let Some((node, _old_parent)) = removed {
+            push_into_bookmark_folder(&mut bookmarks, Some(target_parent), node, &now);
+        }
+    }
+
+    write_bookmarks_file(&state, &mut bookmarks)?;
+    Ok(Json(json!({ "ok": true, "bookmarks": bookmarks })))
+}
+
+async fn api_browser_bookmarks_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<JsonValue>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let id = payload
+        .get("id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CoreError::InvalidPath("id is required".into()))?;
+    let now = chrome_now_string();
+    let mut bookmarks = read_bookmarks_file(&state);
+    let removed = bookmarks
+        .pointer_mut("/roots/bookmark_bar")
+        .and_then(|r| remove_bookmark_node(r, id, &now))
+        .or_else(|| {
+            bookmarks
+                .pointer_mut("/roots/other")
+                .and_then(|r| remove_bookmark_node(r, id, &now))
+        });
+    if removed.is_none() {
+        return Err(CoreError::NotFound("Node not found".into()).into());
+    }
+    write_bookmarks_file(&state, &mut bookmarks)?;
+    Ok(Json(json!({ "ok": true, "bookmarks": bookmarks })))
+}
+
+async fn api_browser_frame_check(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let raw_url = query.get("url").map(String::as_str).unwrap_or("").trim();
+    if !raw_url.starts_with("http://") && !raw_url.starts_with("https://") {
+        return Err(CoreError::InvalidPath("invalid-protocol".into()).into());
+    }
+    Ok(Json(json!({
+        "ok": true,
+        "blocked": false,
+        "unreachable": false,
+    })))
+}
+
+async fn api_browser_tabs_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({ "tabs": [] })))
 }
 
 async fn api_documents_status(
@@ -3194,8 +3692,13 @@ async fn api_browser_status(
     require_browser_auth(&state, &headers)?;
     let status = state.chromium.status();
     Ok(Json(json!({
+        "status": "stopped",
+        "available": false,
+        "eligible": false,
         "running": status.running,
-        "hostMode": true,
+        "hostMode": status.host_mode,
+        "version": "cabinet-chromium",
+        "executablePath": status.chromium_path,
         "pid": status.pid,
     })))
 }
