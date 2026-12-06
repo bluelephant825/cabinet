@@ -216,6 +216,10 @@ pub fn router() -> Router<AppState> {
             post(api_documents_pdf_composition_render),
         )
         .route(
+            "/api/documents/pdf-composition/fonts/{filename}",
+            get(api_documents_pdf_composition_font),
+        )
+        .route(
             "/api/documents/ocr/capabilities",
             get(api_documents_ocr_capabilities),
         )
@@ -2331,15 +2335,61 @@ async fn api_documents_pdf_composition_source(
 async fn api_documents_pdf_composition_render(
     State(state): State<AppState>,
     headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({ "engine": "browser" })))
+}
+
+async fn api_documents_pdf_composition_font(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(filename): AxumPath<String>,
 ) -> Result<Response, ApiError> {
     require_browser_auth(&state, &headers)?;
-    Ok((
-        StatusCode::NOT_IMPLEMENTED,
-        Json(json!({
-            "error": "PDF composition live preview is not enabled in the lightweight desktop runtime yet."
-        })),
-    )
-        .into_response())
+    let name = filename.trim();
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || !name.ends_with(".ttf")
+    {
+        return Err(CoreError::InvalidPath(format!("invalid font name: {filename}")).into());
+    }
+    let mut candidates = Vec::new();
+    if let Ok(dir) = std::env::var("CABINET_DOC_RESOURCES_DIR") {
+        if !dir.trim().is_empty() {
+            candidates.push(std::path::PathBuf::from(dir).join("pdf-fonts").join(name));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(macos_dir) = exe.parent() {
+            if let Some(contents_dir) = macos_dir.parent() {
+                candidates.push(
+                    contents_dir
+                        .join("Resources")
+                        .join("documents")
+                        .join("pdf-fonts")
+                        .join(name),
+                );
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("resources").join("documents").join("pdf-fonts").join(name));
+    }
+    for candidate in candidates {
+        if candidate.is_file() {
+            let bytes = fs::read(&candidate).map_err(CoreError::Io)?;
+            let mut resp_headers = HeaderMap::new();
+            resp_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("font/ttf"));
+            resp_headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=86400"),
+            );
+            return Ok((StatusCode::OK, resp_headers, bytes).into_response());
+        }
+    }
+    Err(CoreError::NotFound(format!("pdf font: {name}")).into())
 }
 
 async fn api_documents_pdf_composition_catalog(

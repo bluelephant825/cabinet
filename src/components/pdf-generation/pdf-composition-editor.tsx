@@ -380,13 +380,37 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
     }
     s.setPreview({ rendering: true, error: null });
     try {
-      const { jobId } = await jsonOr<{ jobId: string }>(
+      const renderRes = await jsonOr<{ jobId?: string; engine?: string }>(
         await fetch("/api/documents/pdf-composition/render", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ sourceVirtualPath: s.path!, mode: "preview" }),
         }),
       );
+      if (renderRes.engine === "browser") {
+        const { renderCompositionInBrowser } = await import("@/lib/documents/pdf-browser-render");
+        const rendered = await renderCompositionInBrowser({
+          composition: store.getState().composition!,
+          sourceVirtualPath: s.path!,
+          mode: "preview",
+        });
+        if (!current()) return;
+        const key = `browser-${Date.now()}-${requestedGeneration}`;
+        setPreviewBytes(rendered.bytes);
+        setPreviewBytesKey(key);
+        store.getState().setPreview({
+          key,
+          jobId: null,
+          pageCount: rendered.pageCount,
+          warnings: rendered.warnings,
+          layout: rendered.layout,
+          sourceRevision: store.getState().sourceRevision ?? undefined,
+          rendering: false,
+          error: null,
+        });
+        return;
+      }
+      const jobId = renderRes.jobId!;
       if (!current()) {
         void fetch(`/api/documents/jobs/${jobId}/cancel`, { method: "POST" });
         return;
@@ -474,7 +498,7 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
       setPublishConflict(false);
       try {
         if (s.dirty && !(await save())) return;
-        const { jobId } = await jsonOr<{ jobId: string }>(
+        const renderRes = await jsonOr<{ jobId?: string; engine?: string }>(
           await fetch("/api/documents/pdf-composition/render", {
             method: "POST",
             headers: { "content-type": "application/json" },
@@ -485,6 +509,35 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
             }),
           }),
         );
+        if (renderRes.engine === "browser") {
+          const { renderCompositionInBrowser } = await import("@/lib/documents/pdf-browser-render");
+          const rendered = await renderCompositionInBrowser({
+            composition: store.getState().composition!,
+            sourceVirtualPath: s.path!,
+            mode: "publish",
+          });
+          const basePdf = s.path!.replace(/\.pdf\.source\.json$/, ".pdf");
+          const outPath = opts?.saveAsCopy
+            ? basePdf.replace(/\.pdf$/, " (2).pdf")
+            : basePdf;
+          const saveRes = await fetch(
+            `/api/documents/save?path=${encodeURIComponent(outPath)}`,
+            {
+              method: "PUT",
+              headers: { "content-type": "application/octet-stream" },
+              body: rendered.bytes as unknown as BodyInit,
+            },
+          );
+          if (!saveRes.ok) {
+            const errJson = await saveRes.json().catch(() => ({}));
+            throw new Error(errJson.error ?? `Publish save failed (${saveRes.status})`);
+          }
+          toast("success", t("pdfComposer:published", { path: outPath }));
+          void refreshStatus();
+          void useTreeStore.getState().loadTree({ fresh: true });
+          return;
+        }
+        const jobId = renderRes.jobId!;
         // Poll the publish job to its terminal state.
         const job = await new Promise<JobInfo>((resolve) => {
           const iv = setInterval(async () => {

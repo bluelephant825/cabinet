@@ -225,7 +225,7 @@ if (useRustSupervisor) {
 if (useNodeFree) {
   console.log("==> staging Node-free Vite SPA + native document sidecars");
   cpSync(spaDir, join(contents, "Resources", "spa"), { recursive: true });
-  for (const sub of ["ocr", "xlsx"]) {
+  for (const sub of ["ocr", "xlsx", "pdf-fonts"]) {
     const src = join(projectRoot, "resources", "documents", sub);
     if (existsSync(src)) {
       cpSync(src, join(contents, "Resources", "documents", sub), { recursive: true });

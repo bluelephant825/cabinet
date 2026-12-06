@@ -36,6 +36,7 @@ const eslintConfig = defineConfig([
       "server/documents/pptx-worker.ts",
       "server/documents/markdown/**",
       "server/documents/pdf-generation.tsx",
+      "src/lib/documents/pdf-browser-render.tsx",
       "test/fixtures/pdfcn-gate-render.tsx",
       "test/pdf-generation-gate.test.ts",
       "test/pdf-generation.test.ts",

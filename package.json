@@ -39,7 +39,7 @@
     "core:dev": "cargo run -p cabinetd",
     "core:openapi": "node scripts/generate-core-openapi.mjs",
     "spa:dev": "vite",
-    "spa:build": "vite build",
+    "spa:build": "NODE_OPTIONS=--max-old-space-size=8192 vite build",
     "dev:spa:rust": "concurrently -k -n core,spa \"npm:dev:core\" \"npm:spa:dev\""
   },
   "dependencies": {

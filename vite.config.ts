@@ -52,6 +52,10 @@ export default defineConfig({
         find: "next/dynamic",
         replacement: path.resolve(__dirname, "src/spa/shims/next-dynamic.tsx"),
       },
+      {
+        find: "node:async_hooks",
+        replacement: path.resolve(__dirname, "src/spa/shims/node-async-hooks.ts"),
+      },
     ],
   },
   define: {
@@ -64,6 +68,7 @@ export default defineConfig({
     ),
   },
   build: {
+    target: "es2022",
     outDir: "dist/spa",
     emptyOutDir: true,
     sourcemap: false,
