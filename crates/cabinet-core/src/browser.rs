@@ -293,6 +293,75 @@ pub struct LaunchChromiumRequest {
     pub height: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedWindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn browser_state_path(profile_dir: &Path) -> PathBuf {
+    if profile_dir.file_name().and_then(|n| n.to_str()) == Some("Profile") {
+        if let Some(parent) = profile_dir.parent() {
+            return parent.join("state.json");
+        }
+    }
+    profile_dir
+        .parent()
+        .unwrap_or(profile_dir)
+        .join("browser-state.json")
+}
+
+pub fn load_saved_window_bounds(state_path: &Path) -> Option<SavedWindowBounds> {
+    let raw = std::fs::read_to_string(state_path).ok()?;
+    let parsed: Value = serde_json::from_str(&raw).ok()?;
+    let bounds = parsed.get("bounds")?;
+    let x = bounds.get("x").and_then(Value::as_f64)?.round() as i32;
+    let y = bounds.get("y").and_then(Value::as_f64)?.round() as i32;
+    let width = bounds.get("width").and_then(Value::as_f64)?.round();
+    let height = bounds.get("height").and_then(Value::as_f64)?.round();
+    if width < 320.0 || height < 240.0 || width > 7680.0 || height > 4320.0 {
+        return None;
+    }
+    Some(SavedWindowBounds {
+        x,
+        y,
+        width: width as u32,
+        height: height as u32,
+    })
+}
+
+pub fn save_window_bounds(state_path: &Path, bounds: SavedWindowBounds) -> CoreResult<()> {
+    if bounds.width < 320 || bounds.height < 240 || bounds.width > 7680 || bounds.height > 4320 {
+        return Ok(());
+    }
+    let mut existing = std::fs::read_to_string(state_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    existing.insert(
+        "bounds".to_string(),
+        json!({
+            "x": bounds.x,
+            "y": bounds.y,
+            "width": bounds.width,
+            "height": bounds.height,
+        }),
+    );
+    if let Some(parent) = state_path.parent() {
+        std::fs::create_dir_all(parent).map_err(CoreError::Io)?;
+    }
+    let mut serialized = serde_json::to_string_pretty(&Value::Object(existing))
+        .map_err(|e| CoreError::Internal(format!("state json failed: {e}")))?;
+    serialized.push('\n');
+    let tmp = state_path.with_extension(format!("json.tmp-{}", std::process::id()));
+    std::fs::write(&tmp, serialized.as_bytes()).map_err(CoreError::Io)?;
+    std::fs::rename(&tmp, state_path).map_err(CoreError::Io)?;
+    Ok(())
+}
+
 /// Build `cabinet-chromium` host-mode launch flags matching `server/browser/chromium-manager.ts`.
 /// Strictly uses `--remote-debugging-pipe` and NEVER exposes a TCP debug port.
 pub fn build_chromium_host_args(
@@ -302,8 +371,19 @@ pub fn build_chromium_host_args(
     height: u32,
     initial_url: Option<&str>,
 ) -> Vec<String> {
-    let w = width.clamp(640, 7680);
-    let h = height.clamp(480, 4320);
+    build_chromium_host_args_with_position(profile_dir, ui_url, width, height, None, initial_url)
+}
+
+pub fn build_chromium_host_args_with_position(
+    profile_dir: &Path,
+    ui_url: Option<&str>,
+    width: u32,
+    height: u32,
+    position: Option<(i32, i32)>,
+    initial_url: Option<&str>,
+) -> Vec<String> {
+    let w = width.clamp(320, 7680);
+    let h = height.clamp(240, 4320);
     let mut args = vec![
         format!("--user-data-dir={}", profile_dir.display()),
         "--remote-debugging-pipe".into(),
@@ -317,6 +397,9 @@ pub fn build_chromium_host_args(
         "--disable-blink-features=AutomationControlled".into(),
         format!("--window-size={w},{h}"),
     ];
+    if let Some((x, y)) = position {
+        args.push(format!("--window-position={x},{y}"));
+    }
     if let Some(ui) = ui_url.map(str::trim).filter(|s| !s.is_empty()) {
         args.push(format!("--cabinet-ui-url={ui}"));
     }
@@ -364,13 +447,32 @@ struct CdpSessionState {
 
 type BrowserEventCallback = Arc<dyn Fn(&str) + Send + Sync>;
 
+enum PendingReply {
+    Async(oneshot::Sender<CoreResult<Value>>),
+    Sync(std::sync::mpsc::SyncSender<CoreResult<Value>>),
+}
+
+impl PendingReply {
+    fn send(self, res: CoreResult<Value>) {
+        match self {
+            PendingReply::Async(tx) => {
+                let _ = tx.send(res);
+            }
+            PendingReply::Sync(tx) => {
+                let _ = tx.send(res);
+            }
+        }
+    }
+}
+
 /// Thread-safe CDP pipe handle communicating with `cabinet-chromium` over
 /// parent ends of `--remote-debugging-pipe` (child FD 3 write / FD 4 read).
 struct CdpPipeHandle {
     next_id: AtomicU64,
     writer: Mutex<File>,
-    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<CoreResult<Value>>>>>,
+    pending: Arc<Mutex<HashMap<u64, PendingReply>>>,
     state: Arc<Mutex<CdpSessionState>>,
+    closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl CdpPipeHandle {
@@ -379,16 +481,18 @@ impl CdpPipeHandle {
         mut reader: File,
         on_browser_event: Option<BrowserEventCallback>,
     ) -> Arc<Self> {
-        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<CoreResult<Value>>>>> =
+        let pending: Arc<Mutex<HashMap<u64, PendingReply>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let state = Arc::new(Mutex::new(CdpSessionState {
             targets: HashMap::new(),
             sessions: HashMap::new(),
             active_target_id: None,
         }));
+        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
         let pending_bg = Arc::clone(&pending);
         let state_bg = Arc::clone(&state);
+        let closed_bg = Arc::clone(&closed);
 
         std::thread::spawn(move || {
             let mut parser = CdpPipeParser::default();
@@ -406,9 +510,9 @@ impl CdpPipeHandle {
                                             .and_then(Value::as_str)
                                             .unwrap_or("CDP error")
                                             .to_string();
-                                        let _ = tx.send(Err(CoreError::Internal(message)));
+                                        tx.send(Err(CoreError::Internal(message)));
                                     } else {
-                                        let _ = tx.send(Ok(msg
+                                        tx.send(Ok(msg
                                             .get("result")
                                             .cloned()
                                             .unwrap_or(Value::Null)));
@@ -527,9 +631,10 @@ impl CdpPipeHandle {
                     }
                 }
             }
+            closed_bg.store(true, Ordering::Relaxed);
             let mut map = pending_bg.lock().unwrap();
             for (_, tx) in map.drain() {
-                let _ = tx.send(Err(CoreError::Internal("CDP pipe closed".into())));
+                tx.send(Err(CoreError::Internal("CDP pipe closed".into())));
             }
         });
 
@@ -538,6 +643,7 @@ impl CdpPipeHandle {
             writer: Mutex::new(writer),
             pending,
             state,
+            closed,
         });
         // Enable Target discovery immediately so Chromium streams targetCreated/targetInfoChanged.
         let _ = handle.send_fire_and_forget(
@@ -585,7 +691,10 @@ impl CdpPipeHandle {
         }
 
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id, tx);
+        self.pending
+            .lock()
+            .unwrap()
+            .insert(id, PendingReply::Async(tx));
 
         let encoded = encode_cdp_message(&msg);
         {
@@ -605,6 +714,49 @@ impl CdpPipeHandle {
                 Err(CoreError::Internal(format!("CDP request timed out: {method}")))
             }
         }
+    }
+
+    fn send_blocking(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        timeout: Duration,
+    ) -> CoreResult<Value> {
+        if self.closed.load(Ordering::Relaxed) {
+            return Err(CoreError::Internal("CDP pipe closed".into()));
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut msg = json!({ "id": id, "method": method });
+        if let Some(p) = params {
+            msg["params"] = p;
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.pending
+            .lock()
+            .unwrap()
+            .insert(id, PendingReply::Sync(tx));
+
+        let encoded = encode_cdp_message(&msg);
+        {
+            let mut w = self.writer.lock().unwrap();
+            if let Err(err) = w.write_all(&encoded) {
+                self.pending.lock().unwrap().remove(&id);
+                return Err(CoreError::Io(err));
+            }
+            let _ = w.flush();
+        }
+
+        match rx.recv_timeout(timeout) {
+            Ok(res) => res,
+            Err(_) => {
+                self.pending.lock().unwrap().remove(&id);
+                Err(CoreError::Internal(format!("CDP request timed out: {method}")))
+            }
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
     }
 
     async fn session_for(&self, target_id: &str) -> CoreResult<String> {
@@ -1045,16 +1197,28 @@ impl ChromiumHostManager {
         }
 
         let _ = std::fs::create_dir_all(&guard.profile_dir);
+        let state_path = browser_state_path(&guard.profile_dir);
+        let saved_bounds = load_saved_window_bounds(&state_path);
+        let launch_width = req
+            .width
+            .or_else(|| saved_bounds.map(|b| b.width))
+            .unwrap_or(1200);
+        let launch_height = req
+            .height
+            .or_else(|| saved_bounds.map(|b| b.height))
+            .unwrap_or(800);
+        let launch_position = saved_bounds.map(|b| (b.x, b.y));
         let ui_url = req
             .ui_url
             .as_deref()
             .or(guard.default_ui_url.as_deref())
             .filter(|_| guard.host_mode || req.ui_url.is_some());
-        let args = build_chromium_host_args(
+        let args = build_chromium_host_args_with_position(
             &guard.profile_dir,
             ui_url,
-            req.width.unwrap_or(1200),
-            req.height.unwrap_or(800),
+            launch_width,
+            launch_height,
+            launch_position,
             req.initial_url.as_deref(),
         );
 
@@ -1084,6 +1248,9 @@ impl ChromiumHostManager {
             spawn_chromium_with_cdp_pipes(&bin, &args, stdout_cfg, stderr_cfg, on_event)?;
         let pid = child.id();
         guard.child = Some(child);
+        if let Some(ref cdp) = cdp_handle {
+            spawn_window_bounds_tracker(Arc::clone(cdp), state_path, saved_bounds);
+        }
         guard.cdp = cdp_handle;
 
         if guard.exit_on_quit {
@@ -1112,6 +1279,160 @@ impl ChromiumHostManager {
             host_mode: guard.host_mode,
         })
     }
+}
+
+/// Background tracker that restores exact saved window bounds once Chromium's
+/// host window appears (preventing Chromium's profile Preferences from drifting),
+/// then polls `Browser.getWindowBounds` every 500ms and atomically persists any
+/// normal-state move/resize to `state.json` so the next launch opens at the exact
+/// same position and dimensions.
+fn spawn_window_bounds_tracker(
+    cdp: Arc<CdpPipeHandle>,
+    state_path: PathBuf,
+    initial_saved: Option<SavedWindowBounds>,
+) {
+    std::thread::spawn(move || {
+        let timeout = Duration::from_secs(3);
+        let mut window_id: Option<i64> = None;
+
+        // Wait up to ~10s for Chromium to finish creating its window.
+        for _ in 0..50 {
+            if cdp.is_closed() {
+                return;
+            }
+            if let Some(wid) = resolve_host_window_id(&cdp, timeout) {
+                window_id = Some(wid);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+
+        let mut last_saved = initial_saved;
+
+        // Enforce exact saved bounds right after window creation (in case Chromium's
+        // internal Preferences shifted or ignored --window-position/--window-size).
+        if let (Some(wid), Some(saved)) = (window_id, initial_saved) {
+            if let Some(current) = query_normal_window_bounds(&cdp, wid, timeout) {
+                if current != saved {
+                    let _ = cdp.send_blocking(
+                        "Browser.setWindowBounds",
+                        Some(json!({
+                            "windowId": wid,
+                            "bounds": {
+                                "left": saved.x,
+                                "top": saved.y,
+                                "width": saved.width,
+                                "height": saved.height,
+                                "windowState": "normal",
+                            },
+                        })),
+                        timeout,
+                    );
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+            }
+        }
+
+        // Poll every 500ms while Chromium is alive and persist on move/resize.
+        loop {
+            if cdp.is_closed() {
+                break;
+            }
+            let wid = match window_id {
+                Some(w) => w,
+                None => match resolve_host_window_id(&cdp, timeout) {
+                    Some(w) => {
+                        window_id = Some(w);
+                        w
+                    }
+                    None => {
+                        std::thread::sleep(Duration::from_millis(500));
+                        continue;
+                    }
+                },
+            };
+
+            match cdp.send_blocking(
+                "Browser.getWindowBounds",
+                Some(json!({ "windowId": wid })),
+                timeout,
+            ) {
+                Ok(res) => {
+                    if let Some(bounds) = parse_normal_window_bounds(&res) {
+                        if last_saved != Some(bounds) {
+                            if save_window_bounds(&state_path, bounds).is_ok() {
+                                last_saved = Some(bounds);
+                            }
+                        }
+                    }
+                }
+                Err(_) => {
+                    // Window may have been recreated or closed; re-resolve next tick.
+                    window_id = None;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    });
+}
+
+fn resolve_host_window_id(cdp: &CdpPipeHandle, timeout: Duration) -> Option<i64> {
+    let targets = cdp.send_blocking("Target.getTargets", None, timeout).ok()?;
+    let infos = targets.get("targetInfos")?.as_array()?;
+    let target_id = infos
+        .iter()
+        .find(|info| info.get("type").and_then(Value::as_str) == Some("page"))
+        .or_else(|| {
+            infos
+                .iter()
+                .find(|info| info.get("type").and_then(Value::as_str) == Some("browser_ui"))
+        })
+        .and_then(|info| info.get("targetId").and_then(Value::as_str))?;
+    let win = cdp
+        .send_blocking(
+            "Browser.getWindowForTarget",
+            Some(json!({ "targetId": target_id })),
+            timeout,
+        )
+        .ok()?;
+    win.get("windowId").and_then(Value::as_i64)
+}
+
+fn query_normal_window_bounds(
+    cdp: &CdpPipeHandle,
+    window_id: i64,
+    timeout: Duration,
+) -> Option<SavedWindowBounds> {
+    let res = cdp
+        .send_blocking(
+            "Browser.getWindowBounds",
+            Some(json!({ "windowId": window_id })),
+            timeout,
+        )
+        .ok()?;
+    parse_normal_window_bounds(&res)
+}
+
+fn parse_normal_window_bounds(res: &Value) -> Option<SavedWindowBounds> {
+    let b = res.get("bounds")?;
+    if let Some(ws) = b.get("windowState").and_then(Value::as_str) {
+        if ws != "normal" {
+            return None;
+        }
+    }
+    let left = b.get("left").and_then(Value::as_f64)?.round() as i32;
+    let top = b.get("top").and_then(Value::as_f64)?.round() as i32;
+    let width = b.get("width").and_then(Value::as_f64)?.round();
+    let height = b.get("height").and_then(Value::as_f64)?.round();
+    if width < 320.0 || height < 240.0 || width > 7680.0 || height > 4320.0 {
+        return None;
+    }
+    Some(SavedWindowBounds {
+        x: left,
+        y: top,
+        width: width as u32,
+        height: height as u32,
+    })
 }
 
 /// Spawn `cabinet-chromium` with live OS pipes attached to child FDs 3 (read) and 4 (write),
@@ -1293,5 +1614,56 @@ mod tests {
         assert!(args.iter().any(|a| a == "--window-size=1440,900"));
         assert!(args.iter().any(|a| a == "https://example.com"));
         assert!(!args.iter().any(|a| a.starts_with("--remote-debugging-port")));
+
+        let positioned = build_chromium_host_args_with_position(
+            Path::new("/tmp/cabinet-profile"),
+            Some("http://127.0.0.1:4000"),
+            1320,
+            840,
+            Some((-120, 64)),
+            None,
+        );
+        assert!(positioned.iter().any(|a| a == "--window-size=1320,840"));
+        assert!(positioned.iter().any(|a| a == "--window-position=-120,64"));
+    }
+
+    #[test]
+    fn persists_and_loads_window_bounds_preserving_existing_state() {
+        let dir = std::env::temp_dir().join(format!("cabinet-bounds-test-{}", Uuid::new_v4()));
+        let state_path = browser_state_path(&dir.join("Profile"));
+        assert_eq!(state_path, dir.join("state.json"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&state_path, r#"{"tabs":["https://example.com"]}"#).unwrap();
+
+        let saved = SavedWindowBounds {
+            x: 185,
+            y: 92,
+            width: 1380,
+            height: 860,
+        };
+        save_window_bounds(&state_path, saved).unwrap();
+        assert_eq!(load_saved_window_bounds(&state_path), Some(saved));
+
+        let raw: Value =
+            serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+        assert_eq!(raw["tabs"][0], "https://example.com");
+        assert_eq!(raw["bounds"]["x"], 185);
+        assert_eq!(raw["bounds"]["y"], 92);
+        assert_eq!(raw["bounds"]["width"], 1380);
+        assert_eq!(raw["bounds"]["height"], 860);
+
+        // Fullscreen / minimized responses are ignored.
+        assert!(parse_normal_window_bounds(&json!({
+            "bounds": { "left": 0, "top": 0, "width": 1728, "height": 1117, "windowState": "fullscreen" }
+        }))
+        .is_none());
+        assert_eq!(
+            parse_normal_window_bounds(&json!({
+                "bounds": { "left": 185, "top": 92, "width": 1380, "height": 860, "windowState": "normal" }
+            })),
+            Some(saved)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
