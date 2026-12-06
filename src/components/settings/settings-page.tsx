@@ -974,12 +974,12 @@ export function SettingsPage() {
   return (
     <div className="flex-1 flex flex-col overflow-hidden min-h-0">
       <header
-        className="flex shrink-0 items-center justify-between gap-x-3 gap-y-2 px-3 py-1.5 transition-[padding] duration-200 md:h-10 md:py-0 bg-(--gutter)"
+        className="font-ui flex shrink-0 items-center justify-between gap-x-3 gap-y-2 px-3 py-1.5 text-xs transition-[padding] duration-200 md:h-10 md:py-0 bg-(--gutter)"
         style={{ paddingInlineStart: `calc(1rem + var(--sidebar-toggle-offset, 0px))` }}
       >
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
           <Settings className="h-4 w-4 shrink-0" />
-          <h1 className="text-[15px] font-semibold tracking-[-0.02em]">
+          <h1 className="font-ui text-xs font-semibold tracking-tight text-foreground">
             {t("settings:page.title")}
           </h1>
         </div>
@@ -988,7 +988,7 @@ export function SettingsPage() {
           <Button
             variant="ghost"
             size="sm"
-            className="h-7 gap-1.5 text-[12px]"
+            className="h-7 gap-1.5 text-xs font-medium"
             onClick={() => refresh()}
           >
             <RefreshCw className="h-3.5 w-3.5" />

@@ -419,7 +419,7 @@ export function TasksBoard({
   return (
     <div className="flex h-full min-h-0 flex-col text-foreground">
       <header
-        className="@container flex shrink-0 flex-wrap items-end gap-x-3 gap-y-1 px-3 pt-1 transition-[padding] duration-200 md:flex-nowrap"
+        className="@container font-ui flex shrink-0 flex-wrap items-end gap-x-3 gap-y-1 px-3 pt-1 text-xs transition-[padding] duration-200 md:flex-nowrap"
         style={{ paddingInlineStart: `calc(0.75rem + var(--sidebar-toggle-offset, 0px))` }}
       >
         <div className="mb-1.5 flex items-center gap-2">
@@ -431,7 +431,7 @@ export function TasksBoard({
               <DirIcon ltr={ArrowLeft} rtl={ArrowRight} className="size-4" />
             </Link>
           )}
-          <h1 className="font-ui text-[14px] font-semibold tracking-tight">{t("tasksBoard:title")}</h1>
+          <h1 className="font-ui text-xs font-semibold tracking-tight">{t("tasksBoard:title")}</h1>
           {refreshing && <Loader2 className="size-3.5 animate-spin text-muted-foreground" />}
           {view !== "schedule" && (
             <ExplainerIcon
@@ -498,7 +498,7 @@ export function TasksBoard({
           {selection.size > 0 && (
             <>
               <div className="h-3.5 w-px bg-border/60" />
-              <div className="flex items-center gap-2 rounded-full border border-sky-500/40 bg-sky-500/10 px-2.5 py-0.5 text-[11px] font-medium text-sky-600 dark:text-sky-300">
+              <div className="flex items-center gap-2 rounded-full border border-sky-500/40 bg-sky-500/10 px-2.5 py-0.5 text-xs font-medium text-sky-600 dark:text-sky-300">
                 <span>{selection.size} selected</span>
                 <span className="h-3 w-px bg-sky-500/30" aria-hidden />
                 <ReassignMenu
@@ -522,7 +522,7 @@ export function TasksBoard({
                       console.error("[board] bulk reassign failed", err);
                     }
                   }}
-                  triggerClassName="inline-flex items-center gap-1 rounded px-1.5 text-[10.5px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                  triggerClassName="inline-flex items-center gap-1 rounded px-1.5 text-xs font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
                 >
                   <ArrowRightLeft className="size-3" />
                   Reassign
@@ -531,7 +531,7 @@ export function TasksBoard({
                 <button
                   type="button"
                   onClick={clearSelection}
-                  className="rounded px-1 text-[10.5px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                  className="rounded px-1 text-xs font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
                   title={t("tasksBoard:clearSelection")}
                 >
                   Clear

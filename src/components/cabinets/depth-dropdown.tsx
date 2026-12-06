@@ -71,8 +71,8 @@ export function DepthDropdown({
     <DropdownMenu>
       <DropdownMenuTrigger
         className={cn(
-          "inline-flex items-center gap-1 rounded font-medium text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground data-[popup-open]:bg-accent data-[popup-open]:text-foreground",
-          compact ? "px-1 py-0.5 text-[10px]" : "px-1.5 py-0.5 text-[11px]",
+          "inline-flex items-center gap-1.5 rounded-md font-medium text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground data-[popup-open]:bg-accent data-[popup-open]:text-foreground",
+          compact ? "gap-1 rounded px-1 py-0.5 text-[10px]" : "h-7 px-2 text-xs",
           className
         )}
         title={t("cabinetsExtras:scopeTooltip", { label: currentLabel })}

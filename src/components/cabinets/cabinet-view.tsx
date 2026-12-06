@@ -208,13 +208,13 @@ export function CabinetView({ cabinetPath }: { cabinetPath: string }) {
       {/* ── Header row — a desk toolbar (transparent, floats above the sheet),
           matching the agents/tasks surfaces rather than a bordered bar. ── */}
         <header
-          className="@container flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 transition-[padding] duration-200"
+          className="@container font-ui flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-1.5 text-xs transition-[padding] duration-200 md:h-10 md:py-0"
           style={{ paddingInlineStart: `calc(1rem + var(--sidebar-toggle-offset, 0px))` }}
         >
           <div className="flex min-w-0 items-center gap-3">
             {/* #004: the composer hero owns the single <h1> (the greeting), so
                 this cabinet-name title is a section heading, not a second h1. */}
-            <h2 className="truncate font-ui text-[14px] font-semibold tracking-tight text-foreground">
+            <h2 className="truncate font-ui text-xs font-semibold tracking-tight text-foreground">
               {cabinetName}
             </h2>
             {loading && !overview ? (
@@ -223,7 +223,7 @@ export function CabinetView({ cabinetPath }: { cabinetPath: string }) {
           </div>
 
           {/* Secondary counts drop first when the desk is squeezed. */}
-          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground @max-[900px]:hidden">
+          <div className="flex items-center gap-1.5 text-xs text-muted-foreground @max-[900px]:hidden">
             <CountPill label="agents" value={agentCount} />
             <CountPill label="jobs" value={jobCount} />
             <CountPill label="heartbeats" value={heartbeatCount} />
@@ -401,7 +401,7 @@ export function CabinetView({ cabinetPath }: { cabinetPath: string }) {
 
 function CountPill({ label, value }: { label: string; value: number }) {
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-muted/40 px-2 py-0.5 text-[10px]">
+    <span className="inline-flex items-center gap-1 rounded-full bg-muted/40 px-2 py-0.5 text-xs font-medium">
       <span className="font-semibold tabular-nums text-foreground">{value}</span>
       <span className="text-muted-foreground">{label}</span>
     </span>

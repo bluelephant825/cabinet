@@ -1550,7 +1550,7 @@ export function NotebookViewer({ path }: NotebookViewerProps) {
               ) : (
                 <span className="h-1.5 w-1.5 rounded-full bg-red-400" />
               )}
-              <span className="font-mono capitalize text-[10px]">{kernelStatus}</span>
+              <span className="capitalize text-xs font-medium">{kernelStatus}</span>
             </span>
             <Button
               variant="ghost"

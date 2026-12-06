@@ -836,7 +836,7 @@ export function HomeScreen() {
   return (
     <div className="flex-1 flex flex-col overflow-hidden min-h-0">
       <header
-        className="flex shrink-0 items-center justify-between gap-x-3 gap-y-2 px-3 py-1.5 transition-[padding] duration-200 md:h-10 md:py-0 bg-[var(--gutter)]"
+        className="font-ui flex shrink-0 items-center justify-between gap-x-3 gap-y-2 px-3 py-1.5 text-xs transition-[padding] duration-200 md:h-10 md:py-0 bg-[var(--gutter)]"
         style={{ paddingInlineStart: `calc(1rem + var(--sidebar-toggle-offset, 0px))` }}
       >
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden" />

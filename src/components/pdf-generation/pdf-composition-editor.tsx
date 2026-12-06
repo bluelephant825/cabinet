@@ -665,7 +665,7 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
         disabled={redoStack.length === 0}
         onClick={() => store.getState().redo()}
       />
-      <span className="mx-1 flex overflow-hidden rounded-md border border-border text-[11px]">
+      <span className="mx-1 flex h-7 overflow-hidden rounded-md border border-border text-xs font-medium">
         {(
           [
             ["compose", Layers, t("pdfComposer:modeCompose")],
@@ -710,7 +710,7 @@ export function PdfCompositionEditor({ path, title }: { path: string; title: str
       />
       <span
         data-testid="pdf-status-pill"
-        className={cn("rounded-md border px-2 py-0.5 text-[11px]", statusPill.cls)}
+        className={cn("inline-flex h-7 items-center rounded-md border px-2 text-xs font-medium", statusPill.cls)}
       >
         {statusPill.label}
       </span>

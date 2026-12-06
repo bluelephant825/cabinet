@@ -101,7 +101,7 @@ export function CabinetSchedulerControls({
               ? `Stop all ${activeOwn.length} active agent(s). Pauses their heartbeats and cron jobs. Only this cabinet, not sub-cabinets.`
               : `Activate all ${ownAgents.length} agent(s). Starts their heartbeats and cron jobs on schedule. Only this cabinet, not sub-cabinets.`
           }
-          className={cn(splitBase, "gap-2 rounded-s-md border-e-0 px-3 py-1.5 text-sm font-medium")}
+          className={cn(splitBase, "h-7 gap-1.5 rounded-s-md border-e-0 px-2.5 text-xs font-medium")}
         >
           {busy ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -118,7 +118,7 @@ export function CabinetSchedulerControls({
           type="button"
           disabled={busy}
           onClick={() => setMenuOpen((o) => !o)}
-          className={cn(splitBase, "rounded-e-md border-s border-border/60 px-2 py-1.5")}
+          className={cn(splitBase, "h-7 rounded-e-md border-s border-border/60 px-1.5")}
         >
           <ChevronDown className="h-3.5 w-3.5" />
         </button>

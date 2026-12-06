@@ -255,7 +255,7 @@ export function ConvertDocumentButton({
         <DropdownMenuTrigger
           aria-label={t("pdfConvert:menu")}
           title={t("pdfConvert:menuHint")}
-          className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground/70 transition-colors cursor-pointer hover:bg-accent hover:text-foreground"
         >
           <FileText className="h-3.5 w-3.5" />
           {t("pdfConvert:menu")}

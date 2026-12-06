@@ -37,7 +37,7 @@ export function WebsiteViewer({ path, title, fullscreen, onExit }: WebsiteViewer
           fullscreen ? (
             <>
               {exitButton}
-              <span className="truncate text-[13px] font-medium text-foreground">{title}</span>
+              <span className="truncate font-ui text-xs font-semibold text-foreground">{title}</span>
             </>
           ) : null
         }

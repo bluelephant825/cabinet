@@ -1837,7 +1837,7 @@ export function TaskConversationPage({
         </header>
       ) : (
         <header
-          className="flex items-center gap-3 px-6 py-3 transition-[padding] duration-200"
+          className="font-ui flex items-center gap-3 px-6 py-3 text-xs transition-[padding] duration-200"
           style={{ paddingInlineStart: `calc(1.5rem + var(--sidebar-toggle-offset, 0px))` }}
         >
           <div className="min-w-0 flex-1">
@@ -1865,7 +1865,7 @@ export function TaskConversationPage({
               <h1
                 {...titleToggleProps}
                 className={cn(
-                  "text-[14px] font-semibold tracking-tight",
+                  "font-ui text-xs font-semibold tracking-tight",
                   summaryOpen ? "whitespace-normal" : "truncate",
                   titleIsToggle && "cursor-pointer select-text"
                 )}

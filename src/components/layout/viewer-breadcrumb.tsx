@@ -76,7 +76,7 @@ export function ViewerBreadcrumb({
     return (
       <nav
         aria-label="Breadcrumb"
-        className={cn("flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground", className)}
+        className={cn("font-ui flex min-w-0 items-center gap-1 text-xs font-medium text-muted-foreground", className)}
       >
         <ol className="flex min-w-0 items-center gap-1">
           <li className="flex shrink-0 items-center">
@@ -160,7 +160,7 @@ export function ViewerBreadcrumb({
   return (
     <nav
       aria-label="Breadcrumb"
-      className={cn("flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground", className)}
+      className={cn("font-ui flex min-w-0 items-center gap-1 text-xs font-medium text-muted-foreground", className)}
     >
       <ol className="flex min-w-0 items-center gap-1">
         {crumbs.map((c, i) => (

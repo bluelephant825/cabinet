@@ -407,17 +407,25 @@ html[dir="rtl"] .brand-en {
    `html[data-custom-theme] h1` and CJK `html:lang() h1` overrides. */
 html[data-custom-theme] h1.font-ui,
 html[data-custom-theme] h2.font-ui,
+html[data-custom-theme] .font-ui h1,
+html[data-custom-theme] .font-ui h2,
+html[data-custom-theme] .viewer-toolbar h1,
+html[data-custom-theme] .viewer-toolbar h2,
 html:lang(zh-CN) h1.font-ui, html:lang(zh-CN) h2.font-ui,
 html[lang^="zh-Hans"] h1.font-ui, html[lang^="zh-Hans"] h2.font-ui,
 .font-ui {
   font-family: var(--font-theme, var(--font-sans)) !important;
 }
 html:lang(zh-CN) h1.font-ui, html:lang(zh-CN) h2.font-ui,
-html[lang^="zh-Hans"] h1.font-ui, html[lang^="zh-Hans"] h2.font-ui {
+html:lang(zh-CN) .font-ui h1, html:lang(zh-CN) .font-ui h2,
+html[lang^="zh-Hans"] h1.font-ui, html[lang^="zh-Hans"] h2.font-ui,
+html[lang^="zh-Hans"] .font-ui h1, html[lang^="zh-Hans"] .font-ui h2 {
   font-family: var(--font-theme, var(--font-sans)), "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif !important;
 }
 html:lang(zh-TW) h1.font-ui, html:lang(zh-TW) h2.font-ui,
-html[lang^="zh-Hant"] h1.font-ui, html[lang^="zh-Hant"] h2.font-ui {
+html:lang(zh-TW) .font-ui h1, html:lang(zh-TW) .font-ui h2,
+html[lang^="zh-Hant"] h1.font-ui, html[lang^="zh-Hant"] h2.font-ui,
+html[lang^="zh-Hant"] .font-ui h1, html[lang^="zh-Hant"] .font-ui h2 {
   font-family: var(--font-theme, var(--font-sans)), "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif !important;
 }
 

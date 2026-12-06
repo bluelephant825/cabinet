@@ -117,7 +117,7 @@ export function AgentFilterDropdown({
         title={t("tasksBoard:filterByAgent", { name: triggerLabel })}
         aria-label={t("tasksBoard:filterByAgent", { name: triggerLabel })}
         className={cn(
-          "inline-flex h-7 items-center gap-1.5 rounded-md border border-border/70 bg-card/60 px-2 text-[11px] text-foreground/80 transition-colors hover:bg-accent hover:text-foreground hover:border-border data-[popup-open]:bg-accent",
+          "inline-flex h-7 items-center gap-1.5 rounded-md border border-border/70 bg-card/60 px-2 text-xs font-medium text-foreground/80 transition-colors hover:bg-accent hover:text-foreground hover:border-border data-[popup-open]:bg-accent",
           selected && "border-primary/60",
           className
         )}
@@ -253,7 +253,7 @@ export function TriggerFilterDropdown({
         title={`Filter by trigger: ${current.label}`}
         aria-label={`Filter by trigger: ${current.label}`}
         className={cn(
-          "inline-flex h-7 items-center gap-1.5 rounded-md border border-border/70 bg-card/60 px-2 text-[11px] text-foreground/80 transition-colors hover:bg-accent hover:text-foreground hover:border-border data-[popup-open]:bg-accent",
+          "inline-flex h-7 items-center gap-1.5 rounded-md border border-border/70 bg-card/60 px-2 text-xs font-medium text-foreground/80 transition-colors hover:bg-accent hover:text-foreground hover:border-border data-[popup-open]:bg-accent",
           value !== "all" && "border-primary/60",
           className
         )}

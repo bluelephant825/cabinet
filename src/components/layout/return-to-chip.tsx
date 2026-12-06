@@ -43,7 +43,7 @@ export function ReturnToChip({ fullLabel = false }: { fullLabel?: boolean }) {
     <button
       type="button"
       onClick={popReturnTo}
-      className="inline-flex shrink-0 items-center gap-0.5 text-[11.5px] text-muted-foreground hover:text-foreground transition-colors"
+      className="font-ui inline-flex shrink-0 items-center gap-0.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
       title={t("chrome:returnTo.backTo", { label: parentLabel })}
       aria-label={t("chrome:returnTo.backTo", { label: parentLabel })}
     >

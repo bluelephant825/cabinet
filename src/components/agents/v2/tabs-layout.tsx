@@ -144,7 +144,7 @@ function TopBar({
     useAgentsContext();
   return (
     <header
-      className="@container flex shrink-0 flex-wrap items-end gap-x-3 gap-y-1 px-3 pt-1 transition-[padding] duration-200 md:flex-nowrap"
+      className="@container font-ui flex shrink-0 flex-wrap items-end gap-x-3 gap-y-1 px-3 pt-1 text-xs transition-[padding] duration-200 md:flex-nowrap"
       style={{ paddingInlineStart: `calc(0.75rem + var(--sidebar-toggle-offset, 0px))` }}
     >
       <div className="order-2 min-w-0 flex-1 md:order-1">
@@ -339,7 +339,7 @@ function NewButton({ tab }: { tab: AgentsTabKey }) {
       <button
         type="button"
         onClick={() => setNewAgentOpen(true)}
-        className="inline-flex h-7 items-center gap-1.5 rounded-md bg-primary px-2.5 text-[11.5px] font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
+        className="inline-flex h-7 items-center gap-1.5 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
       >
         <Plus className="size-3.5" />
         {t("agents:workspace.newAgent")}
@@ -404,7 +404,7 @@ function AgentPickerDropdown({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        className="inline-flex h-7 items-center gap-1.5 rounded-md bg-primary px-2.5 text-[11.5px] font-semibold text-primary-foreground transition-colors hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
+        className="inline-flex h-7 items-center gap-1.5 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
         disabled={agents.length === 0}
       >
         <Plus className="size-3.5" />
