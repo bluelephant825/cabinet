@@ -13,12 +13,23 @@ import { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import { Editor } from "@tiptap/core";
 
 import { createFrameBridge, type BridgeMessage } from "@/lib/documents/frame-bridge";
+import { summarizeHeaderFooter } from "@/lib/documents/docx-header-footer";
 import type {
   DocxDocumentModel,
   DocxSavePlan,
   DocxHeaderFooterInfo,
   FontListResult,
 } from "@/lib/documents/types";
+import {
+  parseDocx,
+  saveDocx,
+  readSections,
+  patchChartPartXml,
+  type SaveBlock,
+  type Block,
+} from "@genoffice/docx-engine";
+
+type ParsedDocFull = Awaited<ReturnType<typeof parseDocx>>;
 import { editorExtensions } from "../../../vendor/genoffice/apps/docs/src/renderer/editor/extensions";
 import {
   blocksToPmDoc,
@@ -74,8 +85,51 @@ interface InitMsg {
   sessionId: string;
   revision: string;
   readOnlyReason?: string;
+  engine?: "browser" | "daemon";
   theme: "light" | "dark";
   locale: string;
+}
+
+const DOCX_IMAGE_DATA_URL_CAP = 8 * 1024 * 1024;
+
+async function parseDocxInBrowser(virtualPath: string): Promise<{
+  parsed: ParsedDocFull;
+  model: DocxDocumentModel;
+  revision?: string;
+}> {
+  const qs = new URLSearchParams({ path: virtualPath });
+  const res = await fetch(`/api/documents/asset?${qs}`, { cache: "no-store" });
+  if (!res.ok) {
+    const errJson = await res.json().catch(() => ({}));
+    throw new Error(errJson.error ?? `Failed to load document (${res.status})`);
+  }
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const parsed = await parseDocx(bytes);
+  let oversizedImages = 0;
+  for (const block of parsed.blocks) {
+    const b = block as Block & { imageOversized?: boolean };
+    if (b.imageDataUrl && b.imageDataUrl.length > DOCX_IMAGE_DATA_URL_CAP) {
+      b.imageDataUrl = undefined;
+      b.imageOversized = true;
+      oversizedImages++;
+    }
+  }
+  const model: DocxDocumentModel = {
+    format: "docx",
+    blocks: parsed.blocks as unknown[],
+    sections: readSections(parsed) as unknown[],
+    styles: [...parsed.styles] as [string, unknown][],
+    numbering: [...parsed.numbering] as [string, unknown][],
+    themeFonts: parsed.themeFonts ?? null,
+    themeColors: parsed.themeColors ?? null,
+    fontTable: parsed.fontTable ?? null,
+    docDefaults: parsed.docDefaults ?? null,
+    comments: (parsed.comments ?? []) as DocxComment[],
+    headerFooter: summarizeHeaderFooter(parsed),
+    oversizedImages,
+  };
+  const revision = res.headers.get("etag")?.replaceAll('"', "") || undefined;
+  return { parsed, model, revision };
 }
 
 async function apiPost<T>(op: string, body: unknown): Promise<T> {
@@ -145,6 +199,8 @@ export default function DocxEditorFrame() {
     /** Full comment list (word/comments.xml); written back only after a reply/resolve. */
     comments: [] as DocxComment[],
     commentsChanged: false,
+    /** Cached ParsedDocFull for Node-free browser-engine saveDocx(). */
+    parsedDocx: null as ParsedDocFull | null,
   });
 
   const sendState = useCallback((extra?: Record<string, unknown>) => {
@@ -172,9 +228,17 @@ export default function DocxEditorFrame() {
     const s = st.current;
     const init = s.init;
     if (!init) return;
-    const model = await apiPost<DocxDocumentModel>("docx/load", {
-      sessionId: init.sessionId,
-    });
+    let model: DocxDocumentModel;
+    if (init.engine === "browser") {
+      const loaded = await parseDocxInBrowser(init.virtualPath);
+      s.parsedDocx = loaded.parsed;
+      if (loaded.revision) s.revision = loaded.revision;
+      model = loaded.model;
+    } else {
+      model = await apiPost<DocxDocumentModel>("docx/load", {
+        sessionId: init.sessionId,
+      });
+    }
     s.blocks = model.blocks;
     s.sections = model.sections;
     s.comments = model.comments ?? [];
@@ -334,7 +398,51 @@ export default function DocxEditorFrame() {
               : {}),
           },
         };
-        const res = await apiPost<{ revision: string }>("docx/save", body);
+        let res: { revision: string };
+        if (s.init!.engine === "browser" && s.parsedDocx) {
+          const options = { ...(body.plan.options ?? {}) } as Parameters<typeof saveDocx>[2] & {
+            partXml?: Record<string, string>;
+          };
+          for (const { partPath, patch } of body.plan.chartPatches ?? []) {
+            const originalPart = s.parsedDocx.extras?.chartParts?.[partPath];
+            if (originalPart) {
+              (options.partXml ??= {})[partPath] = patchChartPartXml(
+                originalPart,
+                patch as Parameters<typeof patchChartPartXml>[1],
+              );
+            }
+          }
+          const outBytes = await saveDocx(
+            s.parsedDocx,
+            body.plan.saveBlocks as unknown as SaveBlock[],
+            options,
+          );
+          const qs = new URLSearchParams({
+            path: s.init!.virtualPath,
+            baseRevision: s.revision,
+          });
+          const putRes = await fetch(`/api/documents/save?${qs}`, {
+            method: "PUT",
+            headers: { "content-type": "application/octet-stream" },
+            body: outBytes as unknown as BodyInit,
+          });
+          const putJson = await putRes.json().catch(() => ({}));
+          if (!putRes.ok) {
+            const err = new Error(putJson.error ?? `Save failed (${putRes.status})`) as Error & {
+              code?: string;
+              status?: number;
+              currentRevision?: string;
+            };
+            err.code = putJson.code;
+            err.status = putRes.status;
+            err.currentRevision = putJson.currentRevision;
+            throw err;
+          }
+          s.parsedDocx = await parseDocx(outBytes);
+          res = { revision: String(putJson.revision ?? s.revision) };
+        } else {
+          res = await apiPost<{ revision: string }>("docx/save", body);
+        }
         s.revision = res.revision;
         s.pendingNumbering.newDefs = s.pendingNumbering.newDefs.filter(
           (d) => !sentIds.has(d.numId),

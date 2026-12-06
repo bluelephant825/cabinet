@@ -30,6 +30,7 @@ interface OpenResult {
   format: string;
   capabilities: { edit: boolean; convert: boolean };
   readOnlyReason?: string;
+  engine?: "browser" | "daemon";
 }
 
 function randomChannel(): string {
@@ -78,6 +79,7 @@ export function DocumentEditorHost({ path, format, fallback, onStatus, onNavigat
       sessionId: session.sessionId,
       revision: session.revision,
       readOnlyReason: session.readOnlyReason,
+      engine: session.engine,
       theme: document.documentElement.classList.contains("dark") ? "dark" : "light",
       locale: navigator.language,
     });

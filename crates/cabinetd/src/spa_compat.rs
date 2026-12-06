@@ -1,6 +1,9 @@
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fs;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
@@ -126,6 +129,7 @@ pub fn router() -> Router<AppState> {
             "/api/cabinets",
             get(api_cabinets_get).patch(api_cabinets_patch),
         )
+        .route("/api/cabinets/classify", get(api_cabinets_classify))
         .route("/api/cabinets/overview", get(api_cabinets_overview))
         // Git
         .route("/api/git/commit", get(api_git_status).post(api_git_commit))
@@ -174,6 +178,59 @@ pub fn router() -> Router<AppState> {
         // Phase 9 workspace utilities: documents status, uploads, canvas, user profile, skills, history, public pages, telemetry
         .route("/api/documents/status", get(api_documents_status))
         .route("/api/documents/events", get(api_agents_events_sse))
+        .route("/api/documents/open", post(api_documents_open))
+        .route("/api/documents/close", post(api_documents_close))
+        .route(
+            "/api/documents/revision",
+            get(api_documents_revision_get).post(api_documents_revision_post),
+        )
+        .route("/api/documents/asset", get(api_documents_asset))
+        .route(
+            "/api/documents/save",
+            axum::routing::put(api_documents_save)
+                .layer(DefaultBodyLimit::max(100 * 1024 * 1024)),
+        )
+        .route("/api/documents/save-copy", post(api_documents_save_copy))
+        .route("/api/documents/recovery", get(api_documents_recovery))
+        .route(
+            "/api/documents/draft",
+            axum::routing::put(api_documents_draft_put)
+                .delete(api_documents_draft_delete)
+                .layer(DefaultBodyLimit::max(50 * 1024 * 1024)),
+        )
+        .route("/api/documents/fonts/list", post(api_documents_fonts_list))
+        .route(
+            "/api/documents/pdf-composition/status",
+            get(api_documents_pdf_composition_status),
+        )
+        .route(
+            "/api/documents/pdf-composition/catalog",
+            get(api_documents_pdf_composition_catalog),
+        )
+        .route(
+            "/api/documents/pdf-composition/source",
+            post(api_documents_pdf_composition_source),
+        )
+        .route(
+            "/api/documents/pdf-composition/render",
+            post(api_documents_pdf_composition_render),
+        )
+        .route(
+            "/api/documents/ocr/capabilities",
+            get(api_documents_ocr_capabilities),
+        )
+        .route(
+            "/api/documents/charts/resolve-batch",
+            post(api_documents_charts_resolve_batch),
+        )
+        .route(
+            "/api/documents/charts/schema",
+            get(api_documents_charts_schema),
+        )
+        .route(
+            "/api/documents/charts/catalog",
+            get(api_documents_charts_schema),
+        )
         .route("/api/llm-wiki/reader", get(api_llm_wiki_reader))
         .route("/api/llm-wiki/graph", get(api_llm_wiki_graph))
         .route("/api/llm-wiki/workflow", get(api_llm_wiki_workflow))
@@ -188,7 +245,17 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/agents/skills", get(api_agents_skills))
         .route("/api/history/activity", get(api_history_activity))
+        .route("/api/history/file", get(api_history_file))
+        .route(
+            "/api/history/config",
+            get(api_history_config_get).patch(api_history_config_patch),
+        )
         .route("/api/pages/public", get(api_pages_public))
+        .route("/api/pages/links", get(api_pages_links))
+        .route("/api/browser/status", get(api_browser_status))
+        .route("/api/rss/state", get(api_rss_state))
+        .route("/api/rss/articles", get(api_rss_articles))
+        .route("/api/system/client-log", post(api_telemetry_noop))
         .route("/api/kb/pages/meta", post(api_kb_pages_meta))
         .route("/api/registry", get(api_registry))
         .route("/api/google-drive/mounts", get(api_google_drive_mounts))
@@ -1798,6 +1865,630 @@ async fn api_system_update(State(state): State<AppState>) -> Json<JsonValue> {
             "installKind": install_kind,
         }
     }))
+}
+
+static DOC_SESSIONS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+static DOC_SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn doc_sessions() -> &'static Mutex<HashMap<String, String>> {
+    DOC_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = cabinet_core::auth::sha256(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn detect_doc_format(vpath: &str) -> Option<&'static str> {
+    let lower = vpath.to_ascii_lowercase();
+    if lower.ends_with(".docx") {
+        Some("docx")
+    } else if lower.ends_with(".pdf") {
+        Some("pdf")
+    } else if lower.ends_with(".xlsx") {
+        Some("xlsx")
+    } else if lower.ends_with(".pptx") {
+        Some("pptx")
+    } else {
+        None
+    }
+}
+
+fn mime_for_doc_format(fmt: &str) -> &'static str {
+    match fmt {
+        "pdf" => "application/pdf",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        _ => "application/octet-stream",
+    }
+}
+
+fn read_doc_with_revision(
+    data_dir: &std::path::Path,
+    vpath: &str,
+) -> Result<(Vec<u8>, String, std::path::PathBuf), ApiError> {
+    let trimmed = vpath.trim().trim_start_matches('/');
+    let fs_path = cabinet_core::path_policy::resolve_content_path(data_dir, trimmed)?;
+    if !fs_path.is_file() {
+        return Err(CoreError::NotFound(trimmed.to_string()).into());
+    }
+    let bytes = fs::read(&fs_path).map_err(CoreError::Io)?;
+    let rev = sha256_hex(&bytes);
+    Ok((bytes, rev, fs_path))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DocOpenBody {
+    virtual_path: Option<String>,
+    path: Option<String>,
+}
+
+async fn api_documents_open(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<DocOpenBody>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let raw_path = body
+        .virtual_path
+        .as_deref()
+        .or(body.path.as_deref())
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('/');
+    if raw_path.is_empty() {
+        return Err(CoreError::InvalidPath("virtualPath is required".into()).into());
+    }
+    let fmt = detect_doc_format(raw_path)
+        .ok_or_else(|| CoreError::InvalidPath(format!("unsupported document format: {raw_path}")))?;
+    let (_bytes, revision, _fs_path) = read_doc_with_revision(&state.config.data_dir, raw_path)?;
+    let seq = DOC_SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let session_id = format!("doc-{ts:x}-{seq:x}");
+    if let Ok(mut guard) = doc_sessions().lock() {
+        guard.insert(session_id.clone(), raw_path.to_string());
+    }
+    let editable = fmt == "docx" || fmt == "pdf";
+    Ok(Json(json!({
+        "sessionId": session_id,
+        "virtualPath": raw_path,
+        "revision": revision,
+        "format": fmt,
+        "engine": "browser",
+        "capabilities": {
+            "edit": editable,
+            "convert": false,
+        },
+        "readOnlyReason": if editable { JsonValue::Null } else { json!("Read-only preview") },
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DocCloseBody {
+    session_id: Option<String>,
+}
+
+async fn api_documents_close(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<DocCloseBody>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    if let Some(sid) = body.session_id.as_deref() {
+        if let Ok(mut guard) = doc_sessions().lock() {
+            guard.remove(sid);
+        }
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Debug, Deserialize)]
+struct DocPathQuery {
+    path: Option<String>,
+    revision: Option<String>,
+    #[serde(rename = "baseRevision")]
+    base_revision: Option<String>,
+}
+
+async fn api_documents_revision_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<DocPathQuery>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let vpath = q.path.as_deref().unwrap_or("").trim();
+    let (bytes, rev, _) = read_doc_with_revision(&state.config.data_dir, vpath)?;
+    Ok(Json(json!({ "revision": rev, "size": bytes.len() })))
+}
+
+async fn api_documents_revision_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<DocOpenBody>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let vpath = body
+        .virtual_path
+        .as_deref()
+        .or(body.path.as_deref())
+        .unwrap_or("")
+        .trim();
+    let (bytes, rev, _) = read_doc_with_revision(&state.config.data_dir, vpath)?;
+    Ok(Json(json!({ "revision": rev, "size": bytes.len() })))
+}
+
+async fn api_documents_asset(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<DocPathQuery>,
+) -> Result<Response, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let vpath = q.path.as_deref().unwrap_or("").trim().trim_start_matches('/');
+    let (bytes, rev, _) = read_doc_with_revision(&state.config.data_dir, vpath)?;
+    if let Some(expected) = q.revision.as_deref().filter(|s| !s.is_empty()) {
+        if expected != rev {
+            return Ok((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "Revision changed",
+                    "code": "conflict",
+                    "currentRevision": rev,
+                })),
+            )
+                .into_response());
+        }
+    }
+    let etag = format!("\"{rev}\"");
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        == Some(etag.as_str())
+    {
+        let mut resp_headers = HeaderMap::new();
+        if let Ok(v) = HeaderValue::from_str(&etag) {
+            resp_headers.insert(header::ETAG, v);
+        }
+        return Ok((StatusCode::NOT_MODIFIED, resp_headers).into_response());
+    }
+    let mime = detect_doc_format(vpath)
+        .map(mime_for_doc_format)
+        .unwrap_or("application/octet-stream");
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    resp_headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    if let Ok(v) = HeaderValue::from_str(&etag) {
+        resp_headers.insert(header::ETAG, v);
+    }
+    Ok((StatusCode::OK, resp_headers, bytes).into_response())
+}
+
+async fn api_documents_save(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<DocPathQuery>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let vpath = q.path.as_deref().unwrap_or("").trim().trim_start_matches('/');
+    if vpath.is_empty() {
+        return Err(CoreError::InvalidPath("path is required".into()).into());
+    }
+    if let Some(base) = q.base_revision.as_deref().filter(|s| !s.is_empty()) {
+        if let Ok((_existing, current_rev, _)) =
+            read_doc_with_revision(&state.config.data_dir, vpath)
+        {
+            if current_rev != base {
+                return Ok((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "Document changed on disk",
+                        "code": "conflict",
+                        "currentRevision": current_rev,
+                    })),
+                )
+                    .into_response());
+            }
+        }
+    }
+    let new_rev = sha256_hex(&body);
+    let res = write_asset_atomic(&state.config.data_dir, vpath, &body)?;
+    state.tree.invalidate();
+    state
+        .events
+        .publish("files", "file:written", Some(res.path.clone()));
+    state.events.publish("tree", "tree:invalidated", None);
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "virtualPath": res.path,
+            "revision": new_rev,
+            "size": body.len(),
+        })),
+    )
+        .into_response())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveCopyBody {
+    virtual_path: Option<String>,
+}
+
+async fn api_documents_save_copy(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<SaveCopyBody>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let src = body
+        .virtual_path
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('/');
+    let (bytes, rev, _) = read_doc_with_revision(&state.config.data_dir, src)?;
+    let (stem, ext) = match src.rsplit_once('.') {
+        Some((s, e)) => (s, format!(".{e}")),
+        None => (src, String::new()),
+    };
+    let mut candidate = format!("{stem}-copy{ext}");
+    for i in 2..100 {
+        let p = cabinet_core::path_policy::resolve_content_path(&state.config.data_dir, &candidate)?;
+        if !p.exists() {
+            break;
+        }
+        candidate = format!("{stem}-copy-{i}{ext}");
+    }
+    let res = write_asset_atomic(&state.config.data_dir, &candidate, &bytes)?;
+    state.tree.invalidate();
+    state.events.publish("tree", "tree:invalidated", None);
+    Ok(Json(json!({ "virtualPath": res.path, "revision": rev })))
+}
+
+fn draft_file_for_path(state: &AppState, vpath: &str) -> std::path::PathBuf {
+    let key = sha256_hex(vpath.as_bytes());
+    state
+        .config
+        .data_parent_dir
+        .join(".cabinet-state")
+        .join("document-drafts")
+        .join(format!("{key}.draft"))
+}
+
+async fn api_documents_recovery(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<DocPathQuery>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let _ = q.path;
+    Ok(Json(json!({ "hasDraft": false, "draft": JsonValue::Null })))
+}
+
+async fn api_documents_draft_put(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<DocPathQuery>,
+    body: Bytes,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let vpath = q.path.as_deref().unwrap_or("").trim();
+    if !vpath.is_empty() {
+        let target = draft_file_for_path(&state, vpath);
+        if let Some(parent) = target.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(&target, &body);
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn api_documents_draft_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<DocPathQuery>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let vpath = q.path.as_deref().unwrap_or("").trim();
+    if !vpath.is_empty() {
+        let _ = fs::remove_file(draft_file_for_path(&state, vpath));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn api_documents_fonts_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({
+        "docxFamilies": [
+            "Arial",
+            "Calibri",
+            "Cambria",
+            "Courier New",
+            "Georgia",
+            "Helvetica",
+            "Helvetica Neue",
+            "Inter",
+            "Times New Roman",
+            "Verdana"
+        ],
+        "pdfFamilies": [],
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct PdfCompositionQuery {
+    path: Option<String>,
+    output: Option<String>,
+}
+
+async fn api_cabinets_classify(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<DocPathQuery>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let raw = q.path.as_deref().unwrap_or("").trim().trim_matches('/');
+    if raw.is_empty() {
+        return Ok(Json(json!({ "isCabinet": false })));
+    }
+    let is_cabinet = if raw == "." {
+        state.config.data_dir.join(".cabinet").is_file()
+    } else {
+        cabinet_core::path_policy::resolve_content_path(&state.config.data_dir, raw)
+            .map(|p| p.join(".cabinet").is_file())
+            .unwrap_or(false)
+    };
+    Ok(Json(json!({ "isCabinet": is_cabinet })))
+}
+
+async fn api_documents_pdf_composition_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<PdfCompositionQuery>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let mut source_vpath: Option<String> = None;
+    let mut source_revision: Option<String> = None;
+    if let Some(output) = q.output.as_deref().filter(|s| !s.trim().is_empty()) {
+        let candidate = format!("{output}.source.json");
+        if let Ok(p) =
+            cabinet_core::path_policy::resolve_content_path(&state.config.data_dir, &candidate)
+        {
+            if p.is_file() {
+                source_vpath = Some(candidate);
+                if let Ok(bytes) = fs::read(&p) {
+                    source_revision = Some(sha256_hex(&bytes));
+                }
+            }
+        }
+    } else if let Some(path) = q.path.as_deref().filter(|s| !s.trim().is_empty()) {
+        source_vpath = Some(path.to_string());
+        if let Ok(p) =
+            cabinet_core::path_policy::resolve_content_path(&state.config.data_dir, path)
+        {
+            if let Ok(bytes) = fs::read(&p) {
+                source_revision = Some(sha256_hex(&bytes));
+            }
+        }
+    }
+    Ok(Json(json!({
+        "sourceVirtualPath": source_vpath,
+        "sourceRevision": source_revision,
+        "status": "idle",
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PdfCompositionSourceBody {
+    virtual_path: Option<String>,
+    composition: Option<JsonValue>,
+}
+
+async fn api_documents_pdf_composition_source(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<PdfCompositionSourceBody>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let vpath = body
+        .virtual_path
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('/');
+    if vpath.is_empty() {
+        return Err(CoreError::InvalidPath("virtualPath is required".into()).into());
+    }
+    let payload = body.composition.unwrap_or_else(|| json!({}));
+    let serialized = serde_json::to_string_pretty(&payload)
+        .map_err(|e| CoreError::Internal(format!("pdf composition json failed: {e}")))?;
+    let rev = sha256_hex(serialized.as_bytes());
+    let _ = write_asset_atomic(&state.config.data_dir, vpath, serialized.as_bytes())?;
+    state.tree.invalidate();
+    state.events.publish("tree", "tree:invalidated", None);
+    Ok(Json(json!({ "ok": true, "revision": rev })))
+}
+
+async fn api_documents_pdf_composition_render(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok((
+        StatusCode::NOT_IMPLEMENTED,
+        Json(json!({
+            "error": "PDF composition live preview is not enabled in the lightweight desktop runtime yet."
+        })),
+    )
+        .into_response())
+}
+
+async fn api_documents_pdf_composition_catalog(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({ "themes": [], "components": [] })))
+}
+
+async fn api_documents_ocr_capabilities(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let sidecars = detect_document_sidecars();
+    Ok(Json(json!({
+        "available": sidecars.ocr_available,
+        "provider": if sidecars.ocr_available { json!("vision-ocr") } else { JsonValue::Null },
+    })))
+}
+
+async fn api_documents_charts_resolve_batch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({ "results": {} })))
+}
+
+async fn api_documents_charts_schema(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({ "charts": [] })))
+}
+
+async fn api_pages_links(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({ "incoming": [], "outgoing": [] })))
+}
+
+async fn api_history_file(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<DocPathQuery>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let vpath = q.path.as_deref().unwrap_or("").trim().trim_matches('/');
+    if vpath.is_empty() {
+        return Err(CoreError::InvalidPath("path is required".into()).into());
+    }
+    let commits = git_log(&state.config.data_dir, Some(vpath), 50).unwrap_or_default();
+    let mut stat_json = JsonValue::Null;
+    for candidate in [
+        format!("{vpath}/index.md"),
+        format!("{vpath}.md"),
+        vpath.to_string(),
+    ] {
+        if let Ok(abs) =
+            cabinet_core::path_policy::resolve_content_path(&state.config.data_dir, &candidate)
+        {
+            if let Ok(meta) = fs::metadata(&abs) {
+                let to_iso = |t: std::io::Result<SystemTime>| -> String {
+                    t.ok()
+                        .map(|st| chrono::DateTime::<Utc>::from(st).to_rfc3339())
+                        .unwrap_or_else(|| Utc::now().to_rfc3339())
+                };
+                stat_json = json!({
+                    "createdAt": to_iso(meta.created()),
+                    "modifiedAt": to_iso(meta.modified()),
+                    "sizeBytes": meta.len(),
+                });
+                break;
+            }
+        }
+    }
+    Ok(Json(json!({
+        "ok": true,
+        "commits": commits,
+        "events": [],
+        "stat": stat_json,
+    })))
+}
+
+async fn api_history_config_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({
+        "ok": true,
+        "config": {
+            "binaryThresholdMB": 2,
+            "journalOnly": false,
+        }
+    })))
+}
+
+async fn api_history_config_patch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<JsonValue>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({
+        "ok": true,
+        "config": {
+            "binaryThresholdMB": body.get("binaryThresholdMB").and_then(|v| v.as_u64()).unwrap_or(2),
+            "journalOnly": body.get("journalOnly").and_then(|v| v.as_bool()).unwrap_or(false),
+        }
+    })))
+}
+
+async fn api_browser_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let status = state.chromium.status();
+    Ok(Json(json!({
+        "running": status.running,
+        "hostMode": true,
+        "pid": status.pid,
+    })))
+}
+
+async fn api_rss_state(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({
+        "room": ".",
+        "feeds": [],
+        "runs": [],
+    })))
+}
+
+async fn api_rss_articles(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({ "articles": [] })))
 }
 
 #[derive(Debug, Deserialize)]
