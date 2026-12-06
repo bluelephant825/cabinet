@@ -159,6 +159,11 @@ import { useDeepLinks } from "@/hooks/use-deep-links";
 import { useTaskFileSync } from "@/hooks/use-task-file-sync";
 import { useTreeStore } from "@/stores/tree-store";
 import { useAppStore } from "@/stores/app-store";
+import {
+  handleFullscreenEscapeKey,
+  restoreSavedFullscreenPanels,
+  subscribeFullscreenChange,
+} from "@/lib/fullscreen-focus";
 import { useLocale } from "@/i18n/use-locale";
 import { useEditorStore } from "@/stores/editor-store";
 import { useRoomsStore } from "@/stores/rooms-store";
@@ -204,15 +209,61 @@ export function AppShell() {
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const focusMode = useAppStore((s) => s.focusMode);
   const setFocusMode = useAppStore((s) => s.setFocusMode);
-  // Escape exits focus mode — registered only while active.
+  const [inDocumentFullscreen, setInDocumentFullscreen] = useState(false);
+
+  // Track document fullscreen globally so panels always restore on exit
+  // (whether exited via Escape, the toolbar button, or native OS controls).
   useEffect(() => {
-    if (!focusMode) return;
+    return subscribeFullscreenChange((isFull) => {
+      setInDocumentFullscreen(isFull);
+      if (!isFull) {
+        restoreSavedFullscreenPanels();
+      }
+    });
+  }, []);
+
+  // Escape exits document fullscreen (needed in Chromium host shell where
+  // Escape reaches the page instead of a browser-tab accelerator) and also
+  // exits in-app focusMode. Active only while one of those modes is on.
+  useEffect(() => {
+    if (!focusMode && !inDocumentFullscreen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setFocusMode(false);
+      if (handleFullscreenEscapeKey(e, document)) return;
+      if (focusMode && e.key === "Escape" && !e.defaultPrevented) {
+        setFocusMode(false);
+      }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [focusMode, setFocusMode]);
+
+    // Also forward Escape from same-origin iframes (e.g. embedded PDF / HTML
+    // viewers) while fullscreen is active so pressing Esc works after clicking
+    // inside the document surface.
+    const iframeCleanups: Array<() => void> = [];
+    if (inDocumentFullscreen) {
+      document.querySelectorAll("iframe").forEach((iframe) => {
+        try {
+          const win = iframe.contentWindow;
+          if (!win || win === window) return;
+          void win.document;
+          win.addEventListener("keydown", onKey);
+          iframeCleanups.push(() => {
+            try {
+              win.removeEventListener("keydown", onKey);
+            } catch {
+              // iframe detached or navigated cross-origin
+            }
+          });
+        } catch {
+          // cross-origin iframe — ignore
+        }
+      });
+    }
+
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      iframeCleanups.forEach((cleanup) => cleanup());
+    };
+  }, [focusMode, inDocumentFullscreen, setFocusMode]);
   const setSidebarCollapsed = useAppStore((s) => s.setSidebarCollapsed);
   const setAiPanelCollapsed = useAppStore((s) => s.setAiPanelCollapsed);
   const setTaskPanelConversation = useAppStore((s) => s.setTaskPanelConversation);
