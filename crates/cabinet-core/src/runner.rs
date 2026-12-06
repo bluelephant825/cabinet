@@ -108,12 +108,14 @@ pub struct AgentRunInfo {
 const KNOWN_PROVIDERS: &[(&str, &str, &str)] = &[
     ("claude", "Claude Code", "claude"),
     ("codex", "Codex CLI", "codex"),
+    ("antigravity", "Antigravity CLI", "agy"),
     ("gemini", "Gemini CLI", "gemini"),
     ("opencode", "OpenCode", "opencode"),
     ("cursor", "Cursor Agent", "cursor-agent"),
     ("copilot", "GitHub Copilot CLI", "copilot"),
     ("pi", "Pi CLI", "pi"),
     ("grok", "Grok CLI", "grok"),
+    ("ollama", "Ollama", "ollama"),
 ];
 
 pub fn find_executable_on_path(cmd: &str) -> Option<PathBuf> {
@@ -137,6 +139,24 @@ pub fn find_executable_on_path(cmd: &str) -> Option<PathBuf> {
                 let p = home.join(rel);
                 if !dirs.contains(&p) {
                     dirs.push(p);
+                }
+            }
+            // Include NVM-managed Node global bins (newest version first) so
+            // Finder-launched desktop apps discover npm-installed CLIs (codex,
+            // gemini, opencode, copilot, etc.).
+            let nvm_versions = home.join(".nvm").join("versions").join("node");
+            if let Ok(entries) = std::fs::read_dir(&nvm_versions) {
+                let mut version_bins: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path().join("bin"))
+                    .filter(|p| p.is_dir())
+                    .collect();
+                version_bins.sort();
+                version_bins.reverse();
+                for bin_dir in version_bins {
+                    if !dirs.contains(&bin_dir) {
+                        dirs.push(bin_dir);
+                    }
                 }
             }
         }

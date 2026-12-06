@@ -37,7 +37,7 @@ use cabinet_core::rooms::{
     UpdateRoomRequest, delete_room, list_rooms, list_root_cabinets, patch_home_config,
     read_cabinet_manifest_json, set_active_cabinet, update_room_meta,
 };
-use cabinet_core::runner::detect_providers;
+use cabinet_core::runner::find_executable_on_path;
 use cabinet_core::search::SearchScope;
 
 use crate::{
@@ -145,8 +145,13 @@ pub fn router() -> Router<AppState> {
             "/api/agents/config/mcp-catalog",
             get(api_agents_mcp_catalog),
         )
-        .route("/api/agents/providers", get(api_agents_providers))
-        .route("/api/agents/providers/status", get(api_agents_providers))
+        .route(
+            "/api/agents/providers",
+            get(api_agents_providers_get).put(api_agents_providers_put),
+        )
+        .route("/api/agents/providers/status", get(api_agents_providers_status))
+        .route("/api/agents/providers/{id}/models", get(api_agents_provider_models))
+        .route("/api/agents/providers/{id}/verify", post(api_agents_provider_verify))
         .route("/api/agents/personas", get(api_agents_personas))
         .route("/api/agents/library", get(api_agents_library))
         .route("/api/agents/channels", get(api_agents_channels))
@@ -273,6 +278,10 @@ pub fn router() -> Router<AppState> {
                 .delete(api_system_diagnostics_delete),
         )
         .route("/api/system/update", get(api_system_update))
+        .route(
+            "/api/telemetry/settings",
+            get(api_telemetry_settings_get).post(api_telemetry_settings_post),
+        )
         .route("/api/telemetry", post(api_telemetry_noop))
         .route("/api/{*rest}", axum::routing::any(api_not_found_json))
 }
@@ -858,41 +867,533 @@ async fn api_git_diff_hash(
     Ok(Json(json!({ "diff": res.diff })))
 }
 
-async fn api_agents_providers(
+struct ProviderSpec {
+    id: &'static str,
+    name: &'static str,
+    icon: &'static str,
+    icon_asset: Option<&'static str>,
+    commands: &'static [&'static str],
+    default_adapter_type: &'static str,
+    supports_terminal_resume: bool,
+    install_message: &'static str,
+    install_cmd: &'static str,
+    verify_cmd: &'static str,
+}
+
+const PROVIDER_SPECS: &[ProviderSpec] = &[
+    ProviderSpec {
+        id: "claude-code",
+        name: "Claude Code",
+        icon: "sparkles",
+        icon_asset: Some("/providers/claude.svg"),
+        commands: &["claude"],
+        default_adapter_type: "claude_local",
+        supports_terminal_resume: true,
+        install_message: "Claude CLI not found. Install with: npm install -g @anthropic-ai/claude-code",
+        install_cmd: "npm install -g @anthropic-ai/claude-code",
+        verify_cmd: "claude --version",
+    },
+    ProviderSpec {
+        id: "codex-cli",
+        name: "Codex CLI",
+        icon: "bot",
+        icon_asset: Some("/providers/openai.png"),
+        commands: &["codex"],
+        default_adapter_type: "codex_local",
+        supports_terminal_resume: true,
+        install_message: "Codex CLI not found. Install with: npm i -g @openai/codex",
+        install_cmd: "npm i -g @openai/codex",
+        verify_cmd: "codex --version",
+    },
+    ProviderSpec {
+        id: "antigravity-cli",
+        name: "Antigravity CLI",
+        icon: "antigravity",
+        icon_asset: Some("/providers/antigravity.svg"),
+        commands: &["agy"],
+        default_adapter_type: "antigravity_local",
+        supports_terminal_resume: false,
+        install_message: "Antigravity CLI not found. Install with: curl -fsSL https://antigravity.google/cli/install.sh | bash",
+        install_cmd: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+        verify_cmd: "agy --version",
+    },
+    ProviderSpec {
+        id: "gemini-cli",
+        name: "Gemini CLI (API key / enterprise)",
+        icon: "gemini",
+        icon_asset: Some("/providers/gemini.svg"),
+        commands: &["gemini"],
+        default_adapter_type: "gemini_local",
+        supports_terminal_resume: true,
+        install_message: "Gemini CLI not found. Install with: npm i -g @google/gemini-cli@latest",
+        install_cmd: "npm i -g @google/gemini-cli@latest",
+        verify_cmd: "gemini --version",
+    },
+    ProviderSpec {
+        id: "cursor-cli",
+        name: "Cursor CLI",
+        icon: "cursor",
+        icon_asset: Some("/providers/cursor.svg"),
+        commands: &["agent", "cursor-agent"],
+        default_adapter_type: "cursor_local",
+        supports_terminal_resume: false,
+        install_message: "Cursor CLI not found. Install with: curl https://cursor.com/install -fsSL | bash",
+        install_cmd: "curl https://cursor.com/install -fsSL | bash",
+        verify_cmd: "cursor-agent --version",
+    },
+    ProviderSpec {
+        id: "opencode",
+        name: "OpenCode",
+        icon: "opencode",
+        icon_asset: Some("/providers/opencode.svg"),
+        commands: &["opencode"],
+        default_adapter_type: "opencode_local",
+        supports_terminal_resume: false,
+        install_message: "OpenCode not found. Install with: npm i -g opencode-ai",
+        install_cmd: "npm i -g opencode-ai",
+        verify_cmd: "opencode --version",
+    },
+    ProviderSpec {
+        id: "pi",
+        name: "Pi",
+        icon: "pi",
+        icon_asset: Some("/providers/pi.svg"),
+        commands: &["pi"],
+        default_adapter_type: "pi_local",
+        supports_terminal_resume: false,
+        install_message: "Pi CLI not found. Install with: npm i -g @pi/cli",
+        install_cmd: "npm i -g @pi/cli",
+        verify_cmd: "pi --version",
+    },
+    ProviderSpec {
+        id: "grok-cli",
+        name: "Grok CLI",
+        icon: "grok",
+        icon_asset: Some("/providers/grok.svg"),
+        commands: &["grok"],
+        default_adapter_type: "grok_local",
+        supports_terminal_resume: false,
+        install_message: "Grok CLI not found. Install with: curl -fsSL https://x.ai/cli/install.sh | bash",
+        install_cmd: "curl -fsSL https://x.ai/cli/install.sh | bash",
+        verify_cmd: "grok --version",
+    },
+    ProviderSpec {
+        id: "copilot-cli",
+        name: "GitHub Copilot CLI",
+        icon: "copilot",
+        icon_asset: Some("/providers/copilot.svg"),
+        commands: &["copilot"],
+        default_adapter_type: "copilot_local",
+        supports_terminal_resume: false,
+        install_message: "GitHub Copilot CLI not found. Install with: npm install -g @github/copilot",
+        install_cmd: "npm install -g @github/copilot",
+        verify_cmd: "copilot --version",
+    },
+    ProviderSpec {
+        id: "ollama",
+        name: "Ollama",
+        icon: "ollama",
+        icon_asset: None,
+        commands: &["ollama"],
+        default_adapter_type: "ollama_local",
+        supports_terminal_resume: false,
+        install_message: "Ollama not found. Install from https://ollama.com",
+        install_cmd: "ollama pull llama3",
+        verify_cmd: "ollama --version",
+    },
+];
+
+fn claude_effort_levels() -> JsonValue {
+    json!([
+        { "id": "low", "name": "Low", "description": "Quick, minimal reasoning" },
+        { "id": "medium", "name": "Medium", "description": "Balanced depth" },
+        { "id": "high", "name": "High", "description": "Thorough reasoning" },
+        { "id": "xhigh", "name": "Extra High", "description": "Recommended for hardest tasks" },
+        { "id": "max", "name": "Max", "description": "Deepest reasoning, no token cap" },
+    ])
+}
+
+fn codex_effort_levels() -> JsonValue {
+    json!([
+        { "id": "none", "name": "None", "description": "Skip extra reasoning tokens" },
+        { "id": "low", "name": "Low", "description": "Faster, lighter reasoning" },
+        { "id": "medium", "name": "Medium", "description": "Balanced depth" },
+        { "id": "high", "name": "High", "description": "More deliberate reasoning" },
+        { "id": "xhigh", "name": "Extra High", "description": "Deepest reasoning" },
+    ])
+}
+
+fn static_models_for_provider(id: &str) -> JsonValue {
+    match id {
+        "claude-code" => {
+            let eff = claude_effort_levels();
+            json!([
+                { "id": "fable", "name": "Claude Fable 5", "description": "Most powerful model", "effortLevels": eff },
+                { "id": "opus", "name": "Claude Opus 4.8", "description": "Most intelligent Opus", "effortLevels": eff },
+                { "id": "opus[1m]", "name": "Claude Opus 4.8 (1M context)", "effortLevels": eff },
+                { "id": "sonnet", "name": "Claude Sonnet 5", "description": "Fast and capable", "effortLevels": eff },
+                { "id": "sonnet[1m]", "name": "Claude Sonnet 5 (1M context)", "effortLevels": eff },
+                { "id": "opusplan", "name": "Opus + Sonnet (opusplan)", "effortLevels": eff },
+                { "id": "haiku", "name": "Claude Haiku 4.5", "description": "Fastest responses", "effortLevels": [] },
+            ])
+        }
+        "codex-cli" => {
+            let eff = codex_effort_levels();
+            json!([
+                { "id": "gpt-5.5", "name": "GPT-5.5", "effortLevels": eff },
+                { "id": "gpt-5.4", "name": "GPT-5.4", "effortLevels": eff },
+                { "id": "gpt-5.4-mini", "name": "GPT-5.4 Mini", "effortLevels": eff },
+                { "id": "gpt-5.3-codex", "name": "GPT-5.3 Codex", "effortLevels": eff },
+                { "id": "gpt-5.2", "name": "GPT-5.2", "effortLevels": eff },
+                { "id": "o3", "name": "o3", "requires": "api_key" },
+                { "id": "o4-mini", "name": "o4-mini", "requires": "api_key" },
+            ])
+        }
+        "antigravity-cli" => json!([
+            { "id": "gemini-3.8-flash-high", "name": "Gemini 3.8 Flash (High)" },
+            { "id": "gemini-3.8-flash-medium", "name": "Gemini 3.8 Flash (Medium)" },
+            { "id": "gemini-3.8-flash-low", "name": "Gemini 3.8 Flash (Low)" },
+            { "id": "gemini-3.7-flash-high", "name": "Gemini 3.7 Flash (High)" },
+            { "id": "gemini-3.7-flash-medium", "name": "Gemini 3.7 Flash (Medium)" },
+            { "id": "gemini-3.7-flash-low", "name": "Gemini 3.7 Flash (Low)" },
+            { "id": "gemini-3.6-flash-high", "name": "Gemini 3.6 Flash (High)" },
+            { "id": "gemini-3.1-pro-high", "name": "Gemini 3.1 Pro (High)" },
+            { "id": "gemini-3.1-pro-low", "name": "Gemini 3.1 Pro (Low)" },
+            { "id": "claude-sonnet-4-6", "name": "Claude Sonnet 4.6 (Thinking)" },
+            { "id": "claude-opus-4-6-thinking", "name": "Claude Opus 4.6 (Thinking)" },
+            { "id": "gpt-oss-120b-medium", "name": "GPT-OSS 120B (Medium)" },
+        ]),
+        "gemini-cli" => json!([
+            { "id": "auto", "name": "Auto (recommended)" },
+            { "id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro" },
+            { "id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash" },
+        ]),
+        "copilot-cli" => json!([
+            { "id": "auto", "name": "Auto (recommended)" },
+            { "id": "gpt-5.4", "name": "GPT-5.4" },
+            { "id": "claude-sonnet-4.6", "name": "Claude Sonnet 4.6" },
+            { "id": "gemini-3.1-pro", "name": "Gemini 3.1 Pro" },
+        ]),
+        "cursor-cli" => json!([
+            { "id": "auto", "name": "Auto" },
+        ]),
+        "grok-cli" => json!([
+            { "id": "grok-4.5", "name": "Grok 4.5" },
+        ]),
+        _ => json!([]),
+    }
+}
+
+fn effort_levels_for_provider(id: &str) -> JsonValue {
+    match id {
+        "claude-code" => claude_effort_levels(),
+        "codex-cli" => codex_effort_levels(),
+        _ => json!([]),
+    }
+}
+
+fn read_providers_settings_file(data_dir: &std::path::Path) -> JsonValue {
+    let path = data_dir.join(".agents").join(".config").join("providers.json");
+    read_json_file(&path).unwrap_or_else(|| json!({}))
+}
+
+fn resolve_provider_binary(spec: &ProviderSpec) -> Option<String> {
+    for cmd in spec.commands {
+        if let Some(p) = find_executable_on_path(cmd) {
+            return Some(p.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+async fn api_agents_providers_get(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<JsonValue>, ApiError> {
     require_browser_auth(&state, &headers)?;
-    let raw = detect_providers();
-    let default_provider = raw
-        .iter()
-        .find(|p| p.installed)
-        .map(|p| p.id.clone())
-        .unwrap_or_else(|| "claude".to_string());
-    let providers: Vec<JsonValue> = raw
-        .into_iter()
-        .map(|p| {
-            json!({
-                "id": p.id,
-                "name": p.display_name,
-                "command": p.command,
-                "binaryPath": p.resolved_path,
-                "available": p.installed,
-                "installed": p.installed,
-                "authenticated": p.installed,
-                "enabled": true,
-                "models": [],
-                "effortLevels": [],
-                "adapters": [],
-            })
+    let settings = read_providers_settings_file(&state.config.data_dir);
+    let disabled_ids: Vec<String> = settings
+        .get("disabledProviderIds")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
         })
-        .collect();
+        .unwrap_or_default();
+
+    let mut providers = Vec::with_capacity(PROVIDER_SPECS.len());
+    let mut first_available_enabled: Option<String> = None;
+
+    for spec in PROVIDER_SPECS {
+        let resolved = resolve_provider_binary(spec);
+        let available = resolved.is_some();
+        let enabled = !disabled_ids.iter().any(|d| d == spec.id);
+        if available && enabled && first_available_enabled.is_none() {
+            first_available_enabled = Some(spec.id.to_string());
+        }
+        providers.push(json!({
+            "id": spec.id,
+            "name": spec.name,
+            "type": "cli",
+            "icon": spec.icon,
+            "iconAsset": spec.icon_asset,
+            "installMessage": spec.install_message,
+            "installSteps": [
+                {
+                    "title": format!("Install {}", spec.name),
+                    "detail": "Run in your terminal:",
+                    "command": spec.install_cmd,
+                },
+                {
+                    "title": "Verify setup",
+                    "detail": "Confirm the CLI responds:",
+                    "command": spec.verify_cmd,
+                },
+            ],
+            "models": static_models_for_provider(spec.id),
+            "effortLevels": effort_levels_for_provider(spec.id),
+            "dynamicModels": spec.id == "antigravity-cli" || spec.id == "ollama",
+            "defaultAdapterType": spec.default_adapter_type,
+            "adapters": [
+                {
+                    "type": spec.default_adapter_type,
+                    "name": spec.name,
+                    "description": format!("Run {} locally", spec.name),
+                    "experimental": false,
+                    "executionEngine": "structured",
+                    "supportsDetachedRuns": true,
+                    "supportsSessionResume": spec.supports_terminal_resume,
+                }
+            ],
+            "supportsTerminalResume": spec.supports_terminal_resume,
+            "enabled": enabled,
+            "usage": {
+                "agentSlugs": [],
+                "jobs": [],
+                "agentCount": 0,
+                "jobCount": 0,
+                "totalCount": 0,
+            },
+            "available": available,
+            "installed": available,
+            "authenticated": available,
+            "binaryPath": resolved,
+        }));
+    }
+
+    let default_provider = settings
+        .get("defaultProvider")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from)
+        .or(first_available_enabled)
+        .unwrap_or_else(|| "claude-code".to_string());
+    let default_model = settings
+        .get("defaultModel")
+        .and_then(|v| v.as_str())
+        .map(|s| json!(s))
+        .unwrap_or(JsonValue::Null);
+    let default_effort = settings
+        .get("defaultEffort")
+        .and_then(|v| v.as_str())
+        .map(|s| json!(s))
+        .unwrap_or(JsonValue::Null);
+
     Ok(Json(json!({
         "providers": providers,
         "defaultProvider": default_provider,
-        "defaultModel": JsonValue::Null,
-        "defaultEffort": JsonValue::Null,
+        "defaultModel": default_model,
+        "defaultEffort": default_effort,
     })))
+}
+
+async fn api_agents_providers_put(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<JsonValue>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let config_dir = state.config.data_dir.join(".agents").join(".config");
+    fs::create_dir_all(&config_dir).map_err(CoreError::Io)?;
+    let target = config_dir.join("providers.json");
+
+    let mut next = serde_json::Map::new();
+    if let Some(dp) = body.get("defaultProvider").and_then(|v| v.as_str()) {
+        next.insert("defaultProvider".into(), json!(dp));
+    }
+    if let Some(dm) = body.get("defaultModel").and_then(|v| v.as_str()) {
+        if !dm.trim().is_empty() {
+            next.insert("defaultModel".into(), json!(dm));
+        }
+    }
+    if let Some(de) = body.get("defaultEffort").and_then(|v| v.as_str()) {
+        if !de.trim().is_empty() {
+            next.insert("defaultEffort".into(), json!(de));
+        }
+    }
+    let disabled: Vec<String> = body
+        .get("disabledProviderIds")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !disabled.is_empty() {
+        next.insert("disabledProviderIds".into(), json!(disabled));
+    }
+
+    let settings_val = JsonValue::Object(next);
+    let serialized = serde_json::to_string_pretty(&settings_val)
+        .map_err(|e| CoreError::Internal(format!("providers.json serialize failed: {e}")))?;
+    let tmp = config_dir.join(format!("providers.json.tmp-{}", std::process::id()));
+    fs::write(&tmp, serialized.as_bytes()).map_err(CoreError::Io)?;
+    fs::rename(&tmp, &target).map_err(CoreError::Io)?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "settings": settings_val,
+        "usage": {},
+        "migrationsApplied": 0,
+    })))
+}
+
+async fn api_agents_providers_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let mut results = Vec::with_capacity(PROVIDER_SPECS.len());
+    let mut any_ready = false;
+    for spec in PROVIDER_SPECS {
+        let available = resolve_provider_binary(spec).is_some();
+        if available {
+            any_ready = true;
+        }
+        results.push(json!({
+            "id": spec.id,
+            "name": spec.name,
+            "available": available,
+            "authenticated": available,
+        }));
+    }
+    Ok(Json(json!({
+        "providers": results,
+        "anyReady": any_ready,
+    })))
+}
+
+async fn api_agents_provider_models(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let Some(spec) = PROVIDER_SPECS.iter().find(|s| s.id == id) else {
+        return Err(CoreError::NotFound(format!("provider: {id}")).into());
+    };
+    let models = static_models_for_provider(spec.id);
+    Ok(Json(json!({
+        "providerId": spec.id,
+        "models": models,
+        "cached": false,
+        "dynamic": false,
+        "ttlMs": 60_000,
+    })))
+}
+
+async fn api_agents_provider_verify(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let Some(spec) = PROVIDER_SPECS.iter().find(|s| s.id == id) else {
+        return Err(CoreError::NotFound(format!("provider: {id}")).into());
+    };
+    let started = std::time::Instant::now();
+    let Some(bin_path) = resolve_provider_binary(spec) else {
+        return Ok(Json(json!({
+            "status": "not_installed",
+            "failedStepTitle": format!("Install {}", spec.name),
+            "command": spec.verify_cmd,
+            "exitCode": JsonValue::Null,
+            "signal": JsonValue::Null,
+            "output": "",
+            "stderr": format!("{} binary not found on PATH", spec.name),
+            "durationMs": started.elapsed().as_millis() as u64,
+            "hint": spec.install_message,
+        })));
+    };
+    let out = std::process::Command::new(&bin_path)
+        .arg("--version")
+        .output();
+    let duration_ms = started.elapsed().as_millis() as u64;
+    match out {
+        Ok(o) => {
+            let stdout = String::from_utf8_lossy(&o.stdout).to_string();
+            let stderr = String::from_utf8_lossy(&o.stderr).to_string();
+            let pass = o.status.success();
+            Ok(Json(json!({
+                "status": if pass { "pass" } else { "other_error" },
+                "failedStepTitle": if pass { "" } else { "Verify setup" },
+                "command": spec.verify_cmd,
+                "exitCode": o.status.code(),
+                "signal": JsonValue::Null,
+                "output": stdout,
+                "stderr": stderr,
+                "durationMs": duration_ms,
+                "hint": if pass { JsonValue::Null } else { json!("Verify command exited non-zero.") },
+            })))
+        }
+        Err(err) => Ok(Json(json!({
+            "status": "other_error",
+            "failedStepTitle": "Verify setup",
+            "command": spec.verify_cmd,
+            "exitCode": JsonValue::Null,
+            "signal": JsonValue::Null,
+            "output": "",
+            "stderr": err.to_string(),
+            "durationMs": duration_ms,
+            "hint": err.to_string(),
+        }))),
+    }
+}
+
+async fn api_telemetry_settings_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let path = state
+        .config
+        .data_parent_dir
+        .join(".cabinet-state")
+        .join("telemetry-settings.json");
+    let enabled = read_json_file(&path)
+        .and_then(|v| v.get("enabled").and_then(|b| b.as_bool()))
+        .unwrap_or(false);
+    let env_disabled = std::env::var("CABINET_TELEMETRY_DISABLED").as_deref() == Ok("1");
+    Ok(Json(json!({
+        "enabled": enabled && !env_disabled,
+        "envDisabled": env_disabled,
+    })))
+}
+
+async fn api_telemetry_settings_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<JsonValue>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let enabled = body.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+    let state_dir = state.config.data_parent_dir.join(".cabinet-state");
+    fs::create_dir_all(&state_dir).map_err(CoreError::Io)?;
+    let target = state_dir.join("telemetry-settings.json");
+    let _ = fs::write(&target, serde_json::to_string_pretty(&json!({ "enabled": enabled })).unwrap_or_default());
+    Ok(Json(json!({ "enabled": enabled })))
 }
 
 #[derive(Debug, Deserialize)]
