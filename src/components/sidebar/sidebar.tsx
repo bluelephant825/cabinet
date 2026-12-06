@@ -205,7 +205,7 @@ export function Sidebar() {
           className="flex h-full flex-col"
           style={{ width: panelWidth }}
         >
-        <header className="sidebar-header flex items-center justify-between gap-1 px-3 pt-[17px] pb-3">
+        <header className="sidebar-header flex items-center justify-between gap-1 px-3 pt-6 pb-3">
           <div className="flex min-w-0 items-center gap-1">
             <button
               onClick={() => setSection({ type: "home" })}
