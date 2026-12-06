@@ -146,6 +146,10 @@ pub fn router() -> Router<AppState> {
             get(api_agents_mcp_catalog),
         )
         .route(
+            "/api/agents/config/cabinet-env",
+            get(api_agents_cabinet_env_get),
+        )
+        .route(
             "/api/agents/providers",
             get(api_agents_providers_get).put(api_agents_providers_put),
         )
@@ -242,7 +246,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/llm-wiki/reader", get(api_llm_wiki_reader))
         .route("/api/llm-wiki/graph", get(api_llm_wiki_graph))
-        .route("/api/llm-wiki/workflow", get(api_llm_wiki_workflow))
+        .route(
+            "/api/llm-wiki/workflow",
+            get(api_llm_wiki_workflow_get).post(api_llm_wiki_workflow_post),
+        )
         .route(
             "/api/upload/{*path}",
             post(api_upload_post).layer(DefaultBodyLimit::max(300 * 1024 * 1024)),
@@ -253,6 +260,7 @@ pub fn router() -> Router<AppState> {
             get(api_user_profile_get).put(api_user_profile_put),
         )
         .route("/api/agents/skills", get(api_agents_skills))
+        .route("/api/agents/skills/scan", get(api_agents_skills_scan))
         .route("/api/history/activity", get(api_history_activity))
         .route("/api/history/file", get(api_history_file))
         .route(
@@ -262,8 +270,19 @@ pub fn router() -> Router<AppState> {
         .route("/api/pages/public", get(api_pages_public))
         .route("/api/pages/links", get(api_pages_links))
         .route("/api/browser/status", get(api_browser_status))
+        .route("/api/browser/extensions", get(api_browser_extensions))
+        .route(
+            "/api/browser/automation/status",
+            get(api_browser_automation_status),
+        )
+        .route("/api/data-locations", get(api_data_locations))
+        .route(
+            "/api/ingestion/inbox",
+            get(api_ingestion_inbox_get).post(api_ingestion_inbox_post),
+        )
         .route("/api/rss/state", get(api_rss_state))
         .route("/api/rss/articles", get(api_rss_articles))
+        .route("/api/rss/action", post(api_rss_action))
         .route("/api/system/client-log", post(api_telemetry_noop))
         .route("/api/kb/pages/meta", post(api_kb_pages_meta))
         .route("/api/registry", get(api_registry))
@@ -3009,6 +3028,165 @@ async fn api_history_config_patch(
     })))
 }
 
+async fn api_agents_cabinet_env_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let mut entries = Vec::new();
+    let mut env_paths = vec![state.config.data_parent_dir.join(".cabinet.env")];
+    if let Ok(ud) = std::env::var("CABINET_USER_DATA") {
+        if !ud.trim().is_empty() {
+            env_paths.push(std::path::PathBuf::from(ud).join(".cabinet.env"));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    for p in env_paths {
+        let Ok(raw) = fs::read_to_string(&p) else {
+            continue;
+        };
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let key = k.trim().to_string();
+                let val = v.trim().trim_matches('"').trim_matches('\'');
+                if !key.is_empty() && seen.insert(key.clone()) {
+                    let last_four: String = val
+                        .chars()
+                        .rev()
+                        .take(4)
+                        .collect::<String>()
+                        .chars()
+                        .rev()
+                        .collect();
+                    entries.push(json!({
+                        "key": key,
+                        "hasValue": !val.is_empty(),
+                        "lastFour": last_four,
+                    }));
+                }
+            }
+        }
+    }
+    Ok(Json(json!({ "entries": entries })))
+}
+
+async fn api_browser_extensions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({ "extensions": [] })))
+}
+
+async fn api_browser_automation_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({
+        "enabled": false,
+        "supported": true,
+        "installed": false,
+        "installing": false,
+        "platform": std::env::consts::OS,
+        "version": "0.4.4",
+        "source": JsonValue::Null,
+        "maxObservationTokens": 8000,
+        "compactTools": false,
+    })))
+}
+
+async fn api_data_locations(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({
+        "locations": [
+            {
+                "id": "data-parent",
+                "label": "Cabinet data folder",
+                "description": "Shared folder holding your cabinets and state.",
+                "path": state.config.data_parent_dir.to_string_lossy(),
+                "exists": state.config.data_parent_dir.exists(),
+                "category": "workspace",
+            },
+            {
+                "id": "active-cabinet",
+                "label": "Active cabinet",
+                "description": "Content root for the active cabinet.",
+                "path": state.config.data_dir.to_string_lossy(),
+                "exists": state.config.data_dir.exists(),
+                "category": "workspace",
+            }
+        ]
+    })))
+}
+
+fn build_inbox_status(state: &AppState) -> JsonValue {
+    let manifest = read_cabinet_manifest_json(&state.config.data_dir);
+    let enabled = manifest
+        .as_ref()
+        .and_then(|m| m.pointer("/llmWiki/enabled"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let auto_ingest = manifest
+        .as_ref()
+        .and_then(|m| m.pointer("/llmWiki/autoIngestInbox"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let inbox_rel = manifest
+        .as_ref()
+        .and_then(|m| m.pointer("/llmWiki/paths/inbox"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("Inbox");
+    let mut items = Vec::new();
+    let inbox_dir = state.config.data_dir.join(inbox_rel);
+    if let Ok(entries) = fs::read_dir(&inbox_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || !entry.path().is_file() {
+                continue;
+            }
+            items.push(json!({
+                "path": format!("{inbox_rel}/{name}"),
+                "status": "awaiting",
+            }));
+        }
+    }
+    json!({
+        "enabled": enabled,
+        "autoIngestInbox": auto_ingest,
+        "watching": false,
+        "pending": items.len(),
+        "queued": 0,
+        "failed": 0,
+        "error": JsonValue::Null,
+        "items": items,
+    })
+}
+
+async fn api_ingestion_inbox_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(build_inbox_status(&state)))
+}
+
+async fn api_ingestion_inbox_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(build_inbox_status(&state)))
+}
+
 async fn api_browser_status(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -3022,15 +3200,90 @@ async fn api_browser_status(
     })))
 }
 
+async fn api_agents_skills_scan(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({ "count": 0, "results": [] })))
+}
+
 async fn api_rss_state(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<JsonValue>, ApiError> {
     require_browser_auth(&state, &headers)?;
+    let rss_path = state
+        .config
+        .data_dir
+        .join(".agents")
+        .join(".config")
+        .join("rss.json");
+    let raw_cfg = read_json_file(&rss_path).unwrap_or_else(|| json!({}));
+    let revision = raw_cfg
+        .get("revision")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let automatic = raw_cfg
+        .get("automatic")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let interval_minutes = raw_cfg
+        .get("intervalMinutes")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(30);
+    let retention = raw_cfg
+        .get("retention")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(500);
+    let raw_feeds = raw_cfg
+        .get("feeds")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let rules = raw_cfg
+        .get("rules")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let briefs = raw_cfg
+        .get("briefs")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let feeds_with_status: Vec<JsonValue> = raw_feeds
+        .iter()
+        .map(|f| {
+            let mut obj = f.as_object().cloned().unwrap_or_default();
+            obj.entry("unread".to_string()).or_insert_with(|| json!(0));
+            obj.entry("excluded".to_string()).or_insert_with(|| json!(0));
+            obj.entry("checkedAt".to_string())
+                .or_insert_with(|| JsonValue::Null);
+            obj.entry("error".to_string())
+                .or_insert_with(|| JsonValue::Null);
+            obj.entry("refreshing".to_string())
+                .or_insert_with(|| json!(false));
+            JsonValue::Object(obj)
+        })
+        .collect();
+
     Ok(Json(json!({
         "room": ".",
-        "feeds": [],
+        "nextRuns": {},
+        "config": {
+            "version": 1,
+            "revision": revision,
+            "automatic": automatic,
+            "intervalMinutes": interval_minutes,
+            "retention": retention,
+            "feeds": raw_feeds,
+            "rules": rules,
+            "briefs": briefs,
+        },
+        "feeds": feeds_with_status,
         "runs": [],
+        "timezone": "UTC",
     })))
 }
 
@@ -3040,6 +3293,61 @@ async fn api_rss_articles(
 ) -> Result<Json<JsonValue>, ApiError> {
     require_browser_auth(&state, &headers)?;
     Ok(Json(json!({ "articles": [] })))
+}
+
+async fn api_rss_action(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<JsonValue>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    let config_dir = state.config.data_dir.join(".agents").join(".config");
+    let rss_path = config_dir.join("rss.json");
+    let mut cfg = read_json_file(&rss_path)
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    cfg.entry("version".to_string()).or_insert_with(|| json!(1));
+    let next_rev = cfg.get("revision").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
+
+    match action {
+        "settings" => {
+            if let Some(v) = body.get("automatic") {
+                cfg.insert("automatic".into(), v.clone());
+            }
+            if let Some(v) = body.get("intervalMinutes") {
+                cfg.insert("intervalMinutes".into(), v.clone());
+            }
+            if let Some(v) = body.get("retention") {
+                cfg.insert("retention".into(), v.clone());
+            }
+            cfg.insert("revision".into(), json!(next_rev));
+            fs::create_dir_all(&config_dir).map_err(CoreError::Io)?;
+            let serialized = serde_json::to_string_pretty(&JsonValue::Object(cfg))
+                .map_err(|e| CoreError::Internal(format!("rss.json serialize failed: {e}")))?;
+            fs::write(&rss_path, serialized.as_bytes()).map_err(CoreError::Io)?;
+        }
+        "feed-remove" => {
+            if let Some(id) = body.get("id").and_then(|v| v.as_str()) {
+                let mut feeds = cfg
+                    .get("feeds")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                feeds.retain(|f| f.get("id").and_then(|v| v.as_str()) != Some(id));
+                cfg.insert("feeds".into(), JsonValue::Array(feeds));
+                cfg.insert("revision".into(), json!(next_rev));
+                fs::create_dir_all(&config_dir).map_err(CoreError::Io)?;
+                let serialized = serde_json::to_string_pretty(&JsonValue::Object(cfg))
+                    .map_err(|e| CoreError::Internal(format!("rss.json serialize failed: {e}")))?;
+                fs::write(&rss_path, serialized.as_bytes()).map_err(CoreError::Io)?;
+            }
+        }
+        _ => {}
+    }
+
+    let state_resp = api_rss_state(State(state), headers).await?;
+    Ok(Json(json!({ "ok": true, "state": state_resp.0 })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -3150,23 +3458,323 @@ async fn api_llm_wiki_graph(
         .into_response())
 }
 
-async fn api_llm_wiki_workflow(
+fn build_llm_wiki_status(state: &AppState) -> JsonValue {
+    let data_dir = &state.config.data_dir;
+    let manifest = read_cabinet_manifest_json(data_dir);
+    let cabinet_name = manifest
+        .as_ref()
+        .and_then(|m| m.get("name"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from)
+        .or_else(|| {
+            data_dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(String::from)
+        })
+        .unwrap_or_else(|| "Cabinet".to_string());
+    let enabled = manifest
+        .as_ref()
+        .and_then(|m| m.pointer("/llmWiki/enabled"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let wiki_path = manifest
+        .as_ref()
+        .and_then(|m| m.pointer("/llmWiki/paths/wiki"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("wiki")
+        .to_string();
+
+    let workflow_path = data_dir
+        .join(".cabinet-state")
+        .join("llm-wiki")
+        .join("workflow.json");
+    let workflow = read_json_file(&workflow_path).unwrap_or_else(|| json!({}));
+    let folders: Vec<String> = workflow
+        .get("folders")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let running = workflow
+        .get("running")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let selected_agent = workflow
+        .get("agentSlug")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from);
+    let agent_model = workflow
+        .get("agentModel")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from);
+
+    let prov_settings = read_providers_settings_file(data_dir);
+    let default_provider = prov_settings
+        .get("defaultProvider")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("claude-code");
+    let default_model = prov_settings
+        .get("defaultModel")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from);
+    let matched_spec = PROVIDER_SPECS
+        .iter()
+        .find(|s| s.id == default_provider)
+        .or_else(|| PROVIDER_SPECS.first());
+    let prov_available = matched_spec
+        .map(|s| resolve_provider_binary(s).is_some())
+        .unwrap_or(false);
+    let prov_name = matched_spec.map(|s| s.name).unwrap_or(default_provider);
+
+    // Collect agents from cabinet personas + .global-agents
+    let mut agents: Vec<JsonValue> = Vec::new();
+    let mut seen_slugs = std::collections::HashSet::new();
+    if let Ok(personas) = list_personas(data_dir, None, true) {
+        for p in personas {
+            if seen_slugs.insert(p.slug.clone()) {
+                agents.push(json!({
+                    "slug": p.slug,
+                    "name": p.title,
+                    "provider": p.provider.unwrap_or_else(|| default_provider.to_string()),
+                    "model": default_model,
+                    "active": true,
+                }));
+            }
+        }
+    }
+    let global_agents_dir = data_dir.join(".global-agents");
+    if let Ok(entries) = fs::read_dir(&global_agents_dir) {
+        for entry in entries.flatten() {
+            let slug = entry.file_name().to_string_lossy().to_string();
+            if slug.starts_with('.') || !entry.path().is_dir() {
+                continue;
+            }
+            if seen_slugs.insert(slug.clone()) {
+                let display = slug
+                    .split(['-', '_'])
+                    .filter(|s| !s.is_empty())
+                    .map(|w| {
+                        let mut c = w.chars();
+                        match c.next() {
+                            Some(first) => first.to_uppercase().collect::<String>() + c.as_str(),
+                            None => String::new(),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                agents.push(json!({
+                    "slug": slug,
+                    "name": if display.is_empty() { slug.clone() } else { display },
+                    "provider": default_provider,
+                    "model": default_model,
+                    "active": true,
+                }));
+            }
+        }
+    }
+    if let Some(ref sel) = selected_agent {
+        if seen_slugs.insert(sel.clone()) {
+            agents.push(json!({
+                "slug": sel,
+                "name": sel,
+                "provider": default_provider,
+                "model": default_model,
+                "active": true,
+            }));
+        }
+    }
+
+    // Read graph metadata if wiki/graph.json exists
+    let graph_path = data_dir.join(&wiki_path).join("graph.json");
+    let graph = read_json_file(&graph_path).map(|g| {
+        let nodes_count = g
+            .pointer("/stats/nodes")
+            .and_then(|v| v.as_u64())
+            .or_else(|| g.get("nodes").and_then(|v| v.as_array()).map(|a| a.len() as u64))
+            .unwrap_or(0);
+        let edges_count = g
+            .pointer("/stats/edges")
+            .and_then(|v| v.as_u64())
+            .or_else(|| g.get("edges").and_then(|v| v.as_array()).map(|a| a.len() as u64))
+            .unwrap_or(0);
+        json!({
+            "generatedAt": g.get("generatedAt").cloned().unwrap_or_else(|| json!(Utc::now().to_rfc3339())),
+            "jobId": g.get("jobId").cloned().unwrap_or_else(|| json!("local")),
+            "stats": {
+                "nodes": nodes_count,
+                "edges": edges_count,
+            },
+            "warnings": g.get("warnings").cloned().unwrap_or_else(|| json!([])),
+        })
+    });
+
+    json!({
+        "enabled": enabled,
+        "cabinetName": cabinet_name,
+        "running": running,
+        "busy": false,
+        "error": JsonValue::Null,
+        "folders": folders,
+        "wikiPath": wiki_path,
+        "selectedAgent": selected_agent,
+        "agentModel": agent_model,
+        "agents": agents,
+        "provider": {
+            "available": prov_available,
+            "message": if prov_available {
+                format!("Using {prov_name}.")
+            } else {
+                format!("{prov_name} CLI is not installed.")
+            },
+            "provider": default_provider,
+            "model": default_model,
+            "hardened": true,
+        },
+        "jobs": [],
+        "graph": graph,
+        "sources": [],
+    })
+}
+
+fn collect_wiki_folder_notes(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    notes: &mut Vec<JsonValue>,
+    skipped: &mut Vec<JsonValue>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            collect_wiki_folder_notes(root, &path, notes, skipped);
+        } else if meta.is_file() {
+            let rel = path
+                .strip_prefix(root)
+                .ok()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            if rel.is_empty() {
+                continue;
+            }
+            if name.to_ascii_lowercase().ends_with(".md") {
+                notes.push(json!({ "path": rel, "bytes": meta.len() }));
+            } else {
+                skipped.push(json!({ "path": rel, "reason": "non-markdown file" }));
+            }
+        }
+    }
+}
+
+async fn api_llm_wiki_workflow_get(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<JsonValue>, ApiError> {
     require_browser_auth(&state, &headers)?;
-    let manifest = read_cabinet_manifest_json(&state.config.data_dir);
-    let llm_wiki = manifest
-        .as_ref()
-        .and_then(|m| m.get("llmWiki"))
-        .cloned()
-        .unwrap_or_else(|| json!({ "enabled": false }));
-    Ok(Json(json!({
-        "ok": true,
-        "config": llm_wiki,
-        "jobs": [],
-        "sources": [],
-    })))
+    Ok(Json(build_llm_wiki_status(&state)))
+}
+
+async fn api_llm_wiki_workflow_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<JsonValue>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    let workflow_dir = state
+        .config
+        .data_dir
+        .join(".cabinet-state")
+        .join("llm-wiki");
+    let workflow_path = workflow_dir.join("workflow.json");
+
+    if action == "inspect" {
+        let folders: Vec<String> = body
+            .get("folders")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.trim().trim_matches('/').to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut notes = Vec::new();
+        let mut skipped = Vec::new();
+        for folder in &folders {
+            if let Ok(abs) =
+                cabinet_core::path_policy::resolve_content_path(&state.config.data_dir, folder)
+            {
+                if abs.is_dir() {
+                    collect_wiki_folder_notes(&state.config.data_dir, &abs, &mut notes, &mut skipped);
+                }
+            }
+        }
+        let fp_input = serde_json::to_string(&notes).unwrap_or_default();
+        let fingerprint = sha256_hex(fp_input.as_bytes());
+        return Ok(Json(json!({
+            "fingerprint": fingerprint,
+            "notes": notes,
+            "skipped": skipped,
+        })));
+    }
+
+    let mut wf = read_json_file(&workflow_path)
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    match action {
+        "pause" => {
+            wf.insert("running".into(), json!(false));
+        }
+        "resume" => {
+            wf.insert("running".into(), json!(true));
+        }
+        "agent" => {
+            if let Some(slug) = body.get("agentSlug").and_then(|v| v.as_str()) {
+                if slug.trim().is_empty() {
+                    wf.remove("agentSlug");
+                } else {
+                    wf.insert("agentSlug".into(), json!(slug.trim()));
+                }
+            }
+        }
+        "agent-model" => {
+            if let Some(model) = body.get("model").and_then(|v| v.as_str()) {
+                if model.trim().is_empty() {
+                    wf.remove("agentModel");
+                } else {
+                    wf.insert("agentModel".into(), json!(model.trim()));
+                }
+            }
+        }
+        _ => {}
+    }
+    fs::create_dir_all(&workflow_dir).map_err(CoreError::Io)?;
+    let serialized = serde_json::to_string_pretty(&JsonValue::Object(wf))
+        .map_err(|e| CoreError::Internal(format!("workflow.json serialize failed: {e}")))?;
+    let tmp = workflow_dir.join(format!("workflow.json.tmp-{}", std::process::id()));
+    fs::write(&tmp, serialized.as_bytes()).map_err(CoreError::Io)?;
+    fs::rename(&tmp, &workflow_path).map_err(CoreError::Io)?;
+
+    Ok(Json(build_llm_wiki_status(&state)))
 }
 
 async fn api_not_found_json(AxumPath(rest): AxumPath<String>) -> Response {
