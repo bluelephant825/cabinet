@@ -1,15 +1,20 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::cdp::{CdpPipeParser, encode_cdp_message};
 use crate::error::{CoreError, CoreResult};
 
 const ROOT_CDP_METHODS: &[&str] = &[
@@ -323,6 +328,372 @@ pub fn build_chromium_host_args(
     args
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserTab {
+    pub id: String,
+    pub target_id: String,
+    pub url: String,
+    pub title: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone)]
+struct TrackedTarget {
+    target_id: String,
+    target_type: String,
+    url: String,
+    title: String,
+}
+
+fn is_internal_target_type_and_url(target_type: &str, url: &str) -> bool {
+    if target_type != "page" {
+        return true;
+    }
+    if url.starts_with("chrome-extension://") {
+        return false;
+    }
+    url.starts_with("chrome://") || url.starts_with("devtools://")
+}
+
+struct CdpSessionState {
+    targets: HashMap<String, TrackedTarget>,
+    sessions: HashMap<String, String>, // targetId -> sessionId
+    active_target_id: Option<String>,
+}
+
+type BrowserEventCallback = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Thread-safe CDP pipe handle communicating with `cabinet-chromium` over
+/// parent ends of `--remote-debugging-pipe` (child FD 3 write / FD 4 read).
+struct CdpPipeHandle {
+    next_id: AtomicU64,
+    writer: Mutex<File>,
+    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<CoreResult<Value>>>>>,
+    state: Arc<Mutex<CdpSessionState>>,
+}
+
+impl CdpPipeHandle {
+    fn new(
+        writer: File,
+        mut reader: File,
+        on_browser_event: Option<BrowserEventCallback>,
+    ) -> Arc<Self> {
+        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<CoreResult<Value>>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let state = Arc::new(Mutex::new(CdpSessionState {
+            targets: HashMap::new(),
+            sessions: HashMap::new(),
+            active_target_id: None,
+        }));
+
+        let pending_bg = Arc::clone(&pending);
+        let state_bg = Arc::clone(&state);
+
+        std::thread::spawn(move || {
+            let mut parser = CdpPipeParser::default();
+            let mut buf = [0u8; 8192];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        for msg in parser.push(&buf[..n]) {
+                            if let Some(id) = msg.get("id").and_then(Value::as_u64) {
+                                if let Some(tx) = pending_bg.lock().unwrap().remove(&id) {
+                                    if let Some(err) = msg.get("error") {
+                                        let message = err
+                                            .get("message")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("CDP error")
+                                            .to_string();
+                                        let _ = tx.send(Err(CoreError::Internal(message)));
+                                    } else {
+                                        let _ = tx.send(Ok(msg
+                                            .get("result")
+                                            .cloned()
+                                            .unwrap_or(Value::Null)));
+                                    }
+                                }
+                                continue;
+                            }
+
+                            let Some(method) = msg.get("method").and_then(Value::as_str) else {
+                                continue;
+                            };
+                            let params = msg.get("params");
+                            let session_id = msg.get("sessionId").and_then(Value::as_str);
+                            let mut emit_tab = false;
+
+                            match method {
+                                "Target.targetCreated" | "Target.targetInfoChanged" => {
+                                    if let Some(info) = params.and_then(|p| p.get("targetInfo")) {
+                                        let ttype = info
+                                            .get("type")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("");
+                                        let tid = info
+                                            .get("targetId")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("");
+                                        if ttype == "page" && !tid.is_empty() {
+                                            let url = info
+                                                .get("url")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("")
+                                                .to_string();
+                                            let title = info
+                                                .get("title")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("")
+                                                .to_string();
+                                            let mut st = state_bg.lock().unwrap();
+                                            st.targets.insert(
+                                                tid.to_string(),
+                                                TrackedTarget {
+                                                    target_id: tid.to_string(),
+                                                    target_type: ttype.to_string(),
+                                                    url: url.clone(),
+                                                    title,
+                                                },
+                                            );
+                                            if !is_internal_target_type_and_url(ttype, &url) {
+                                                emit_tab = true;
+                                            }
+                                        }
+                                    }
+                                }
+                                "Target.targetDestroyed" => {
+                                    if let Some(tid) =
+                                        params.and_then(|p| p.get("targetId")).and_then(Value::as_str)
+                                    {
+                                        let mut st = state_bg.lock().unwrap();
+                                        if st.targets.remove(tid).is_some() {
+                                            emit_tab = true;
+                                        }
+                                        st.sessions.remove(tid);
+                                        if st.active_target_id.as_deref() == Some(tid) {
+                                            st.active_target_id = None;
+                                        }
+                                    }
+                                }
+                                "Target.detachedFromTarget" => {
+                                    if let Some(sid) =
+                                        params.and_then(|p| p.get("sessionId")).and_then(Value::as_str)
+                                    {
+                                        let mut st = state_bg.lock().unwrap();
+                                        st.sessions.retain(|_, v| v != sid);
+                                    }
+                                }
+                                "Page.frameNavigated" => {
+                                    if let (Some(sid), Some(frame)) =
+                                        (session_id, params.and_then(|p| p.get("frame")))
+                                    {
+                                        let is_top = frame
+                                            .get("parentId")
+                                            .and_then(Value::as_str)
+                                            .is_none();
+                                        if is_top {
+                                            if let Some(url) =
+                                                frame.get("url").and_then(Value::as_str)
+                                            {
+                                                let mut st = state_bg.lock().unwrap();
+                                                let tid = st
+                                                    .sessions
+                                                    .iter()
+                                                    .find(|(_, v)| v.as_str() == sid)
+                                                    .map(|(k, _)| k.clone());
+                                                if let Some(tid) = tid {
+                                                    if let Some(target) = st.targets.get_mut(&tid) {
+                                                        if target.url != url {
+                                                            target.url = url.to_string();
+                                                            target.title.clear();
+                                                            emit_tab = true;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+
+                            if emit_tab {
+                                if let Some(ref cb) = on_browser_event {
+                                    cb("browser:tab");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let mut map = pending_bg.lock().unwrap();
+            for (_, tx) in map.drain() {
+                let _ = tx.send(Err(CoreError::Internal("CDP pipe closed".into())));
+            }
+        });
+
+        let handle = Arc::new(Self {
+            next_id: AtomicU64::new(1),
+            writer: Mutex::new(writer),
+            pending,
+            state,
+        });
+        // Enable Target discovery immediately so Chromium streams targetCreated/targetInfoChanged.
+        let _ = handle.send_fire_and_forget(
+            "Target.setDiscoverTargets",
+            Some(json!({ "discover": true })),
+            None,
+        );
+        handle
+    }
+
+    fn send_fire_and_forget(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        session_id: Option<&str>,
+    ) -> CoreResult<()> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut msg = json!({ "id": id, "method": method });
+        if let Some(p) = params {
+            msg["params"] = p;
+        }
+        if let Some(sid) = session_id {
+            msg["sessionId"] = Value::String(sid.to_string());
+        }
+        let encoded = encode_cdp_message(&msg);
+        let mut w = self.writer.lock().unwrap();
+        w.write_all(&encoded).map_err(CoreError::Io)?;
+        let _ = w.flush();
+        Ok(())
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        session_id: Option<&str>,
+    ) -> CoreResult<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut msg = json!({ "id": id, "method": method });
+        if let Some(p) = params {
+            msg["params"] = p;
+        }
+        if let Some(sid) = session_id {
+            msg["sessionId"] = Value::String(sid.to_string());
+        }
+
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().unwrap().insert(id, tx);
+
+        let encoded = encode_cdp_message(&msg);
+        {
+            let mut w = self.writer.lock().unwrap();
+            if let Err(err) = w.write_all(&encoded) {
+                self.pending.lock().unwrap().remove(&id);
+                return Err(CoreError::Io(err));
+            }
+            let _ = w.flush();
+        }
+
+        match tokio::time::timeout(Duration::from_secs(15), rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err(CoreError::Internal("CDP response channel closed".into())),
+            Err(_) => {
+                self.pending.lock().unwrap().remove(&id);
+                Err(CoreError::Internal(format!("CDP request timed out: {method}")))
+            }
+        }
+    }
+
+    async fn session_for(&self, target_id: &str) -> CoreResult<String> {
+        if let Some(cached) = self.state.lock().unwrap().sessions.get(target_id).cloned() {
+            return Ok(cached);
+        }
+        let res = self
+            .send(
+                "Target.attachToTarget",
+                Some(json!({ "targetId": target_id, "flatten": true })),
+                None,
+            )
+            .await?;
+        let sid = res
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| CoreError::Internal(format!("Could not attach to target {target_id}")))?
+            .to_string();
+        self.state
+            .lock()
+            .unwrap()
+            .sessions
+            .insert(target_id.to_string(), sid.clone());
+        let _ = self.send("Page.enable", Some(json!({})), Some(&sid)).await;
+        Ok(sid)
+    }
+
+    async fn refresh_targets(&self) -> CoreResult<()> {
+        let res = self.send("Target.getTargets", None, None).await?;
+        if let Some(infos) = res.get("targetInfos").and_then(Value::as_array) {
+            let mut st = self.state.lock().unwrap();
+            let mut live_ids = HashSet::new();
+            for info in infos {
+                let ttype = info.get("type").and_then(Value::as_str).unwrap_or("");
+                let tid = info.get("targetId").and_then(Value::as_str).unwrap_or("");
+                if ttype != "page" || tid.is_empty() {
+                    continue;
+                }
+                live_ids.insert(tid.to_string());
+                st.targets.insert(
+                    tid.to_string(),
+                    TrackedTarget {
+                        target_id: tid.to_string(),
+                        target_type: ttype.to_string(),
+                        url: info
+                            .get("url")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        title: info
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                    },
+                );
+            }
+            st.targets.retain(|k, _| live_ids.contains(k));
+            st.sessions.retain(|k, _| live_ids.contains(k));
+            if let Some(ref active) = st.active_target_id {
+                if !live_ids.contains(active) {
+                    st.active_target_id = None;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn snapshot_tabs(&self) -> Vec<BrowserTab> {
+        let st = self.state.lock().unwrap();
+        let active_id = st.active_target_id.as_deref();
+        st.targets
+            .values()
+            .filter(|t| !is_internal_target_type_and_url(&t.target_type, &t.url))
+            .map(|t| BrowserTab {
+                id: t.target_id.clone(),
+                target_id: t.target_id.clone(),
+                url: if t.url.is_empty() {
+                    "about:blank".to_string()
+                } else {
+                    t.url.clone()
+                },
+                title: t.title.clone(),
+                active: active_id == Some(t.target_id.as_str()),
+            })
+            .collect()
+    }
+}
+
 struct ChromiumHostInner {
     chromium_path: Option<PathBuf>,
     data_parent_dir: PathBuf,
@@ -331,9 +702,10 @@ struct ChromiumHostInner {
     host_mode: bool,
     exit_on_quit: bool,
     child: Option<Child>,
-    /// Parent write end of Chromium's `--remote-debugging-pipe` (child FD 3).
-    /// Must remain open for the lifetime of Chromium or Chromium exits immediately.
-    _cdp_write: Option<File>,
+    /// Live CDP pipe client attached to Chromium's `--remote-debugging-pipe` (FDs 3 & 4).
+    /// Keeping this open keeps Chromium alive and enables real native web tabs.
+    cdp: Option<Arc<CdpPipeHandle>>,
+    on_browser_event: Option<BrowserEventCallback>,
 }
 
 #[derive(Clone)]
@@ -370,9 +742,251 @@ impl ChromiumHostManager {
                 host_mode,
                 exit_on_quit,
                 child: None,
-                _cdp_write: None,
+                cdp: None,
+                on_browser_event: None,
             })),
         }
+    }
+
+    pub fn set_event_callback(&self, cb: BrowserEventCallback) {
+        self.inner.lock().unwrap().on_browser_event = Some(cb);
+    }
+
+    fn cdp_handle(&self) -> CoreResult<Arc<CdpPipeHandle>> {
+        self.inner
+            .lock()
+            .unwrap()
+            .cdp
+            .clone()
+            .ok_or_else(|| CoreError::Internal("Browser is not running".into()))
+    }
+
+    pub async fn list_tabs(&self) -> CoreResult<Vec<BrowserTab>> {
+        let cdp = self.cdp_handle()?;
+        cdp.refresh_targets().await?;
+        Ok(cdp.snapshot_tabs())
+    }
+
+    pub async fn open_tab(&self, url: &str) -> CoreResult<BrowserTab> {
+        validate_tab_url(url).map_err(|msg| CoreError::InvalidPath(msg.to_string()))?;
+        let cdp = self.cdp_handle()?;
+        cdp.refresh_targets().await?;
+
+        // If there is a lone about:blank page target (launch debris), reuse it
+        // instead of stacking a second tab, matching server/browser/browser-session.ts.
+        let lone_blank = {
+            let st = cdp.state.lock().unwrap();
+            let pages: Vec<&TrackedTarget> = st
+                .targets
+                .values()
+                .filter(|t| !is_internal_target_type_and_url(&t.target_type, &t.url))
+                .collect();
+            if pages.len() == 1
+                && (pages[0].url.is_empty() || pages[0].url == "about:blank")
+            {
+                Some(pages[0].target_id.clone())
+            } else {
+                None
+            }
+        };
+
+        if let Some(tid) = lone_blank {
+            let sid = cdp.session_for(&tid).await?;
+            let nav = cdp
+                .send("Page.navigate", Some(json!({ "url": url })), Some(&sid))
+                .await?;
+            if let Some(err_text) = nav.get("errorText").and_then(Value::as_str) {
+                return Err(CoreError::Internal(err_text.to_string()));
+            }
+            let _ = cdp
+                .send("Target.activateTarget", Some(json!({ "targetId": tid })), None)
+                .await;
+            let _ = cdp
+                .send("Page.bringToFront", Some(json!({})), Some(&sid))
+                .await;
+            {
+                let mut st = cdp.state.lock().unwrap();
+                st.active_target_id = Some(tid.clone());
+                if let Some(t) = st.targets.get_mut(&tid) {
+                    t.url = url.to_string();
+                }
+            }
+            return Ok(BrowserTab {
+                id: tid.clone(),
+                target_id: tid,
+                url: url.to_string(),
+                title: String::new(),
+                active: true,
+            });
+        }
+
+        let no_windows = {
+            let st = cdp.state.lock().unwrap();
+            st.targets.is_empty()
+        };
+        let created = match cdp
+            .send(
+                "Target.createTarget",
+                Some(json!({ "url": url, "newWindow": no_windows, "background": false })),
+                None,
+            )
+            .await
+        {
+            Ok(v) => v,
+            Err(CoreError::Internal(msg)) if msg.to_lowercase().contains("no browser is open") => {
+                cdp.send(
+                    "Target.createTarget",
+                    Some(json!({ "url": url, "newWindow": true, "background": false })),
+                    None,
+                )
+                .await?
+            }
+            Err(e) => return Err(e),
+        };
+        let tid = created
+            .get("targetId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| CoreError::Internal("Target.createTarget returned no targetId".into()))?
+            .to_string();
+        let _ = cdp
+            .send("Target.activateTarget", Some(json!({ "targetId": tid })), None)
+            .await;
+        if let Ok(sid) = cdp.session_for(&tid).await {
+            let _ = cdp
+                .send("Page.bringToFront", Some(json!({})), Some(&sid))
+                .await;
+        }
+        {
+            let mut st = cdp.state.lock().unwrap();
+            st.active_target_id = Some(tid.clone());
+            st.targets.insert(
+                tid.clone(),
+                TrackedTarget {
+                    target_id: tid.clone(),
+                    target_type: "page".into(),
+                    url: url.to_string(),
+                    title: String::new(),
+                },
+            );
+        }
+        Ok(BrowserTab {
+            id: tid.clone(),
+            target_id: tid,
+            url: url.to_string(),
+            title: String::new(),
+            active: true,
+        })
+    }
+
+    pub async fn activate_tab(&self, id: &str) -> CoreResult<BrowserTab> {
+        let cdp = self.cdp_handle()?;
+        cdp.send("Target.activateTarget", Some(json!({ "targetId": id })), None)
+            .await?;
+        if let Ok(sid) = cdp.session_for(id).await {
+            let _ = cdp
+                .send("Page.bringToFront", Some(json!({})), Some(&sid))
+                .await;
+        }
+        let tab = {
+            let mut st = cdp.state.lock().unwrap();
+            st.active_target_id = Some(id.to_string());
+            let target = st.targets.get(id);
+            BrowserTab {
+                id: id.to_string(),
+                target_id: id.to_string(),
+                url: target
+                    .map(|t| t.url.clone())
+                    .filter(|u| !u.is_empty())
+                    .unwrap_or_else(|| "about:blank".into()),
+                title: target.map(|t| t.title.clone()).unwrap_or_default(),
+                active: true,
+            }
+        };
+        Ok(tab)
+    }
+
+    pub async fn close_tab(&self, id: &str) -> CoreResult<()> {
+        let cdp = self.cdp_handle()?;
+        cdp.send("Target.closeTarget", Some(json!({ "targetId": id })), None)
+            .await?;
+        let mut st = cdp.state.lock().unwrap();
+        st.targets.remove(id);
+        st.sessions.remove(id);
+        if st.active_target_id.as_deref() == Some(id) {
+            st.active_target_id = None;
+        }
+        Ok(())
+    }
+
+    pub async fn navigate_tab(&self, id: &str, url: &str) -> CoreResult<BrowserTab> {
+        validate_tab_url(url).map_err(|msg| CoreError::InvalidPath(msg.to_string()))?;
+        let cdp = self.cdp_handle()?;
+        let sid = cdp.session_for(id).await?;
+        let res = cdp
+            .send("Page.navigate", Some(json!({ "url": url })), Some(&sid))
+            .await?;
+        if let Some(err_text) = res.get("errorText").and_then(Value::as_str) {
+            return Err(CoreError::Internal(err_text.to_string()));
+        }
+        let _ = cdp
+            .send("Target.activateTarget", Some(json!({ "targetId": id })), None)
+            .await;
+        let _ = cdp
+            .send("Page.bringToFront", Some(json!({})), Some(&sid))
+            .await;
+        {
+            let mut st = cdp.state.lock().unwrap();
+            st.active_target_id = Some(id.to_string());
+            if let Some(t) = st.targets.get_mut(id) {
+                t.url = url.to_string();
+                t.title.clear();
+            }
+        }
+        Ok(BrowserTab {
+            id: id.to_string(),
+            target_id: id.to_string(),
+            url: url.to_string(),
+            title: String::new(),
+            active: true,
+        })
+    }
+
+    pub async fn navigate_history(&self, id: &str, delta: isize) -> CoreResult<bool> {
+        let cdp = self.cdp_handle()?;
+        let sid = cdp.session_for(id).await?;
+        let hist = cdp
+            .send("Page.getNavigationHistory", Some(json!({})), Some(&sid))
+            .await?;
+        let current = hist
+            .get("currentIndex")
+            .and_then(Value::as_i64)
+            .unwrap_or(0) as isize;
+        let entries = hist
+            .get("entries")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let next = current + delta;
+        if next < 0 || (next as usize) >= entries.len() {
+            return Ok(true); // skipped
+        }
+        if let Some(entry_id) = entries[next as usize].get("id").and_then(Value::as_i64) {
+            cdp.send(
+                "Page.navigateToHistoryEntry",
+                Some(json!({ "entryId": entry_id })),
+                Some(&sid),
+            )
+            .await?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    pub async fn reload_tab(&self, id: &str) -> CoreResult<()> {
+        let cdp = self.cdp_handle()?;
+        let sid = cdp.session_for(id).await?;
+        cdp.send("Page.reload", Some(json!({})), Some(&sid)).await?;
+        Ok(())
     }
 
     pub fn status(&self) -> ChromiumHostStatus {
@@ -465,10 +1079,12 @@ impl ChromiumHostManager {
             .map(Stdio::from)
             .unwrap_or_else(|_| Stdio::null());
 
-        let (child, cdp_write_file) = spawn_chromium_with_cdp_pipes(&bin, &args, stdout_cfg, stderr_cfg)?;
+        let on_event = guard.on_browser_event.clone();
+        let (child, cdp_handle) =
+            spawn_chromium_with_cdp_pipes(&bin, &args, stdout_cfg, stderr_cfg, on_event)?;
         let pid = child.id();
         guard.child = Some(child);
-        guard._cdp_write = cdp_write_file;
+        guard.cdp = cdp_handle;
 
         if guard.exit_on_quit {
             let watcher = Arc::clone(&self.inner);
@@ -481,7 +1097,7 @@ impl ChromiumHostManager {
                 };
                 if exited {
                     g.child = None;
-                    g._cdp_write = None;
+                    g.cdp = None;
                     drop(g);
                     std::process::exit(0);
                 }
@@ -507,7 +1123,8 @@ fn spawn_chromium_with_cdp_pipes(
     args: &[String],
     stdout_cfg: Stdio,
     stderr_cfg: Stdio,
-) -> CoreResult<(Child, Option<File>)> {
+    on_browser_event: Option<BrowserEventCallback>,
+) -> CoreResult<(Child, Option<Arc<CdpPipeHandle>>)> {
     use std::os::unix::io::FromRawFd;
     use std::os::unix::process::CommandExt;
 
@@ -584,17 +1201,9 @@ fn spawn_chromium_with_cdp_pipes(
     match spawn_res {
         Ok(child) => {
             let cdp_write = unsafe { File::from_raw_fd(to_chrome[1]) };
-            let mut cdp_read = unsafe { File::from_raw_fd(from_chrome[0]) };
-            // Drain FD 4 on a background thread so Chromium never blocks writing CDP events.
-            std::thread::spawn(move || {
-                let mut buf = [0u8; 4096];
-                while let Ok(n) = cdp_read.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                }
-            });
-            Ok((child, Some(cdp_write)))
+            let cdp_read = unsafe { File::from_raw_fd(from_chrome[0]) };
+            let handle = CdpPipeHandle::new(cdp_write, cdp_read, on_browser_event);
+            Ok((child, Some(handle)))
         }
         Err(err) => {
             unsafe {
@@ -612,7 +1221,8 @@ fn spawn_chromium_with_cdp_pipes(
     args: &[String],
     stdout_cfg: Stdio,
     stderr_cfg: Stdio,
-) -> CoreResult<(Child, Option<File>)> {
+    _on_browser_event: Option<BrowserEventCallback>,
+) -> CoreResult<(Child, Option<Arc<CdpPipeHandle>>)> {
     let child = Command::new(bin)
         .args(args)
         .stdin(Stdio::null())

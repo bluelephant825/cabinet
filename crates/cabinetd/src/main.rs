@@ -100,6 +100,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
     let chromium = ChromiumHostManager::from_env(&config.data_parent_dir);
+    let browser_events = events.clone();
+    chromium.set_event_callback(Arc::new(move |event_type: &str| {
+        browser_events.publish("browser", event_type, None);
+    }));
     let state = AppState {
         config: Arc::new(config),
         auth: KbAuthGate::new(),

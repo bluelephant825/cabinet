@@ -179,7 +179,7 @@ pub fn router() -> Router<AppState> {
                 .delete(api_agents_conversation_delete),
         )
         .route("/api/agents/events", get(api_agents_events_sse))
-        // Browser Bookmarks & helpers
+        // Browser Bookmarks & native Chromium tab controls
         .route(
             "/api/browser/bookmarks",
             get(api_browser_bookmarks_get)
@@ -188,10 +188,38 @@ pub fn router() -> Router<AppState> {
                 .delete(api_browser_bookmarks_delete),
         )
         .route("/api/browser/frame-check", get(api_browser_frame_check))
-        .route("/api/browser/tabs", get(api_browser_tabs_get))
+        .route("/api/browser/launch", post(api_browser_launch))
+        .route(
+            "/api/browser/tabs",
+            get(api_browser_tabs_get).post(api_browser_tabs_open),
+        )
+        .route(
+            "/api/browser/tabs/{id}/activate",
+            post(api_browser_tabs_activate),
+        )
+        .route("/api/browser/tabs/{id}/close", post(api_browser_tabs_close))
+        .route(
+            "/api/browser/tabs/{id}/navigate",
+            post(api_browser_tabs_navigate),
+        )
+        .route("/api/browser/tabs/{id}/back", post(api_browser_tabs_back))
+        .route(
+            "/api/browser/tabs/{id}/forward",
+            post(api_browser_tabs_forward),
+        )
+        .route(
+            "/api/browser/tabs/{id}/reload",
+            post(api_browser_tabs_reload),
+        )
+        .route(
+            "/api/browser/tabs/{id}/fit-width",
+            post(api_browser_tabs_fit_width),
+        )
+        .route("/api/browser/window/bounds", post(api_browser_window_noop))
+        .route("/api/browser/window/focus", post(api_browser_window_noop))
         // Phase 9 workspace utilities: documents status, uploads, canvas, user profile, skills, history, public pages, telemetry
         .route("/api/documents/status", get(api_documents_status))
-        .route("/api/documents/events", get(api_agents_events_sse))
+        .route("/api/documents/events", get(api_documents_events_sse))
         .route("/api/documents/open", post(api_documents_open))
         .route("/api/documents/close", post(api_documents_close))
         .route(
@@ -2147,12 +2175,174 @@ async fn api_browser_frame_check(
     })))
 }
 
+async fn api_documents_events_sse(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let wanted_channel = query
+        .get("channel")
+        .map(String::as_str)
+        .unwrap_or("*")
+        .to_string();
+    let rx = state.events.subscribe();
+    let stream = stream::unfold((rx, wanted_channel), |(mut rx, wanted)| async move {
+        loop {
+            match rx.recv().await {
+                Ok(evt) if wanted == "*" || evt.channel == wanted => {
+                    let payload = json!({
+                        "channel": evt.channel,
+                        "type": evt.event_type,
+                        "path": evt.path,
+                        "timestamp": evt.timestamp,
+                    });
+                    if let Ok(json_str) = serde_json::to_string(&payload) {
+                        let sse_evt = Event::default().data(json_str);
+                        return Some((Ok(sse_evt), (rx, wanted)));
+                    }
+                }
+                Ok(_) | Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => return None,
+            }
+        }
+    });
+    Ok(Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(20))
+            .text("ping"),
+    ))
+}
+
+async fn api_browser_launch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let status = state
+        .chromium
+        .launch(cabinet_core::browser::LaunchChromiumRequest::default())?;
+    state.events.publish("browser", "browser:status", None);
+    Ok(Json(json!({
+        "ok": true,
+        "status": if status.running { "running" } else { "stopped" },
+    })))
+}
+
 async fn api_browser_tabs_get(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<JsonValue>, ApiError> {
     require_browser_auth(&state, &headers)?;
-    Ok(Json(json!({ "tabs": [] })))
+    let tabs = match state.chromium.list_tabs().await {
+        Ok(list) => list,
+        Err(_) => Vec::new(),
+    };
+    Ok(Json(json!({ "tabs": tabs })))
+}
+
+async fn api_browser_tabs_open(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<JsonValue>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let url = payload
+        .get("url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CoreError::InvalidPath("url is required".into()))?;
+    let tab = state.chromium.open_tab(url).await?;
+    state.events.publish("browser", "browser:tab", None);
+    Ok(Json(json!({ "tab": tab })))
+}
+
+async fn api_browser_tabs_activate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let tab = state.chromium.activate_tab(&id).await?;
+    state.events.publish("browser", "browser:tab", None);
+    Ok(Json(json!({ "tab": tab })))
+}
+
+async fn api_browser_tabs_close(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    state.chromium.close_tab(&id).await?;
+    state.events.publish("browser", "browser:tab", None);
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn api_browser_tabs_navigate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(payload): Json<JsonValue>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let url = payload
+        .get("url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CoreError::InvalidPath("url is required".into()))?;
+    let tab = state.chromium.navigate_tab(&id, url).await?;
+    state.events.publish("browser", "browser:tab", None);
+    Ok(Json(json!({ "tab": tab })))
+}
+
+async fn api_browser_tabs_back(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let skipped = state.chromium.navigate_history(&id, -1).await?;
+    Ok(Json(json!({ "ok": true, "skipped": skipped })))
+}
+
+async fn api_browser_tabs_forward(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let skipped = state.chromium.navigate_history(&id, 1).await?;
+    Ok(Json(json!({ "ok": true, "skipped": skipped })))
+}
+
+async fn api_browser_tabs_reload(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    state.chromium.reload_tab(&id).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn api_browser_tabs_fit_width(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(_id): AxumPath<String>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({ "ok": true, "applied": false })))
+}
+
+async fn api_browser_window_noop(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn api_documents_status(
@@ -3691,10 +3881,17 @@ async fn api_browser_status(
 ) -> Result<Json<JsonValue>, ApiError> {
     require_browser_auth(&state, &headers)?;
     let status = state.chromium.status();
+    let origin = headers
+        .get("x-cabinet-client-origin")
+        .or_else(|| headers.get(axum::http::header::ORIGIN))
+        .and_then(|v| v.to_str().ok());
+    let loopback = cabinet_core::browser::is_loopback_origin(origin);
+    let available = loopback && status.running;
+    let eligible = loopback && (status.running || status.chromium_path.is_some());
     Ok(Json(json!({
-        "status": "stopped",
-        "available": false,
-        "eligible": false,
+        "status": if status.running { "running" } else { "stopped" },
+        "available": available,
+        "eligible": eligible,
         "running": status.running,
         "hostMode": status.host_mode,
         "version": "cabinet-chromium",
