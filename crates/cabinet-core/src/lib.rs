@@ -14,6 +14,7 @@ pub mod markdown;
 pub mod path_policy;
 pub mod pty;
 pub mod rooms;
+pub mod rss;
 pub mod runner;
 pub mod scheduler;
 pub mod search;

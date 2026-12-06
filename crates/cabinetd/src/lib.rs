@@ -64,6 +64,7 @@ use cabinet_core::rooms::{
     CreateRoomRequest, DeleteRoomResponse, HomeConfig, RoomMeta, RoomsListResponse,
     UpdateRoomRequest, create_room, delete_room, list_rooms, update_room_meta,
 };
+use cabinet_core::rss::RssManager;
 use cabinet_core::runner::{
     AgentRunInfo, AgentRunner, ErrorClassification, ProviderInfo, StartAgentRunRequest,
     detect_providers,
@@ -91,6 +92,7 @@ pub struct AppState {
     pub pty: PtyManager,
     pub runner: AgentRunner,
     pub scheduler: JobScheduler,
+    pub rss: RssManager,
     pub events: EventBus,
     pub watcher: Arc<FileWatcherHandle>,
     pub started_at: Instant,
@@ -2266,6 +2268,7 @@ mod tests {
         let pty = PtyManager::new(data_dir.clone(), events.clone());
         let runner = AgentRunner::new(data_dir, events.clone());
         let scheduler = JobScheduler::new(events.clone()).with_runner(runner.clone());
+        let rss = RssManager::new(config.data_dir.clone());
         let chromium = ChromiumHostManager::from_env(&config.data_parent_dir);
         let state = AppState {
             config: Arc::new(config),
@@ -2278,6 +2281,7 @@ mod tests {
             pty,
             runner,
             scheduler,
+            rss,
             events,
             watcher: Arc::new(FileWatcherHandle::disabled()),
             started_at: Instant::now(),
@@ -2431,5 +2435,145 @@ mod tests {
         )
         .unwrap();
         assert!(!bad_body.allowed);
+    }
+
+    #[tokio::test]
+    async fn rss_endpoints_serve_cached_articles_and_actions() {
+        let (tmp, app) = test_app(None);
+        let room_dir = tmp.path();
+        let feed_id = "feed-test-1";
+        let cfg = cabinet_core::rss::RssConfig {
+            version: 1,
+            revision: 1,
+            automatic: true,
+            interval_minutes: 30,
+            retention: 500,
+            feeds: vec![cabinet_core::rss::RssFeed {
+                id: feed_id.into(),
+                url: "https://example.com/feed.xml".into(),
+                name: "Example Feed".into(),
+                folder: "Tech".into(),
+                enabled: true,
+                added_at: "2026-10-06T00:00:00Z".into(),
+            }],
+            rules: vec![],
+            briefs: vec![],
+        };
+        cabinet_core::rss::write_rss_config(room_dir, &cfg).unwrap();
+        let cache = cabinet_core::rss::RssCache {
+            version: 1,
+            articles: vec![cabinet_core::rss::RssArticle {
+                id: "art-1".into(),
+                feed_id: feed_id.into(),
+                title: "First Article".into(),
+                url: Some("https://example.com/1".into()),
+                html: "<p>Full body</p>".into(),
+                text: "Full body".into(),
+                authors: vec!["Ada".into()],
+                categories: vec!["AI".into()],
+                language: Some("en".into()),
+                published_at: Some("2026-10-06T12:00:00Z".into()),
+                first_seen_at: "2026-10-06T12:05:00Z".into(),
+                read: false,
+            }],
+            seen: vec!["art-1".into()],
+            checked_at: Some("2026-10-06T12:05:00Z".into()),
+            ..Default::default()
+        };
+        cabinet_core::rss::write_rss_cache(room_dir, feed_id, &cache).unwrap();
+
+        let state_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/rss/state?room=.")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(state_res.status(), StatusCode::OK);
+        let state_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(state_res.into_body(), 1024 * 1024).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(state_json["room"], ".");
+        assert_eq!(state_json["feeds"][0]["unread"], 1);
+        assert_eq!(state_json["feeds"][0]["checkedAt"], "2026-10-06T12:05:00Z");
+
+        let list_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/rss/articles?room=.&limit=10")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_res.status(), StatusCode::OK);
+        let list_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(list_res.into_body(), 1024 * 1024).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(list_json["total"], 1);
+        assert_eq!(list_json["articles"][0]["title"], "First Article");
+        assert_eq!(list_json["articles"][0]["feedName"], "Example Feed");
+        assert_eq!(list_json["articles"][0]["html"], "");
+
+        let detail_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/rss/articles?room=.&id=art-1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(detail_res.status(), StatusCode::OK);
+        let detail_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(detail_res.into_body(), 1024 * 1024).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(detail_json["articles"][0]["html"], "<p>Full body</p>");
+
+        let read_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/rss/action")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"room":".","action":"read","id":"art-1","read":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read_res.status(), StatusCode::OK);
+        let read_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(read_res.into_body(), 1024 * 1024).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(read_json["feeds"][0]["unread"], 0);
+
+        let export_res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/rss/export?room=.")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(export_res.status(), StatusCode::OK);
+        let opml = String::from_utf8(
+            axum::body::to_bytes(export_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(opml.contains("https://example.com/feed.xml"));
     }
 }

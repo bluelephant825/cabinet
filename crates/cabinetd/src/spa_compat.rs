@@ -37,8 +37,14 @@ use cabinet_core::rooms::{
     UpdateRoomRequest, delete_room, list_rooms, list_root_cabinets, patch_home_config,
     read_cabinet_manifest_json, set_active_cabinet, update_room_meta,
 };
+use cabinet_core::rss::{
+    RssCache, RssFeed, RssRule, export_opml, extract_host, matching_rules, new_rss_id,
+    parse_opml_import, read_rss_cache, read_rss_config, resolve_room_dir, valid_rss_id,
+    write_rss_cache, write_rss_config,
+};
 use cabinet_core::runner::find_executable_on_path;
 use cabinet_core::search::SearchScope;
+use cabinet_core::ssrf::validate_public_http_url;
 
 use crate::{
     ApiError, AppState, CabinetHintQuery, ConversationListQuery, SearchQuery, TreeQuery, is_truthy,
@@ -320,6 +326,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/rss/state", get(api_rss_state))
         .route("/api/rss/articles", get(api_rss_articles))
+        .route("/api/rss/export", get(api_rss_export))
         .route("/api/rss/action", post(api_rss_action))
         .route("/api/system/client-log", post(api_telemetry_noop))
         .route("/api/kb/pages/meta", post(api_kb_pages_meta))
@@ -4048,146 +4055,671 @@ async fn api_agents_skills_scan(
     Ok(Json(json!({ "count": 0, "results": [] })))
 }
 
+#[derive(Debug, Deserialize)]
+struct RssRoomQuery {
+    room: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RssArticlesQuery {
+    room: Option<String>,
+    feed_id: Option<String>,
+    id: Option<String>,
+    unread: Option<String>,
+    excluded: Option<String>,
+    offset: Option<String>,
+    limit: Option<String>,
+}
+
+fn rss_json_response(status: StatusCode, body: JsonValue) -> Response {
+    (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+}
+
+fn rss_error_response(status: StatusCode, message: &str) -> Response {
+    rss_json_response(status, json!({ "error": message }))
+}
+
+fn rss_room_key(raw: Option<&str>) -> String {
+    let trimmed = raw.unwrap_or(".").trim();
+    if trimmed.is_empty() {
+        ".".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 async fn api_rss_state(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<JsonValue>, ApiError> {
+    Query(q): Query<RssRoomQuery>,
+) -> Result<Response, ApiError> {
     require_browser_auth(&state, &headers)?;
-    let rss_path = state
-        .config
-        .data_dir
-        .join(".agents")
-        .join(".config")
-        .join("rss.json");
-    let raw_cfg = read_json_file(&rss_path).unwrap_or_else(|| json!({}));
-    let revision = raw_cfg
-        .get("revision")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let automatic = raw_cfg
-        .get("automatic")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let interval_minutes = raw_cfg
-        .get("intervalMinutes")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(30);
-    let retention = raw_cfg
-        .get("retention")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(500);
-    let raw_feeds = raw_cfg
-        .get("feeds")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let rules = raw_cfg
-        .get("rules")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let briefs = raw_cfg
-        .get("briefs")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-
-    let feeds_with_status: Vec<JsonValue> = raw_feeds
-        .iter()
-        .map(|f| {
-            let mut obj = f.as_object().cloned().unwrap_or_default();
-            obj.entry("unread".to_string()).or_insert_with(|| json!(0));
-            obj.entry("excluded".to_string()).or_insert_with(|| json!(0));
-            obj.entry("checkedAt".to_string())
-                .or_insert_with(|| JsonValue::Null);
-            obj.entry("error".to_string())
-                .or_insert_with(|| JsonValue::Null);
-            obj.entry("refreshing".to_string())
-                .or_insert_with(|| json!(false));
-            JsonValue::Object(obj)
-        })
-        .collect();
-
-    Ok(Json(json!({
-        "room": ".",
-        "nextRuns": {},
-        "config": {
-            "version": 1,
-            "revision": revision,
-            "automatic": automatic,
-            "intervalMinutes": interval_minutes,
-            "retention": retention,
-            "feeds": raw_feeds,
-            "rules": rules,
-            "briefs": briefs,
-        },
-        "feeds": feeds_with_status,
-        "runs": [],
-        "timezone": "UTC",
-    })))
+    let room = rss_room_key(q.room.as_deref());
+    match state.rss.build_state(&room) {
+        Ok(val) => Ok(rss_json_response(StatusCode::OK, val)),
+        Err(CoreError::NotFound(msg)) => Ok(rss_error_response(StatusCode::NOT_FOUND, &msg)),
+        Err(CoreError::InvalidPath(msg)) => Ok(rss_error_response(StatusCode::BAD_REQUEST, &msg)),
+        Err(e) => Err(e.into()),
+    }
 }
 
 async fn api_rss_articles(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<JsonValue>, ApiError> {
+    Query(q): Query<RssArticlesQuery>,
+) -> Result<Response, ApiError> {
     require_browser_auth(&state, &headers)?;
-    Ok(Json(json!({ "articles": [] })))
+    let room = rss_room_key(q.room.as_deref());
+    let room_dir = match resolve_room_dir(&state.config.data_dir, &room) {
+        Ok(d) => d,
+        Err(CoreError::NotFound(msg)) => return Ok(rss_error_response(StatusCode::NOT_FOUND, &msg)),
+        Err(CoreError::InvalidPath(msg)) => {
+            return Ok(rss_error_response(StatusCode::BAD_REQUEST, &msg));
+        }
+        Err(e) => return Err(e.into()),
+    };
+
+    let config = read_rss_config(&room_dir);
+    let feed_filter = q
+        .feed_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(fid) = feed_filter {
+        if !config.feeds.iter().any(|f| f.id == fid) {
+            return Ok(rss_error_response(
+                StatusCode::NOT_FOUND,
+                "Feed not found in this room",
+            ));
+        }
+    }
+
+    let id_filter = q.id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let unread_only = q.unread.as_deref() == Some("1");
+    let include_excluded = q.excluded.as_deref() == Some("1");
+    let offset = q
+        .offset
+        .as_deref()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    let limit = q
+        .limit
+        .as_deref()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .map(|n| n.min(100))
+        .unwrap_or(50);
+
+    let now_ms = Utc::now().timestamp_millis();
+    let mut matched: Vec<(String, String, JsonValue)> = Vec::new();
+
+    for feed in config
+        .feeds
+        .iter()
+        .filter(|f| feed_filter.is_none_or(|fid| f.id == fid))
+    {
+        let cache = read_rss_cache(&room_dir, &feed.id);
+        for article in cache.articles {
+            if let Some(target_id) = id_filter {
+                if article.id != target_id {
+                    continue;
+                }
+            }
+            if unread_only && article.read {
+                continue;
+            }
+            let excluded_by = matching_rules(&article, &config.rules, &feed.folder, now_ms);
+            if !include_excluded && !excluded_by.is_empty() {
+                continue;
+            }
+
+            let sort_ts = article
+                .published_at
+                .clone()
+                .unwrap_or_else(|| article.first_seen_at.clone());
+            let sort_id = article.id.clone();
+
+            let (html_out, text_out) = if id_filter.is_some() {
+                (article.html, article.text)
+            } else {
+                (String::new(), article.text.chars().take(300).collect())
+            };
+
+            let item = json!({
+                "id": article.id,
+                "feedId": article.feed_id,
+                "title": article.title,
+                "url": article.url,
+                "html": html_out,
+                "text": text_out,
+                "authors": article.authors,
+                "categories": article.categories,
+                "language": article.language,
+                "publishedAt": article.published_at,
+                "firstSeenAt": article.first_seen_at,
+                "read": article.read,
+                "excludedBy": excluded_by,
+                "feedName": feed.name,
+            });
+            matched.push((sort_ts, sort_id, item));
+        }
+    }
+
+    matched.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+
+    if id_filter.is_some() && matched.is_empty() {
+        return Ok(rss_error_response(
+            StatusCode::NOT_FOUND,
+            "Article not found in this room",
+        ));
+    }
+
+    let total = matched.len();
+    let page: Vec<JsonValue> = matched
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|(_, _, item)| item)
+        .collect();
+
+    Ok(rss_json_response(
+        StatusCode::OK,
+        json!({
+            "total": total,
+            "articles": page,
+        }),
+    ))
+}
+
+async fn api_rss_export(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<RssRoomQuery>,
+) -> Result<Response, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let room = rss_room_key(q.room.as_deref());
+    let room_dir = match resolve_room_dir(&state.config.data_dir, &room) {
+        Ok(d) => d,
+        Err(CoreError::NotFound(msg)) => return Ok(rss_error_response(StatusCode::NOT_FOUND, &msg)),
+        Err(CoreError::InvalidPath(msg)) => {
+            return Ok(rss_error_response(StatusCode::BAD_REQUEST, &msg));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let config = read_rss_config(&room_dir);
+    let opml = export_opml(&config.feeds);
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/x-opml; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"cabinet-feeds.opml\"",
+            ),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        opml,
+    )
+        .into_response())
 }
 
 async fn api_rss_action(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(body): Json<JsonValue>,
-) -> Result<Json<JsonValue>, ApiError> {
+) -> Result<Response, ApiError> {
     require_browser_auth(&state, &headers)?;
+    let room = rss_room_key(body.get("room").and_then(|v| v.as_str()));
+    let room_dir = match resolve_room_dir(&state.config.data_dir, &room) {
+        Ok(d) => d,
+        Err(CoreError::NotFound(msg)) => return Ok(rss_error_response(StatusCode::NOT_FOUND, &msg)),
+        Err(CoreError::InvalidPath(msg)) => {
+            return Ok(rss_error_response(StatusCode::BAD_REQUEST, &msg));
+        }
+        Err(e) => return Err(e.into()),
+    };
+
     let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("");
-    let config_dir = state.config.data_dir.join(".agents").join(".config");
-    let rss_path = config_dir.join("rss.json");
-    let mut cfg = read_json_file(&rss_path)
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-    cfg.entry("version".to_string()).or_insert_with(|| json!(1));
-    let next_rev = cfg.get("revision").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
+    let feed_id_opt = body
+        .get("feedId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut config = read_rss_config(&room_dir);
+    if let Some(fid) = feed_id_opt {
+        if !config.feeds.iter().any(|f| f.id == fid) {
+            return Ok(rss_error_response(
+                StatusCode::NOT_FOUND,
+                "Feed not found in this room",
+            ));
+        }
+    }
 
     match action {
-        "settings" => {
-            if let Some(v) = body.get("automatic") {
-                cfg.insert("automatic".into(), v.clone());
+        "refresh" => {
+            for feed in config
+                .feeds
+                .iter()
+                .filter(|f| f.enabled && feed_id_opt.is_none_or(|fid| f.id == fid))
+                .cloned()
+            {
+                state.rss.queue_refresh(&room, feed);
             }
-            if let Some(v) = body.get("intervalMinutes") {
-                cfg.insert("intervalMinutes".into(), v.clone());
-            }
-            if let Some(v) = body.get("retention") {
-                cfg.insert("retention".into(), v.clone());
-            }
-            cfg.insert("revision".into(), json!(next_rev));
-            fs::create_dir_all(&config_dir).map_err(CoreError::Io)?;
-            let serialized = serde_json::to_string_pretty(&JsonValue::Object(cfg))
-                .map_err(|e| CoreError::Internal(format!("rss.json serialize failed: {e}")))?;
-            fs::write(&rss_path, serialized.as_bytes()).map_err(CoreError::Io)?;
+            let snapshot = state.rss.build_state(&room)?;
+            return Ok(rss_json_response(StatusCode::OK, snapshot));
         }
-        "feed-remove" => {
-            if let Some(id) = body.get("id").and_then(|v| v.as_str()) {
-                let mut feeds = cfg
-                    .get("feeds")
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_default();
-                feeds.retain(|f| f.get("id").and_then(|v| v.as_str()) != Some(id));
-                cfg.insert("feeds".into(), JsonValue::Array(feeds));
-                cfg.insert("revision".into(), json!(next_rev));
-                fs::create_dir_all(&config_dir).map_err(CoreError::Io)?;
-                let serialized = serde_json::to_string_pretty(&JsonValue::Object(cfg))
-                    .map_err(|e| CoreError::Internal(format!("rss.json serialize failed: {e}")))?;
-                fs::write(&rss_path, serialized.as_bytes()).map_err(CoreError::Io)?;
+        "opml-preview" => {
+            let content = body.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            let (added, duplicates, invalid) = parse_opml_import(content, &config.feeds);
+            return Ok(rss_json_response(
+                StatusCode::OK,
+                json!({
+                    "added": added,
+                    "duplicates": duplicates,
+                    "invalid": invalid,
+                }),
+            ));
+        }
+        "rule-preview" => {
+            let Some(rule_val) = body.get("rule") else {
+                return Ok(rss_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid exclusion rule",
+                ));
+            };
+            let rule: RssRule = match serde_json::from_value(rule_val.clone()) {
+                Ok(r) => r,
+                Err(_) => {
+                    return Ok(rss_error_response(
+                        StatusCode::BAD_REQUEST,
+                        "Invalid exclusion rule",
+                    ));
+                }
+            };
+            let now_ms = Utc::now().timestamp_millis();
+            let mut matches = Vec::new();
+            for feed in &config.feeds {
+                let cache = read_rss_cache(&room_dir, &feed.id);
+                for article in &cache.articles {
+                    if !matching_rules(article, std::slice::from_ref(&rule), &feed.folder, now_ms)
+                        .is_empty()
+                    {
+                        matches.push(json!({
+                            "title": article.title,
+                            "feedName": feed.name,
+                        }));
+                    }
+                }
             }
+            let count = matches.len();
+            matches.truncate(20);
+            return Ok(rss_json_response(
+                StatusCode::OK,
+                json!({ "count": count, "matches": matches }),
+            ));
+        }
+        "read" => {
+            let Some(read_flag) = body.get("read").and_then(|v| v.as_bool()) else {
+                return Ok(rss_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid reading state",
+                ));
+            };
+            let target_id = body
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let now_ms = Utc::now().timestamp_millis();
+            let mut found_target = target_id.is_none();
+
+            for feed in config
+                .feeds
+                .iter()
+                .filter(|f| feed_id_opt.is_none_or(|fid| f.id == fid))
+            {
+                let mut cache = read_rss_cache(&room_dir, &feed.id);
+                let mut changed = false;
+                for article in &mut cache.articles {
+                    let should_update = if let Some(id) = target_id {
+                        if article.id == id {
+                            found_target = true;
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        matching_rules(article, &config.rules, &feed.folder, now_ms).is_empty()
+                    };
+                    if should_update && article.read != read_flag {
+                        article.read = read_flag;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    write_rss_cache(&room_dir, &feed.id, &cache)?;
+                }
+            }
+
+            if !found_target {
+                return Ok(rss_error_response(
+                    StatusCode::NOT_FOUND,
+                    "Article not found in this room",
+                ));
+            }
+            let snapshot = state.rss.build_state(&room)?;
+            return Ok(rss_json_response(StatusCode::OK, snapshot));
+        }
+        "article-delete" => {
+            let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if !valid_rss_id(id) {
+                return Ok(rss_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid RSS identifier",
+                ));
+            }
+            let mut deleted = false;
+            for feed in config
+                .feeds
+                .iter()
+                .filter(|f| feed_id_opt.is_none_or(|fid| f.id == fid))
+            {
+                let mut cache = read_rss_cache(&room_dir, &feed.id);
+                if let Some(idx) = cache.articles.iter().position(|a| a.id == id) {
+                    cache.articles.remove(idx);
+                    let mut del = cache.deleted.unwrap_or_default();
+                    if !del.iter().any(|x| x == id) {
+                        del.push(id.to_string());
+                    }
+                    cache.deleted = Some(del);
+                    write_rss_cache(&room_dir, &feed.id, &cache)?;
+                    deleted = true;
+                    break;
+                }
+            }
+            if !deleted {
+                return Ok(rss_error_response(
+                    StatusCode::NOT_FOUND,
+                    "Article not found in this room",
+                ));
+            }
+            let snapshot = state.rss.build_state(&room)?;
+            return Ok(rss_json_response(StatusCode::OK, snapshot));
         }
         _ => {}
     }
 
-    let state_resp = api_rss_state(State(state), headers).await?;
-    Ok(Json(json!({ "ok": true, "state": state_resp.0 })))
+    // Config-mutating actions: verify optimistic revision when supplied.
+    if let Some(rev) = body.get("revision").and_then(|v| v.as_u64()) {
+        if rev != config.revision {
+            return Ok(rss_error_response(
+                StatusCode::CONFLICT,
+                "Settings changed in another window. Refresh and try again",
+            ));
+        }
+    }
+
+    let mut queued_feeds: Vec<RssFeed> = Vec::new();
+    let mut report: Option<JsonValue> = None;
+
+    match action {
+        "settings" => {
+            let Some(automatic) = body.get("automatic").and_then(|v| v.as_bool()) else {
+                return Ok(rss_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid RSS settings",
+                ));
+            };
+            let Some(interval_minutes) = body.get("intervalMinutes").and_then(|v| v.as_u64())
+            else {
+                return Ok(rss_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid RSS settings",
+                ));
+            };
+            let Some(retention) = body.get("retention").and_then(|v| v.as_u64()) else {
+                return Ok(rss_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid RSS settings",
+                ));
+            };
+            if !(5..=1440).contains(&interval_minutes) || !(10..=2000).contains(&retention) {
+                return Ok(rss_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid RSS settings",
+                ));
+            }
+            config.automatic = automatic;
+            config.interval_minutes = interval_minutes;
+            config.retention = retention as usize;
+        }
+        "feed-save" => {
+            let raw_url = body
+                .get("url")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            if validate_public_http_url(raw_url).is_err() {
+                return Ok(rss_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Use a public HTTP or HTTPS feed URL without credentials",
+                ));
+            }
+            let raw_name = body
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            let folder = body
+                .get("folder")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            let enabled = body
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let req_id = body
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            let id = if let Some(existing_id) = req_id {
+                if !valid_rss_id(existing_id) {
+                    return Ok(rss_error_response(
+                        StatusCode::BAD_REQUEST,
+                        "Invalid RSS identifier",
+                    ));
+                }
+                existing_id.to_string()
+            } else {
+                new_rss_id()
+            };
+
+            let existing = config.feeds.iter().find(|f| f.id == id).cloned();
+            if req_id.is_some() && existing.is_none() {
+                return Ok(rss_error_response(StatusCode::NOT_FOUND, "Feed not found"));
+            }
+            if config
+                .feeds
+                .iter()
+                .any(|f| f.id != id && f.url == raw_url)
+            {
+                return Ok(rss_error_response(
+                    StatusCode::CONFLICT,
+                    "This feed is already subscribed in this room",
+                ));
+            }
+
+            let name = if raw_name.is_empty() {
+                extract_host(raw_url).unwrap_or_else(|| raw_url.to_string())
+            } else {
+                raw_name.to_string()
+            };
+            let added_at = existing
+                .as_ref()
+                .map(|f| f.added_at.clone())
+                .unwrap_or_else(|| Utc::now().to_rfc3339());
+            let feed = RssFeed {
+                id: id.clone(),
+                url: raw_url.to_string(),
+                name,
+                folder,
+                enabled,
+                added_at,
+            };
+
+            let url_changed = existing.as_ref().is_none_or(|f| f.url != feed.url);
+            config.feeds.retain(|f| f.id != id);
+            config.feeds.push(feed.clone());
+            if url_changed {
+                write_rss_cache(&room_dir, &id, &RssCache::default())?;
+                queued_feeds.push(feed);
+            }
+        }
+        "feed-remove" => {
+            let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if !valid_rss_id(id) {
+                return Ok(rss_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid RSS identifier",
+                ));
+            }
+            config.feeds.retain(|f| f.id != id);
+            for rule in &mut config.rules {
+                if rule.feed_ids.iter().any(|x| x == id) {
+                    rule.feed_ids.retain(|x| x != id);
+                    if rule.feed_ids.is_empty() && rule.folders.is_empty() {
+                        rule.enabled = false;
+                        rule.needs_selection = Some(true);
+                    }
+                }
+            }
+            for brief in &mut config.briefs {
+                if let Some(obj) = brief.as_object_mut() {
+                    let folders_empty = obj
+                        .get("folders")
+                        .and_then(|v| v.as_array())
+                        .is_none_or(|a| a.is_empty());
+                    let became_empty = obj
+                        .get_mut("feedIds")
+                        .and_then(|v| v.as_array_mut())
+                        .is_some_and(|arr| {
+                            let before = arr.len();
+                            arr.retain(|v| v.as_str() != Some(id));
+                            arr.len() != before && arr.is_empty()
+                        });
+                    if became_empty && folders_empty {
+                        obj.insert("enabled".into(), json!(false));
+                        obj.insert("needsSelection".into(), json!(true));
+                    }
+                }
+            }
+            let _ = write_rss_cache(&room_dir, id, &RssCache::default());
+        }
+        "opml-import" => {
+            let content = body.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            let (added, duplicates, invalid) = parse_opml_import(content, &config.feeds);
+            let imported = added.len();
+            config.feeds.extend(added.clone());
+            queued_feeds = added;
+            report = Some(json!({
+                "imported": imported,
+                "duplicates": duplicates,
+                "invalid": invalid,
+            }));
+        }
+        "rule-save" => {
+            let Some(rule_val) = body.get("rule") else {
+                return Ok(rss_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid exclusion rule",
+                ));
+            };
+            let rule: RssRule = match serde_json::from_value(rule_val.clone()) {
+                Ok(r) => r,
+                Err(_) => {
+                    return Ok(rss_error_response(
+                        StatusCode::BAD_REQUEST,
+                        "Invalid exclusion rule",
+                    ));
+                }
+            };
+            if !valid_rss_id(&rule.id) || rule.name.trim().is_empty() || rule.conditions.is_empty()
+            {
+                return Ok(rss_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid exclusion rule",
+                ));
+            }
+            config.rules.retain(|r| r.id != rule.id);
+            config.rules.push(rule);
+        }
+        "rule-remove" => {
+            let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if !valid_rss_id(id) {
+                return Ok(rss_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid RSS identifier",
+                ));
+            }
+            config.rules.retain(|r| r.id != id);
+        }
+        "brief-save" => {
+            let Some(brief_val) = body.get("brief").filter(|v| v.is_object()) else {
+                return Ok(rss_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid AI brief configuration",
+                ));
+            };
+            let id = brief_val.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if !valid_rss_id(id) {
+                return Ok(rss_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid AI brief configuration",
+                ));
+            }
+            config
+                .briefs
+                .retain(|b| b.get("id").and_then(|v| v.as_str()) != Some(id));
+            config.briefs.push(brief_val.clone());
+        }
+        "brief-remove" => {
+            let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if !valid_rss_id(id) {
+                return Ok(rss_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid RSS identifier",
+                ));
+            }
+            config
+                .briefs
+                .retain(|b| b.get("id").and_then(|v| v.as_str()) != Some(id));
+        }
+        _ => {
+            return Ok(rss_error_response(
+                StatusCode::BAD_REQUEST,
+                "Unknown RSS action",
+            ));
+        }
+    }
+
+    config.revision = config.revision.saturating_add(1);
+    write_rss_config(&room_dir, &config)?;
+
+    for feed in queued_feeds.into_iter().filter(|f| f.enabled) {
+        state.rss.queue_refresh(&room, feed);
+    }
+
+    let mut snapshot = state.rss.build_state(&room)?;
+    if let (Some(rep), Some(obj)) = (report, snapshot.as_object_mut()) {
+        obj.insert("report".into(), rep);
+    }
+    Ok(rss_json_response(StatusCode::OK, snapshot))
 }
 
 #[derive(Debug, Deserialize)]

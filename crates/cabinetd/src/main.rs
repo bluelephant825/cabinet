@@ -7,6 +7,7 @@ use cabinet_core::config::CoreConfig;
 use cabinet_core::db::CabinetDb;
 use cabinet_core::events::EventBus;
 use cabinet_core::pty::PtyManager;
+use cabinet_core::rss::RssManager;
 use cabinet_core::runner::AgentRunner;
 use cabinet_core::scheduler::JobScheduler;
 use cabinet_core::search::SearchEngine;
@@ -104,6 +105,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     chromium.set_event_callback(Arc::new(move |event_type: &str| {
         browser_events.publish("browser", event_type, None);
     }));
+    let rss = RssManager::new(config.data_dir.clone());
+    rss.start_auto_refresh_loop();
+
     let state = AppState {
         config: Arc::new(config),
         auth: KbAuthGate::new(),
@@ -115,6 +119,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         pty,
         runner,
         scheduler,
+        rss,
         events,
         watcher: Arc::new(watcher),
         started_at: std::time::Instant::now(),
