@@ -205,7 +205,7 @@ export function Sidebar() {
           className="flex h-full flex-col"
           style={{ width: panelWidth }}
         >
-        <header className="sidebar-header flex items-center justify-between gap-1 px-3 py-3">
+        <header className="sidebar-header flex items-center justify-between gap-1 px-3 pt-[17px] pb-3">
           <div className="flex min-w-0 items-center gap-1">
             <button
               onClick={() => setSection({ type: "home" })}
@@ -213,7 +213,7 @@ export function Sidebar() {
               title={t("sidebar:goHome")}
               aria-label={t("sidebar:goHome")}
             >
-              <span className="brand-en">cabinet</span>
+              <span className="brand-en">Cabinet</span>
               {brandWord && (
                 <span
                   className={cn(
@@ -394,7 +394,7 @@ export function Sidebar() {
             aria-label={t("sidebar:goHome")}
             className="font-logo text-[19px] italic tracking-[-0.01em] text-foreground/85 hover:text-foreground transition-colors cursor-pointer px-0.5"
           >
-            <span className="brand-en">cabinet</span>
+            <span className="brand-en">Cabinet</span>
           </button>
           <Button
             variant="ghost"

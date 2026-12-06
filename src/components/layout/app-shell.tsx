@@ -1382,7 +1382,7 @@ export function AppShell() {
         {focusMode && (
           <div className="viewer-toolbar flex h-10 shrink-0 items-center justify-between px-4 animate-in fade-in slide-in-from-top-2 duration-300 ease-out">
             <span className="font-logo text-[20px] italic tracking-[-0.01em] text-foreground select-none">
-              <span className="brand-en">cabinet</span>
+              <span className="brand-en">Cabinet</span>
             </span>
             <button
               type="button"
