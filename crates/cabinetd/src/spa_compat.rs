@@ -4574,8 +4574,11 @@ async fn api_rss_action(
             };
 
             let url_changed = existing.as_ref().is_none_or(|f| f.url != feed.url);
-            config.feeds.retain(|f| f.id != id);
-            config.feeds.push(feed.clone());
+            if let Some(slot) = config.feeds.iter_mut().find(|f| f.id == id) {
+                *slot = feed.clone();
+            } else {
+                config.feeds.push(feed.clone());
+            }
             if url_changed {
                 write_rss_cache(&room_dir, &id, &RssCache::default())?;
                 queued_feeds.push(feed);

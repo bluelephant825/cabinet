@@ -22,6 +22,55 @@ function RefreshSettings({ config, act, busy }: { config: RssConfig; act: RssAct
     <Button type="submit" disabled={busy}>{text("saveSettings")}</Button>
   </form>;
 }
+function FeedForm({
+  draft,
+  onChange,
+  onSubmit,
+  onCancel,
+  busy,
+  error,
+}: {
+  draft: Partial<RssFeed>;
+  onChange: (next: Partial<RssFeed>) => void;
+  onSubmit: () => Promise<void>;
+  onCancel: () => void;
+  busy: boolean;
+  error?: string;
+}) {
+  const text = useRssText();
+  return <form
+    className="space-y-3 rounded-lg border bg-muted/20 p-3"
+    onKeyDown={(event) => {
+      if (event.key === "Escape" && !busy) {
+        event.preventDefault();
+        onCancel();
+      }
+    }}
+    onSubmit={(event) => {
+      event.preventDefault();
+      void onSubmit();
+    }}
+  >
+    <label className="block text-sm">
+      {text("url")}
+      <Input autoFocus required type="url" maxLength={4000} value={draft.url || ""} onChange={(event) => onChange({ ...draft, url: event.target.value })} />
+    </label>
+    <label className="block text-sm">
+      {text("name")}
+      <Input maxLength={200} value={draft.name || ""} onChange={(event) => onChange({ ...draft, name: event.target.value })} />
+    </label>
+    <label className="block text-sm">
+      {text("folder")}
+      <Input maxLength={500} value={draft.folder || ""} onChange={(event) => onChange({ ...draft, folder: event.target.value })} />
+    </label>
+    {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+    <div className="flex gap-2">
+      <Button type="submit" disabled={busy}>{text("save")}</Button>
+      <Button type="button" variant="ghost" disabled={busy} onClick={onCancel}>{text("cancel")}</Button>
+    </div>
+  </form>;
+}
+
 function RoomRssSettings({ room }: { room: string }) {
   const { state, error, busy, act } = useRssState(room);
   const text = useRssText();
@@ -51,13 +100,35 @@ function RoomRssSettings({ room }: { room: string }) {
     <RefreshSettings key={config.revision} config={config} act={act} busy={busy} />
     <section className="space-y-3" aria-label={text("subscriptions")}><h3 className="font-semibold">{text("subscriptions")}</h3>
       {!state.feeds.length && <p className="text-sm text-muted-foreground">{text("noFeeds")}</p>}
-      {state.feeds.map((feed) => <div key={feed.id} className="rounded border p-3 space-y-2"><div className="flex flex-wrap items-center gap-2"><label className="flex items-center gap-2 flex-1 font-medium"><input type="checkbox" checked={feed.enabled} disabled={busy} onChange={() => void act({ action: "feed-save", ...feed, enabled: !feed.enabled, revision: config.revision })} />{feed.name}</label><span className="text-xs text-muted-foreground">{text("unread")}: {feed.unread}{feed.folder && ` · ${feed.folder}`}</span><Button size="sm" variant="ghost" onClick={() => { setDraft(feed); setDraftRevision(config.revision); }}>{text("edit")}</Button><Button size="sm" variant="ghost" disabled={busy} onClick={() => { setRemoveError(""); setRemoveTarget(feed); }}>{text("remove")}</Button><Button size="sm" variant="outline" disabled={busy || feed.refreshing || !feed.enabled} onClick={() => void act({ action: "refresh", feedId: feed.id })}>{text("refresh")}</Button></div><p className="text-xs text-muted-foreground break-all">{feed.url}</p>{feed.checkedAt && <p className="text-xs text-muted-foreground">{new Date(feed.checkedAt).toLocaleString()}</p>}{feed.error && <p className="text-xs text-destructive">{feed.error}</p>}</div>)}
-      {!draft ? <Button variant="outline" onClick={() => { setDraft({ name: "", url: "", folder: "", enabled: true }); setDraftRevision(config.revision); }}>{text("addFeed")}</Button> : <form className="space-y-3 rounded-lg border p-3" onSubmit={async (event) => { event.preventDefault(); if (await act({ action: "feed-save", ...draft, revision: draftRevision })) setDraft(null); }}>
-        <label className="block text-sm">{text("url")}<Input required type="url" maxLength={4000} value={draft.url || ""} onChange={(event) => setDraft({ ...draft, url: event.target.value })} /></label>
-        <label className="block text-sm">{text("name")}<Input maxLength={200} value={draft.name || ""} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
-        <label className="block text-sm">{text("folder")}<Input maxLength={500} value={draft.folder || ""} onChange={(event) => setDraft({ ...draft, folder: event.target.value })} /></label>
-        <div className="flex gap-2"><Button type="submit" disabled={busy}>{text("save")}</Button><Button type="button" variant="ghost" onClick={() => setDraft(null)}>{text("cancel")}</Button></div>
-      </form>}
+      {state.feeds.map((feed) => draft?.id === feed.id ? (
+        <FeedForm
+          key={feed.id}
+          draft={draft}
+          onChange={setDraft}
+          onSubmit={async () => {
+            if (await act({ action: "feed-save", ...draft, revision: draftRevision })) setDraft(null);
+          }}
+          onCancel={() => setDraft(null)}
+          busy={busy}
+          error={error}
+        />
+      ) : (
+        <div key={feed.id} className="rounded border p-3 space-y-2"><div className="flex flex-wrap items-center gap-2"><label className="flex items-center gap-2 flex-1 font-medium"><input type="checkbox" checked={feed.enabled} disabled={busy} onChange={() => void act({ action: "feed-save", ...feed, enabled: !feed.enabled, revision: config.revision })} />{feed.name}</label><span className="text-xs text-muted-foreground">{text("unread")}: {feed.unread}{feed.folder && ` · ${feed.folder}`}</span><Button size="sm" variant="ghost" onClick={() => { setDraft({ id: feed.id, url: feed.url, name: feed.name, folder: feed.folder, enabled: feed.enabled, addedAt: feed.addedAt }); setDraftRevision(config.revision); }}>{text("edit")}</Button><Button size="sm" variant="ghost" disabled={busy} onClick={() => { setRemoveError(""); setRemoveTarget(feed); }}>{text("remove")}</Button><Button size="sm" variant="outline" disabled={busy || feed.refreshing || !feed.enabled} onClick={() => void act({ action: "refresh", feedId: feed.id })}>{text("refresh")}</Button></div><p className="text-xs text-muted-foreground break-all">{feed.url}</p>{feed.checkedAt && <p className="text-xs text-muted-foreground">{new Date(feed.checkedAt).toLocaleString()}</p>}{feed.error && <p className="text-xs text-destructive">{feed.error}</p>}</div>
+      ))}
+      {draft && !draft.id ? (
+        <FeedForm
+          draft={draft}
+          onChange={setDraft}
+          onSubmit={async () => {
+            if (await act({ action: "feed-save", ...draft, revision: draftRevision })) setDraft(null);
+          }}
+          onCancel={() => setDraft(null)}
+          busy={busy}
+          error={error}
+        />
+      ) : (
+        <Button variant="outline" onClick={() => { setDraft({ name: "", url: "", folder: "", enabled: true }); setDraftRevision(config.revision); }}>{text("addFeed")}</Button>
+      )}
       <div className="flex flex-wrap gap-3 items-center"><label className="text-sm">{text("import")}<input className="block text-xs mt-1" type="file" accept=".opml,.xml,text/xml,application/xml" disabled={busy} onChange={async (event) => { const file = event.target.files?.[0]; event.target.value = ""; if (!file) return; setFileError(""); try { if (file.size > 1024 * 1024) throw new Error("OPML exceeds the 1 MB limit"); const content = await file.text(); const result = await act<{ added: RssFeed[]; duplicates: number; invalid: number }>({ action: "opml-preview", content }); if (result) setOpml({ content, ...result }); } catch (failure) { setFileError(failure instanceof Error ? failure.message : text("unavailable")); } }} /></label><a className="text-sm underline" href={`/api/rss/export?room=${encodeURIComponent(room)}`} download="cabinet-feeds.opml">{text("export")}</a></div>
       {opml && <div className="rounded border p-3 text-sm space-y-2"><p>{text("count")}: {opml.added.length} · {text("duplicates")}: {opml.duplicates} · {text("invalid")}: {opml.invalid}</p><ul className="max-h-32 overflow-auto">{opml.added.slice(0, 50).map((feed) => <li key={feed.id}>{feed.folder ? `${feed.folder}/` : ""}{feed.name}</li>)}</ul><Button disabled={busy || !opml.added.length} onClick={async () => { const result = await act<{ report: { imported: number; duplicates: number; invalid: number } }>({ action: "opml-import", content: opml.content, revision: config.revision }); if (result) { setReport(result.report); setOpml(null); } }}>{text("importConfirm")}</Button><Button variant="ghost" onClick={() => setOpml(null)}>{text("cancel")}</Button></div>}
       {report && <p role="status" className="text-sm">{text("imported")}: {report.imported} · {text("duplicates")}: {report.duplicates} · {text("invalid")}: {report.invalid}</p>}

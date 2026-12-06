@@ -2557,6 +2557,30 @@ mod tests {
         .unwrap();
         assert_eq!(read_json["feeds"][0]["unread"], 0);
 
+        let edit_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/rss/action")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"room":".","action":"feed-save","id":"feed-test-1","url":"https://example.org/new.xml","name":"Updated Feed","folder":"Tech","enabled":false,"revision":1}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(edit_res.status(), StatusCode::OK);
+        let edit_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(edit_res.into_body(), 1024 * 1024).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(edit_json["config"]["revision"], 2);
+        assert_eq!(edit_json["feeds"][0]["id"], "feed-test-1");
+        assert_eq!(edit_json["feeds"][0]["url"], "https://example.org/new.xml");
+        assert_eq!(edit_json["feeds"][0]["name"], "Updated Feed");
+
         let export_res = app
             .oneshot(
                 Request::builder()
@@ -2574,6 +2598,6 @@ mod tests {
                 .to_vec(),
         )
         .unwrap();
-        assert!(opml.contains("https://example.com/feed.xml"));
+        assert!(opml.contains("https://example.org/new.xml"));
     }
 }
