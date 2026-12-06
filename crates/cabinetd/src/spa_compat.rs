@@ -91,7 +91,12 @@ pub fn router() -> Router<AppState> {
         .route("/api/health/daemon", get(api_health_daemon))
         .route("/api/cloud/status", get(api_cloud_status))
         .route("/api/disclaimer", get(api_disclaimer))
-        .route("/api/color-palettes", get(api_color_palettes))
+        .route(
+            "/api/color-palettes",
+            get(api_color_palettes_get)
+                .put(api_color_palettes_put)
+                .post(api_color_palettes_post),
+        )
         .route("/api/system/data-dir", get(api_system_data_dir))
         // Auth & Daemon WS bootstrap
         .route("/api/auth/check", get(api_auth_check))
@@ -400,8 +405,143 @@ async fn api_disclaimer() -> Json<JsonValue> {
     Json(json!({ "accepted": true }))
 }
 
-async fn api_color_palettes() -> Json<JsonValue> {
-    Json(json!({ "palettes": [] }))
+const COLOR_PALETTES_SEED_JSON: &str =
+    include_str!("../../../src/components/settings/color-palettes.json");
+const PASTEL_COLOR_PALETTES_SEED_JSON: &str =
+    include_str!("../../../src/components/settings/pastel-color-palettes.json");
+
+fn is_valid_hex_color(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 7
+        && bytes[0] == b'#'
+        && bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
+}
+
+fn validate_and_sort_color_palettes(
+    value: &JsonValue,
+) -> Option<serde_json::Map<String, JsonValue>> {
+    let obj = value.as_object()?;
+    let mut entries: Vec<(String, Vec<JsonValue>)> = Vec::with_capacity(obj.len());
+    for (name, colors_val) in obj {
+        if name.trim().is_empty() {
+            return None;
+        }
+        let arr = colors_val.as_array()?;
+        if arr.len() != 6 {
+            return None;
+        }
+        let mut normalized = Vec::with_capacity(6);
+        for item in arr {
+            let s = item.as_str()?;
+            if !is_valid_hex_color(s) {
+                return None;
+            }
+            normalized.push(JsonValue::String(s.to_ascii_uppercase()));
+        }
+        entries.push((name.clone(), normalized));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = serde_json::Map::new();
+    for (name, colors) in entries {
+        out.insert(name, JsonValue::Array(colors));
+    }
+    Some(out)
+}
+
+fn color_palettes_user_path(state: &AppState) -> std::path::PathBuf {
+    state
+        .config
+        .data_dir
+        .join(".agents")
+        .join(".config")
+        .join("color-palettes.json")
+}
+
+fn read_user_color_palettes(state: &AppState) -> Option<JsonValue> {
+    let primary = color_palettes_user_path(state);
+    let candidates = [
+        primary,
+        state
+            .config
+            .data_parent_dir
+            .join(".agents")
+            .join(".config")
+            .join("color-palettes.json"),
+    ];
+    for candidate in candidates {
+        if let Some(parsed) = read_json_file(&candidate) {
+            if validate_and_sort_color_palettes(&parsed).is_some() {
+                return Some(parsed);
+            }
+        }
+    }
+    None
+}
+
+fn write_user_color_palettes(
+    state: &AppState,
+    palettes: &serde_json::Map<String, JsonValue>,
+) -> Result<(), ApiError> {
+    let target = color_palettes_user_path(state);
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(CoreError::Io)?;
+    }
+    let mut serialized = serde_json::to_string_pretty(&JsonValue::Object(palettes.clone()))
+        .map_err(|e| CoreError::Internal(format!("color palettes json failed: {e}")))?;
+    serialized.push('\n');
+    let tmp = target.with_extension(format!("json.tmp-{}", std::process::id()));
+    fs::write(&tmp, serialized.as_bytes()).map_err(CoreError::Io)?;
+    fs::rename(&tmp, &target).map_err(CoreError::Io)?;
+    Ok(())
+}
+
+async fn api_color_palettes_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let palettes = read_user_color_palettes(&state).unwrap_or_else(|| {
+        serde_json::from_str::<JsonValue>(COLOR_PALETTES_SEED_JSON)
+            .unwrap_or_else(|_| json!({}))
+    });
+    Ok(Json(json!({ "palettes": palettes })))
+}
+
+async fn api_color_palettes_put(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<JsonValue>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let ordered = payload
+        .get("palettes")
+        .and_then(validate_and_sort_color_palettes)
+        .ok_or_else(|| CoreError::InvalidPath("Invalid palettes payload".into()))?;
+    write_user_color_palettes(&state, &ordered)?;
+    Ok(Json(json!({
+        "ok": true,
+        "palettes": JsonValue::Object(ordered),
+    })))
+}
+
+async fn api_color_palettes_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<JsonValue>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    if payload.get("action").and_then(|v| v.as_str()) != Some("reset") {
+        return Err(CoreError::InvalidPath("Invalid action".into()).into());
+    }
+    let seed = serde_json::from_str::<JsonValue>(PASTEL_COLOR_PALETTES_SEED_JSON)
+        .map_err(|e| CoreError::Internal(format!("invalid pastel seed: {e}")))?;
+    let ordered = validate_and_sort_color_palettes(&seed)
+        .ok_or_else(|| CoreError::Internal("Invalid pastel color palettes file".into()))?;
+    write_user_color_palettes(&state, &ordered)?;
+    Ok(Json(json!({
+        "ok": true,
+        "palettes": JsonValue::Object(ordered),
+    })))
 }
 
 async fn api_system_data_dir(
