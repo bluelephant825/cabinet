@@ -40,6 +40,7 @@ interface InitMessage {
   sessionId: string;
   revision: string;
   virtualPath: string;
+  readOnly?: boolean;
   readOnlyReason?: string;
   theme: "light" | "dark";
 }
@@ -165,7 +166,8 @@ export default function XlsxEditorFrame() {
     const runtime = createRuntime(s.init.theme === "dark");
     const workbook = runtime.univerAPI.createUniverSheet(xlsxModelToUniver(model));
     s.runtime = runtime;
-    if (model.truncated) workbook.setEditable(false);
+    const readOnly = model.truncated || Boolean(s.init.readOnly);
+    if (readOnly) workbook.setEditable(false);
     else {
       s.commandDisposable = runtime.univerAPI.onCommandExecuted((command) => {
         if (String(command.id).includes("mutation")) markDirty();
@@ -184,6 +186,12 @@ export default function XlsxEditorFrame() {
             saving: false,
             error: "Workbook is too large to load completely; edits are disabled.",
           });
+        } else if (s.init?.readOnly) {
+          s.bridge?.send("state", {
+            dirty: false,
+            saving: false,
+            error: s.init.readOnlyReason ?? "Read-only",
+          });
         }
       }),
     );
@@ -193,7 +201,7 @@ export default function XlsxEditorFrame() {
     async (flush = false) => {
       const s = state.current;
       if (!s.init || !s.runtime || !s.model || s.saving || s.disposed) return;
-      if (!s.dirty) {
+      if (!s.dirty || s.init.readOnly) {
         if (flush) s.bridge?.send("saved", { revision: s.revision });
         return;
       }
@@ -240,7 +248,11 @@ export default function XlsxEditorFrame() {
       if (message.type === "init") {
         s.init = message as unknown as InitMessage;
         s.revision = String(message.revision ?? "");
-        void load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
+        void load().catch((cause) => {
+          const reason = cause instanceof Error ? cause.message : String(cause);
+          setError(reason);
+          bridge.send("request", { action: "fallback", reason });
+        });
       } else if (message.type === "save-request") {
         void saveRef.current(true);
       } else if (message.type === "revision-changed") {

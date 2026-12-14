@@ -28,7 +28,7 @@ interface OpenResult {
   sessionId: string;
   revision: string;
   format: string;
-  capabilities: { edit: boolean; convert: boolean };
+  capabilities: { edit: boolean; convert: boolean; view?: boolean };
   readOnlyReason?: string;
   engine?: "browser" | "daemon";
 }
@@ -78,6 +78,7 @@ export function DocumentEditorHost({ path, format, fallback, onStatus, onNavigat
       virtualPath: path,
       sessionId: session.sessionId,
       revision: session.revision,
+      readOnly: !session.capabilities.edit,
       readOnlyReason: session.readOnlyReason,
       engine: session.engine,
       theme: document.documentElement.classList.contains("dark") ? "dark" : "light",
@@ -137,6 +138,11 @@ export function DocumentEditorHost({ path, format, fallback, onStatus, onNavigat
             sendInit();
             return;
           }
+          if (msg.action === "fallback") {
+            setReason(typeof msg.reason === "string" && msg.reason ? msg.reason : t("docxEditor:readOnly"));
+            setMode("readonly");
+            return;
+          }
           if (msg.action === "save-copy") {
             const session = sessionRef.current;
             if (!session) return;
@@ -178,12 +184,18 @@ export function DocumentEditorHost({ path, format, fallback, onStatus, onNavigat
       .then((session) => {
         if (cancelled) return;
         sessionRef.current = session;
-        if (!session.capabilities.edit || session.format !== format) {
+        const canMountFrame =
+          session.format === format && (session.capabilities.edit || Boolean(session.capabilities.view));
+        if (!canMountFrame) {
           setReason(session.readOnlyReason ?? t("docxEditor:readOnly"));
           setMode("readonly");
           return;
         }
-        useDocumentStore.getState().setActive({ path, dirty: false, saving: false, flush });
+        if (session.capabilities.edit) {
+          useDocumentStore.getState().setActive({ path, dirty: false, saving: false, flush });
+        } else {
+          useDocumentStore.getState().setActive({ path: null, dirty: false, saving: false, flush: null });
+        }
         const iframe = iframeRef.current;
         if (!iframe) return;
         bridgeRef.current?.dispose();

@@ -28,7 +28,7 @@ export interface OpenResult {
   format: DocumentFormat;
   revision: string;
   size: number;
-  capabilities: { edit: boolean; convert: boolean };
+  capabilities: { edit: boolean; convert: boolean; view?: boolean };
   readOnlyReason?: string;
 }
 

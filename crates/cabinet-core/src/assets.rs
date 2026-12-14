@@ -68,6 +68,7 @@ pub fn mime_type_for_path(path: &Path) -> &'static str {
         "flac" => "audio/flac",
         "mka" => "audio/x-matroska",
         "pdf" => "application/pdf",
+        "epub" => "application/epub+zip",
         "zip" => "application/zip",
         "css" => "text/css; charset=utf-8",
         "js" | "mjs" | "cjs" => "application/javascript; charset=utf-8",
@@ -224,16 +225,17 @@ pub fn read_asset_range(fs_path: &Path, range: ByteRange) -> CoreResult<Vec<u8>>
     Ok(buf)
 }
 
-pub fn write_asset_atomic(
+fn write_asset_bytes_confined(
     data_dir: &Path,
     virtual_path: &str,
     bytes: &[u8],
+    allow_binary_documents: bool,
 ) -> CoreResult<AssetWriteResponse> {
     let normalized = normalize_virtual_path(virtual_path);
     if normalized.is_empty() {
         return Err(CoreError::InvalidPath("asset path cannot be empty".into()));
     }
-    if is_protected_binary_document(&normalized) {
+    if !allow_binary_documents && is_protected_binary_document(&normalized) {
         return Err(CoreError::PathTraversal(
             "binary document writes must use the document service".into(),
         ));
@@ -261,6 +263,25 @@ pub fn write_asset_atomic(
         path: normalized,
         bytes_written: bytes.len(),
     })
+}
+
+pub fn write_asset_atomic(
+    data_dir: &Path,
+    virtual_path: &str,
+    bytes: &[u8],
+) -> CoreResult<AssetWriteResponse> {
+    write_asset_bytes_confined(data_dir, virtual_path, bytes, false)
+}
+
+/// Atomic file-import writer for browser-facing `/api/upload` endpoints.
+/// Keeps strict room-path confinement while permitting user-imported binary
+/// document formats (`.xlsx`, `.xlsm`, `.docx`, `.pptx`, `.pdf`, `.epub`).
+pub fn write_uploaded_asset_atomic(
+    data_dir: &Path,
+    virtual_path: &str,
+    bytes: &[u8],
+) -> CoreResult<AssetWriteResponse> {
+    write_asset_bytes_confined(data_dir, virtual_path, bytes, true)
 }
 
 pub fn delete_asset(data_dir: &Path, virtual_path: &str) -> CoreResult<AssetDeleteResponse> {
@@ -306,6 +327,13 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let blocked = write_asset_atomic(tmp.path(), "work/report.docx", b"PK");
         assert!(blocked.is_err());
+
+        // User file imports allow binary office/PDF documents while preserving confinement
+        let uploaded_xlsx =
+            write_uploaded_asset_atomic(tmp.path(), "work/analysis.xlsx", b"PK\x03\x04").unwrap();
+        assert_eq!(uploaded_xlsx.path, "work/analysis.xlsx");
+        assert_eq!(uploaded_xlsx.bytes_written, 4);
+        assert!(write_uploaded_asset_atomic(tmp.path(), "../escape.xlsx", b"PK").is_err());
 
         let ok = write_asset_atomic(tmp.path(), "work/data.csv", b"a,b\n1,2\n").unwrap();
         assert_eq!(ok.bytes_written, 8);
