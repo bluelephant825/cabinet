@@ -1,12 +1,21 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { Rss } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, BookOpen, Library, Rss } from "lucide-react";
+import { useTheme } from "next-themes";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ContentSheet } from "@/components/layout/content-sheet";
 import { NavArrows } from "@/components/layout/nav-arrows";
 import { SafeHtml } from "@/components/ui/safe-html";
+import { EbookReaderView, type LibraryItemRecord } from "@/vendor/ebook-reader";
+import {
+  createCabinetAnnotationStore,
+  createCabinetProgressStore,
+  createCabinetRssDocumentSource,
+  createCabinetSettingsStore,
+  openMarkdownNotesInCabinet,
+} from "@/lib/library/cabinet-reader-adapters";
 import { useAppStore } from "@/stores/app-store";
 import { useRoomsStore } from "@/stores/rooms-store";
 import { rssGet, RssRequestError, useRssState, useRssText } from "./use-rss";
@@ -26,9 +35,59 @@ function RoomReader({ room }: { room: string }) {
   const [articleRevision, setArticleRevision] = useState(0);
   const [detail, setDetail] = useState<Article | null>(null);
   const [readError, setReadError] = useState("");
+  const { resolvedTheme } = useTheme();
   const [deleteTarget, setDeleteTarget] = useState<Pick<Article, "id" | "feedId" | "title"> | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const [savingToLibrary, setSavingToLibrary] = useState(false);
+  const [savedNotice, setSavedNotice] = useState("");
+  const [readerItem, setReaderItem] = useState<LibraryItemRecord | null>(null);
+  const readerDocSource = useMemo(
+    () => (readerItem ? createCabinetRssDocumentSource(readerItem.title) : null),
+    [readerItem]
+  );
+  const progressStore = useMemo(() => createCabinetProgressStore(), []);
+  const annotationStore = useMemo(() => createCabinetAnnotationStore(), []);
+  const settingsStore = useMemo(
+    () => createCabinetSettingsStore(resolvedTheme === "dark" ? "dark" : "light"),
+    [resolvedTheme]
+  );
+  const saveArticleToLibrary = async (article: Article, openInReader = false) => {
+    setSavingToLibrary(true);
+    setSavedNotice("");
+    try {
+      const res = await fetch("/api/library/rss-articles", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          roomPath: room,
+          articleId: article.id,
+          feedId: article.feedId,
+          feedName: article.feedName,
+          title: article.title,
+          authors: article.authors,
+          url: article.url,
+          publishedAt: article.publishedAt,
+          html: article.html,
+          text: article.text,
+        }),
+      });
+      if (!res.ok) throw new Error(`Save failed (${res.status})`);
+      const data = (await res.json()) as { item?: LibraryItemRecord };
+      if (data.item) {
+        if (openInReader) {
+          setReaderItem(data.item);
+        } else {
+          setSavedNotice("Saved to Library");
+          window.setTimeout(() => setSavedNotice(""), 2400);
+        }
+      }
+    } catch (failure) {
+      setReadError(failure instanceof Error ? failure.message : "Failed to save article");
+    } finally {
+      setSavingToLibrary(false);
+    }
+  };
   const deletionPending = useRef(false);
   const viewVersion = useRef(0);
   const articlePanel = useRef<HTMLElement>(null);
@@ -98,6 +157,70 @@ function RoomReader({ room }: { room: string }) {
       if (["http:", "https:"].includes(url.protocol) && url.origin !== window.location.origin) useAppStore.getState().setAppMode("browse", url.toString());
     } catch { }
   };
+  if (readerItem && readerDocSource) {
+    return (
+      <ContentSheet className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        <div className="flex items-center gap-2 border-b bg-muted/30 px-3 py-1.5 text-xs">
+          <button
+            type="button"
+            onClick={() => setReaderItem(null)}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>Back to Feeds</span>
+          </button>
+          <span className="truncate font-medium text-foreground">{readerItem.title}</span>
+        </div>
+        <EbookReaderView
+          documentId={readerItem.id}
+          documentSource={readerDocSource}
+          progressStore={progressStore}
+          annotationStore={annotationStore}
+          settingsStore={settingsStore}
+          hostActions={{
+            onExportNotes: async (docId) => {
+              const res = await fetch(
+                `/api/library/items/${encodeURIComponent(docId)}/export-notes`,
+                { method: "POST" }
+              );
+              if (!res.ok) return null;
+              const data = (await res.json()) as { notesPath?: string | null };
+              return data.notesPath ?? null;
+            },
+            onOpenNotesFile: (notesPath) => {
+              void openMarkdownNotesInCabinet(notesPath);
+            },
+            onSaveWord: async (ctx) => {
+              await fetch("/api/library/vocabulary", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  itemId: ctx.documentId,
+                  roomPath: room,
+                  word: ctx.word,
+                  contextQuote: ctx.contextQuote ?? null,
+                  cfi: ctx.cfi ?? null,
+                }),
+              });
+            },
+            onAskAgent: (ctx) => {
+              window.dispatchEvent(
+                new CustomEvent("cabinet:open-editor-chat", {
+                  detail: {
+                    pagePath: readerItem.notesMdPath || "",
+                    initialPrompt: ctx.selection
+                      ? `Explain and connect this passage from "${readerItem.title}":\n\n> ${ctx.selection}`
+                      : `Let's discuss the RSS article "${readerItem.title}".`,
+                  },
+                })
+              );
+            },
+          }}
+          className="flex-1"
+        />
+      </ContentSheet>
+    );
+  }
   return <ContentSheet className="flex-1 min-h-0 overflow-hidden"><div className="h-full flex flex-col" onKeyDown={(event) => {
     if (!isArticleDeleteKey(event.nativeEvent) || !event.currentTarget.contains(event.target as Node) ||
       deleteTarget || document.querySelector("[role='dialog'], [role='alertdialog']") ||
@@ -114,7 +237,7 @@ function RoomReader({ room }: { room: string }) {
         if (!(event.target as Element).closest("a, button, input, textarea, select, [contenteditable]")) event.currentTarget.focus({ preventScroll: true });
       }} className={`flex-1 min-w-0 overflow-auto p-5 ${selected ? "block" : "hidden md:block"}`}>
         {selected && <Button size="sm" variant="ghost" className="md:hidden mb-3" onClick={() => setSelected("")}>{text("previous")}</Button>}
-        {!selected ? <p className="text-sm text-muted-foreground">{text("selectArticle")}</p> : !detail ? <p role="status">{text("loading")}</p> : <><h1 className="text-xl font-semibold mb-2">{detail.title}</h1><p className="text-xs text-muted-foreground mb-3">{detail.feedName}{detail.authors.length ? ` · ${detail.authors.join(", ")}` : ""}</p><div className="flex gap-3 items-center mb-4"><Button size="sm" variant="outline" disabled={busy} onClick={async () => { await act({ action: "read", id: detail.id, read: !detail.read }); void refresh(); }}>{detail.read ? text("markUnread") : text("markRead")}</Button><Button size="sm" variant="outline" disabled={busy} onClick={() => { setDeleteError(""); setDeleteTarget({ id: detail.id, feedId: detail.feedId, title: detail.title }); }}>{text("deleteArticle")}</Button>{detail.url && <a className="text-sm underline" href={detail.url} referrerPolicy="no-referrer" onClick={(event) => { event.preventDefault(); openWebLink(detail.url!); }}>{text("original")}</a>}</div>{detail.excludedBy.length > 0 && <p className="text-xs text-amber-600 mb-4">{text("excludedBy")}: {detail.excludedBy.join(", ")}</p>}<p className="text-xs text-muted-foreground mb-4">{text("privacy")}</p>{detail.html ? <SafeHtml html={detail.html} profile="rss" className="prose prose-sm dark:prose-invert max-w-none" onClick={(event) => { const link = (event.target as Element).closest("a"); if (!link) return; event.preventDefault(); openWebLink(link.href); }} /> : <p className="whitespace-pre-wrap text-sm">{detail.text}</p>}</>}
+        {!selected ? <p className="text-sm text-muted-foreground">{text("selectArticle")}</p> : !detail ? <p role="status">{text("loading")}</p> : <><h1 className="text-xl font-semibold mb-2">{detail.title}</h1><p className="text-xs text-muted-foreground mb-3">{detail.feedName}{detail.authors.length ? ` · ${detail.authors.join(", ")}` : ""}</p><div className="flex flex-wrap gap-2 items-center mb-4"><Button size="sm" variant="outline" disabled={busy} onClick={async () => { await act({ action: "read", id: detail.id, read: !detail.read }); void refresh(); }}>{detail.read ? text("markUnread") : text("markRead")}</Button><Button size="sm" variant="outline" disabled={savingToLibrary} onClick={() => void saveArticleToLibrary(detail, true)}><BookOpen className="h-3.5 w-3.5 me-1.5" />Open in Reader</Button><Button size="sm" variant="outline" disabled={savingToLibrary} onClick={() => void saveArticleToLibrary(detail, false)}><Library className="h-3.5 w-3.5 me-1.5" />{savedNotice || "Save to Library"}</Button><Button size="sm" variant="outline" disabled={busy} onClick={() => { setDeleteError(""); setDeleteTarget({ id: detail.id, feedId: detail.feedId, title: detail.title }); }}>{text("deleteArticle")}</Button>{detail.url && <a className="text-sm underline" href={detail.url} referrerPolicy="no-referrer" onClick={(event) => { event.preventDefault(); openWebLink(detail.url!); }}>{text("original")}</a>}</div>{detail.excludedBy.length > 0 && <p className="text-xs text-amber-600 mb-4">{text("excludedBy")}: {detail.excludedBy.join(", ")}</p>}<p className="text-xs text-muted-foreground mb-4">{text("privacy")}</p>{detail.html ? <SafeHtml html={detail.html} profile="rss" className="prose prose-sm dark:prose-invert max-w-none" onClick={(event) => { const link = (event.target as Element).closest("a"); if (!link) return; event.preventDefault(); openWebLink(link.href); }} /> : <p className="whitespace-pre-wrap text-sm">{detail.text}</p>}</>}
       </article>
     </div>
     <Dialog open={!!deleteTarget} onOpenChange={(open) => { if (!open && !deleting) setDeleteTarget(null); }}>

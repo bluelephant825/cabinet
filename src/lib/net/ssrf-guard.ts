@@ -133,6 +133,8 @@ export interface SafeFetchResult {
   finalUrl: string;
   /** Read the body as text, capped at `maxBytes`, then release the socket. */
   readText: (maxBytes: number) => Promise<string>;
+  /** Read the body as raw bytes, capped at `maxBytes`, then release the socket. */
+  readBuffer?: (maxBytes: number) => Promise<Buffer>;
   /** Release the socket without reading the body (e.g. for HEAD probes). */
   dispose: () => void;
 }
@@ -156,7 +158,7 @@ function requestOnce(
   });
 }
 
-function readStreamCapped(stream: http.IncomingMessage, maxBytes: number): Promise<string> {
+function readStreamCappedBuffer(stream: http.IncomingMessage, maxBytes: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
@@ -165,7 +167,7 @@ function readStreamCapped(stream: http.IncomingMessage, maxBytes: number): Promi
       if (settled) return;
       settled = true;
       stream.destroy();
-      resolve(Buffer.concat(chunks).subarray(0, maxBytes).toString("utf-8"));
+      resolve(Buffer.concat(chunks).subarray(0, maxBytes));
     };
     stream.on("data", (chunk: Buffer) => {
       if (settled) return;
@@ -180,6 +182,10 @@ function readStreamCapped(stream: http.IncomingMessage, maxBytes: number): Promi
       reject(err);
     });
   });
+}
+
+function readStreamCapped(stream: http.IncomingMessage, maxBytes: number): Promise<string> {
+  return readStreamCappedBuffer(stream, maxBytes).then((buf) => buf.toString("utf-8"));
 }
 
 /**
@@ -215,6 +221,7 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
       headers: res.headers,
       finalUrl: current.toString(),
       readText: (maxBytes: number) => readStreamCapped(res, maxBytes),
+      readBuffer: (maxBytes: number) => readStreamCappedBuffer(res, maxBytes),
       dispose: () => {
         res.resume();
         res.destroy();

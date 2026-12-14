@@ -56,6 +56,7 @@ const MODEL3D_EXTENSIONS = new Set([".glb", ".gltf"]);
 const DOCX_EXTENSIONS = new Set([".docx"]);
 const XLSX_EXTENSIONS = new Set([".xlsx", ".xlsm"]);
 const PPTX_EXTENSIONS = new Set([".pptx"]);
+const EPUB_EXTENSIONS = new Set([".epub"]);
 
 // Jupyter notebooks. Rendered as a custom viewer that shows cells + outputs.
 const NOTEBOOK_EXTENSIONS = new Set([".ipynb"]);
@@ -74,7 +75,7 @@ const UNKNOWN_EXTENSIONS = new Set([
   // Design / 3D
   ".fig", ".sketch", ".psd", ".ai", ".xd", ".gltf",
   // Other documents
-  ".epub", ".mobi", ".rtf",
+  ".mobi", ".rtf",
 ]);
 
 function classifyFile(ext: string): TreeNode["type"] | null {
@@ -92,6 +93,7 @@ function classifyFile(ext: string): TreeNode["type"] | null {
   if (DOCX_EXTENSIONS.has(ext)) return "docx";
   if (XLSX_EXTENSIONS.has(ext)) return "xlsx";
   if (PPTX_EXTENSIONS.has(ext)) return "pptx";
+  if (EPUB_EXTENSIONS.has(ext)) return "epub";
   if (UNKNOWN_EXTENSIONS.has(ext)) return "unknown";
   return null;
 }

@@ -2,10 +2,12 @@ import path from "node:path";
 import { relativePath } from "../filesystem";
 import { copyAssets, MAX_MARKDOWN_BYTES, normalizeMarkdown, sha256, validateMetadata } from "./markdown";
 import type { DocumentConverter, NormalizedSource, SourceFile, SourceNormalizer } from "./types";
+import { extractEpubMarkdownBytes } from "@/lib/library/server-store";
 export type * from "./types";
 
 const MARKDOWN = new Set(["md", "markdown"]);
-export const CONVERSION_FORMATS = ["html", "htm", "pdf", "doc", "docx", "odt", "ppt", "pptx", "tex", "latex", "typ", "typst", "ipynb"] as const;
+const EPUB = new Set(["epub"]);
+export const CONVERSION_FORMATS = ["html", "htm", "pdf", "epub", "doc", "docx", "odt", "ppt", "pptx", "tex", "latex", "typ", "typst", "ipynb"] as const;
 const CONVERTED = new Set<string>(CONVERSION_FORMATS);
 const format = (file: SourceFile) => path.posix.extname(file.path).slice(1).toLowerCase();
 
@@ -58,11 +60,36 @@ export class DocumentNormalizer implements SourceNormalizer {
   }
 }
 
+/** Native EPUB normalizer using JSZip + Turndown so EPUBs normalize cleanly without external converters. */
+export class EpubNormalizer implements SourceNormalizer {
+  supports(file: SourceFile): boolean { return EPUB.has(format(file)); }
+
+  async normalize(input: SourceFile): Promise<NormalizedSource> {
+    if (!this.supports(input)) throw new Error("Unsupported EPUB format");
+    const file = capture(input);
+    const extracted = await extractEpubMarkdownBytes(
+      file.bytes,
+      path.posix.basename(file.path, path.posix.extname(file.path))
+    );
+    const normalized = normalizeMarkdown(extracted.markdown, "source.md", copyAssets(file.assets!), true);
+    return {
+      original: original(file),
+      ...normalized,
+      metadata: {
+        ...normalized.metadata,
+        ...(extracted.title ? { title: extracted.title } : {}),
+        ...(extracted.language ? { language: extracted.language } : {}),
+      },
+      converter: { name: "cabinet-epub", version: "1" },
+    };
+  }
+}
+
 /** Explicit dependency injection; constructing this service starts no workers. */
 export class SourceNormalizationService implements SourceNormalizer {
   private readonly normalizers: readonly SourceNormalizer[];
   constructor(converter?: DocumentConverter) {
-    this.normalizers = [new MarkdownNormalizer(), new DocumentNormalizer(converter)];
+    this.normalizers = [new MarkdownNormalizer(), new EpubNormalizer(), new DocumentNormalizer(converter)];
   }
   supports(file: SourceFile): boolean { return this.normalizers.some((normalizer) => normalizer.supports(file)); }
   async normalize(file: SourceFile): Promise<NormalizedSource> {

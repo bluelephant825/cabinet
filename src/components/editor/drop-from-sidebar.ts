@@ -62,6 +62,7 @@ async function buildDropContent(
     case "docx":
     case "xlsx":
     case "pptx":
+    case "epub":
     case "unknown":
     case "website":
     case "app":

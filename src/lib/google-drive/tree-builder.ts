@@ -111,6 +111,7 @@ async function buildDriveNodes(
     // Classify known file types — all use the same nodePath (abs path with prefix)
     const typeMap: Record<string, TreeNode["type"]> = {
       ".pdf": "pdf",
+      ".epub": "epub",
       ".md": "file",
       ".txt": "file",
       ".png": "image",

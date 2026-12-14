@@ -1,0 +1,15 @@
+{
+  "upstream": "https://github.com/bluelephant825/Theorem",
+  "parent": "https://github.com/fundaments-work/theorem",
+  "commit": "8fa2af8485c9a1496d184eb739718495cc4b15f2",
+  "license": "MIT",
+  "submodules": [
+    {
+      "name": "foliate-js",
+      "upstream": "https://github.com/fundaments-work/foliate-js",
+      "commit": "235ee6dac70cba2ec8b40498d11babe9d847767e",
+      "license": "MIT"
+    }
+  ],
+  "notes": "Vendored Foliate runtime, selection/CFI anchor helpers, and adapted storage-agnostic reader & Library/Workbench UI components from Theorem (MIT). Theorem trademarks and logo are excluded per upstream TRADEMARKS.md. Kept strictly free of Cabinet-internal store imports so this module can be lifted into a standalone shared package later."
+}

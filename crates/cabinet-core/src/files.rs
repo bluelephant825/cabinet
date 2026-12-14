@@ -251,21 +251,46 @@ pub fn move_page(
     from_virtual_path: &str,
     to_virtual_path: &str,
 ) -> CoreResult<MovePageResponse> {
-    let (from_norm, from_fs) = resolve_markdown_target(data_dir, from_virtual_path)?;
-    if !from_fs.is_file() {
-        return Err(CoreError::NotFound(from_norm));
+    let from_norm = normalize_virtual_path(from_virtual_path);
+    if from_norm.is_empty() {
+        return Err(CoreError::InvalidPath("source path cannot be empty".into()));
     }
-
     let to_norm = normalize_virtual_path(to_virtual_path);
     if to_norm.is_empty() {
         return Err(CoreError::InvalidPath("destination path cannot be empty".into()));
     }
-    let to_target = if to_norm.ends_with(".md") || to_norm.ends_with(".mdx") {
-        to_norm.clone()
+
+    let from_exact = resolve_content_path(data_dir, &from_norm)?;
+    let (from_fs, to_target) = if from_exact.is_dir() {
+        if to_norm == from_norm || to_norm.starts_with(&format!("{from_norm}/")) {
+            return Err(CoreError::InvalidPath(
+                "cannot move a folder into itself".into(),
+            ));
+        }
+        (from_exact, to_norm.clone())
+    } else if from_exact.is_file() {
+        // Exact file on disk (e.g. .epub, .pdf, .docx, .png, or explicit .md/.mdx).
+        (from_exact, to_norm.clone())
     } else {
-        format!("{to_norm}.md")
+        // Extensionless markdown page path -> resolve .md / .mdx target.
+        let (_, md_fs) = resolve_markdown_target(data_dir, &from_norm)?;
+        if !md_fs.is_file() {
+            return Err(CoreError::NotFound(from_norm));
+        }
+        let target = if to_norm.ends_with(".md") || to_norm.ends_with(".mdx") {
+            to_norm.clone()
+        } else {
+            format!("{to_norm}.md")
+        };
+        (md_fs, target)
     };
+
     let to_fs = resolve_content_path(data_dir, &to_target)?;
+    if to_fs.exists() && to_fs != from_fs {
+        return Err(CoreError::InvalidPath(format!(
+            "destination already exists: {to_norm}"
+        )));
+    }
     if let Some(parent) = to_fs.parent() {
         fs::create_dir_all(parent)?;
         let canonical_root = fs::canonicalize(data_dir)?;
@@ -482,6 +507,13 @@ pub fn delete_page_or_dir(data_dir: &Path, virtual_path: &str) -> CoreResult<Del
             path: norm,
         });
     }
+    if fs_path.is_file() {
+        fs::remove_file(&fs_path)?;
+        return Ok(DeletePageResponse {
+            ok: true,
+            path: norm,
+        });
+    }
     Err(CoreError::NotFound(norm))
 }
 
@@ -516,5 +548,21 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let err = write_page_atomic(tmp.path(), "../escape", "bad").unwrap_err();
         assert_eq!(err.code(), "path_traversal");
+    }
+
+    #[test]
+    fn moves_and_deletes_binary_files_and_folders() {
+        let tmp = TempDir::new().unwrap();
+        let src = tmp.path().join("My Book.epub");
+        fs::write(&src, b"PK\x03\x04fake-epub").unwrap();
+
+        let moved = move_page(tmp.path(), "My Book.epub", "Books/My Book.epub").unwrap();
+        assert_eq!(moved.to_path, "Books/My Book.epub");
+        assert!(!src.exists());
+        assert!(tmp.path().join("Books/My Book.epub").is_file());
+
+        let del = delete_page_or_dir(tmp.path(), "Books/My Book.epub").unwrap();
+        assert!(del.ok);
+        assert!(!tmp.path().join("Books/My Book.epub").exists());
     }
 }

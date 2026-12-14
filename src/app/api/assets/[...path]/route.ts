@@ -39,6 +39,7 @@ const MIME_TYPES: Record<string, string> = {
   ".mka": "audio/x-matroska",
   ".opus": "audio/ogg",
   ".pdf": "application/pdf",
+  ".epub": "application/epub+zip",
   ".zip": "application/zip",
   ".css": "text/css",
   ".js": "application/javascript",

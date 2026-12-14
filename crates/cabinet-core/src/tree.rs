@@ -467,9 +467,10 @@ fn classify_file(ext: &str) -> Option<&'static str> {
         ".docx" => Some("docx"),
         ".xlsx" | ".xlsm" => Some("xlsx"),
         ".pptx" => Some("pptx"),
+        ".epub" => Some("epub"),
         ".doc" | ".ppt" | ".xls" | ".pages" | ".numbers" | ".key" | ".odt" | ".ods" | ".odp"
         | ".zip" | ".tar" | ".tgz" | ".gz" | ".rar" | ".7z" | ".dmg" | ".pkg" | ".apk" | ".ipa"
-        | ".msi" | ".deb" | ".rpm" | ".fig" | ".sketch" | ".psd" | ".ai" | ".xd" | ".epub"
+        | ".msi" | ".deb" | ".rpm" | ".fig" | ".sketch" | ".psd" | ".ai" | ".xd"
         | ".mobi" | ".rtf" => Some("unknown"),
         _ => None,
     }

@@ -88,6 +88,25 @@ const eslintConfig = defineConfig([
       ],
     },
   },
+  // Keep `src/vendor/ebook-reader/**` strictly storage-agnostic (no Cabinet app
+  // store/lib imports) so it can be lifted into a standalone shared repo later.
+  {
+    files: ["src/vendor/ebook-reader/**/*.ts", "src/vendor/ebook-reader/**/*.tsx"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["@/*", "@tauri-apps/*"],
+              message:
+                "src/vendor/ebook-reader must remain host-agnostic; inject Cabinet capabilities via adapter props instead.",
+            },
+          ],
+        },
+      ],
+    },
+  },
   // Override default ignores of eslint-config-next.
   globalIgnores([
     // Default ignores of eslint-config-next:
@@ -96,6 +115,8 @@ const eslintConfig = defineConfig([
     "build/**",
     "coverage/**",
     "next-env.d.ts",
+    // Upstream vendored Foliate runtime JS
+    "src/vendor/ebook-reader/foliate-js-runtime/**",
     // User data / archives / generated outputs are not app source code.
     ".audit-shots/**",
     "data/**",

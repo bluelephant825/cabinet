@@ -56,6 +56,7 @@ export interface TreeNode {
     | "latex"
     | "typst"
     | "model3d"
+    | "epub"
     | "unknown";
   hasRepo?: boolean;
   isLinked?: boolean;
