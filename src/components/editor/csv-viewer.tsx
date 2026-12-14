@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { Code2, Save, Download } from "lucide-react";
+import { Code2, Save, Download, Sparkles } from "lucide-react";
 import { ViewerToolbar } from "@/components/layout/viewer-toolbar";
 import { ViewerLayout } from "@/components/layout/viewer-layout";
 import { ToolbarButton } from "@/components/layout/toolbar-button";
 import { useLocale } from "@/i18n/use-locale";
 import { parseCsv, rowsToCsv } from "@/lib/csv/parse";
+import { useAnalysisStore } from "@/stores/analysis-store";
 
 interface CsvViewerProps {
   path: string;
@@ -15,6 +16,7 @@ interface CsvViewerProps {
 
 export function CsvViewer({ path }: CsvViewerProps) {
   const { t } = useLocale();
+  const openWithDataset = useAnalysisStore((s) => s.openWithDataset);
   const [rows, setRows] = useState<string[][]>([]);
   const [rawText, setRawText] = useState("");
   const [sourceMode, setSourceMode] = useState(false);
@@ -115,6 +117,11 @@ export function CsvViewer({ path }: CsvViewerProps) {
             onClick={handleSave}
           />
         )}
+        <ToolbarButton
+          icon={Sparkles}
+          label="Analyze with AI"
+          onClick={() => openWithDataset(path)}
+        />
         <ToolbarButton
           icon={Code2}
           label={sourceMode ? "Table" : "Source"}

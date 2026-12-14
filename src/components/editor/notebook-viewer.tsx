@@ -70,6 +70,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { useLocale } from "@/i18n/use-locale";
 import { SafeHtml } from "@/components/ui/safe-html";
+import type { NotebookDriftReport } from "@/lib/core/generated/types";
 
 interface JupyterMessage {
   header: { msg_type: string };
@@ -918,8 +919,34 @@ export function NotebookViewer({ path }: NotebookViewerProps) {
     setDirty(true);
   };
 
+  const [driftReport, setDriftReport] = useState<NotebookDriftReport | null>(null);
+  const [driftDismissed, setDriftDismissed] = useState(false);
+
   const assetUrl = `/api/assets/${path}`;
   const filename = path.split("/").pop() || path;
+
+  useEffect(() => {
+    let active = true;
+    setDriftReport(null);
+    setDriftDismissed(false);
+    fetch("/api/analysis/notebooks/check-drift", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    })
+      .then((res) => (res.ok ? (res.json() as Promise<NotebookDriftReport>) : null))
+      .then((report) => {
+        if (active && report?.isCabinetAnalysisNotebook) {
+          setDriftReport(report);
+        }
+      })
+      .catch(() => {
+        // Ignore if analysis drift endpoint is unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, [path]);
 
   // Auto-hide code inputs for Substack/Medium
   useEffect(() => {
@@ -1715,6 +1742,55 @@ export function NotebookViewer({ path }: NotebookViewerProps) {
         </ViewerToolbar>
       }
     >
+
+      {/* Cabinet Analysis Reproducibility / Input Drift Banner */}
+      {driftReport && driftReport.isCabinetAnalysisNotebook && !driftDismissed && (
+        <div
+          className={`flex flex-wrap items-start justify-between gap-2 border-b px-4 py-2 text-xs ${
+            driftReport.drifted
+              ? "border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200"
+              : "border-emerald-500/30 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200"
+          }`}
+        >
+          <div className="space-y-1">
+            <div className="flex items-center gap-1.5 font-semibold">
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              {driftReport.drifted ? (
+                <span>
+                  Original investigation inputs have changed since this notebook was exported.
+                </span>
+              ) : (
+                <span>
+                  Reproducible Cabinet Analysis Notebook — all {driftReport.inputs.length} input
+                  hash{driftReport.inputs.length === 1 ? "" : "es"} verified unchanged.
+                </span>
+              )}
+            </div>
+            {driftReport.drifted && (
+              <div className="space-y-0.5 text-[11px] opacity-90">
+                {driftReport.inputs
+                  .filter((i) => i.status !== "unchanged")
+                  .map((i) => (
+                    <div key={`${i.kind}:${i.path}`}>
+                      <code className="font-mono">{i.path}</code> ({i.status})
+                      {i.snapshotId ? ` · snapshot ${i.snapshotId}` : ""}
+                      {i.preservedAvailable
+                        ? " — preserved immutable version available (USE_PRESERVED_INPUTS = True)."
+                        : " — no preserved snapshot available."}
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setDriftDismissed(true)}
+            className="text-[11px] underline opacity-75 hover:opacity-100"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Main Workspace Frame */}
       <div ref={split.containerRef} className="flex-1 flex overflow-hidden relative">

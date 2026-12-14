@@ -6,10 +6,18 @@ import { ViewerToolbar } from "@/components/layout/viewer-toolbar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { BoxSelect, Hand, Lasso, Sparkles, X } from "lucide-react";
+import { useAnalysisStore } from "@/stores/analysis-store";
 import type { GraphEdge, GraphNode } from "../../lib/llm-wiki/graph/types";
 import { startGraphLoad, type GraphLoadResult } from "./knowledge-graph-loader";
 import { GraphEntityTypeControl } from "./graph-entity-type-control";
 import { isEntityNode } from "../../lib/llm-wiki/graph/entity-types";
+import {
+  normalizeBox,
+  selectNodesInBox,
+  selectNodesInLasso,
+  type Point2D,
+} from "./graph-selection";
 import {
   applyLayout, buildGraph, communityLegend, communityPalette, computeWikiHealthDiagnostics,
   defaultFilters, edgeVisible, layerMemberSet, legendKey, nodeColor, nodeMatches, nodeVisible,
@@ -31,8 +39,13 @@ export default function KnowledgeGraphViewer({ path, onNotGraph }: { path: strin
   const phase: Phase = result?.path === path && result.attempt === attempt ? result.phase : { kind: "loading" };
   const [filters, setFilters] = useState<GraphFilters>(defaultFilters);
   const [selected, setSelected] = useState<string | null>(null);
+  const [selectedSubgraph, setSelectedSubgraph] = useState<Set<string>>(() => new Set());
+  const [selectionMode, setSelectionMode] = useState<"pan" | "box" | "lasso">("pan");
+  const [dragBox, setDragBox] = useState<{ start: Point2D; current: Point2D } | null>(null);
+  const [lassoPoints, setLassoPoints] = useState<Point2D[]>([]);
   const [hovered, setHovered] = useState<string | null>(null);
   const [connectTarget, setConnectTarget] = useState<string>("");
+  const openWithGraphScope = useAnalysisStore((s) => s.openWithGraphScope);
   const [webgl] = useState(() => {
     if (typeof document === "undefined") return true;
     const canvas = document.createElement("canvas");
@@ -51,11 +64,12 @@ export default function KnowledgeGraphViewer({ path, onNotGraph }: { path: strin
   const stateRef = useRef({
     filters,
     selected,
+    selectedSubgraph,
     hovered,
     pathSets: null as ReturnType<typeof pathHighlightSets>,
     palette: new Map<number, string>(),
   });
-  useEffect(() => { stateRef.current = { ...stateRef.current, filters, selected, hovered, pathSets }; });
+  useEffect(() => { stateRef.current = { ...stateRef.current, filters, selected, selectedSubgraph, hovered, pathSets }; });
   const onNotGraphRef = useRef(onNotGraph);
   useEffect(() => { onNotGraphRef.current = onNotGraph; });
   const built = useMemo(() => {
@@ -96,7 +110,7 @@ export default function KnowledgeGraphViewer({ path, onNotGraph }: { path: strin
     let neighborCache: { focus: string | null | undefined; set: Set<string> | null } = { focus: undefined, set: null };
     const reducers = {
       node: (id: string, attrs: Record<string, unknown>) => {
-        const { filters, selected, hovered, pathSets, palette } = stateRef.current;
+        const { filters, selected, selectedSubgraph, hovered, pathSets, palette } = stateRef.current;
         if (memberCache.layer !== filters.layer) memberCache = { layer: filters.layer, set: layerMemberSet(data!, filters.layer) };
         const record = attrs.record as GraphNode;
         if (!nodeVisible(record, filters, memberCache.set)) return { ...attrs, hidden: true };
@@ -104,6 +118,10 @@ export default function KnowledgeGraphViewer({ path, onNotGraph }: { path: strin
         if (!hovered && pathSets) {
           if (pathSets.nodes.has(id)) return { ...attrs, color, highlighted: true };
           return { ...attrs, color: "#9ca3af", label: "" };
+        }
+        if (selectedSubgraph.size > 0 && !hovered) {
+          if (selectedSubgraph.has(id)) return { ...attrs, color, highlighted: true };
+          return { ...attrs, color: "#cbd5e1", label: "" };
         }
         const focus = hovered ?? selected;
         if (neighborCache.focus !== focus) neighborCache = { focus, set: focus ? new Set(built.neighbors(focus)) : null };
@@ -144,7 +162,20 @@ export default function KnowledgeGraphViewer({ path, onNotGraph }: { path: strin
     sigmaRef.current = sigma;
     sigma.on("enterNode", ({ node }) => setHovered(node));
     sigma.on("leaveNode", () => setHovered(null));
-    sigma.on("clickNode", ({ node }) => setSelected(node));
+    sigma.on("clickNode", ({ node, event }) => {
+      const original = event.original as MouseEvent | undefined;
+      if (original?.shiftKey || original?.metaKey || original?.ctrlKey) {
+        setSelectedSubgraph((prev) => {
+          const next = new Set(prev);
+          if (next.has(node)) next.delete(node);
+          else next.add(node);
+          return next;
+        });
+        setSelected(node);
+      } else {
+        setSelected(node);
+      }
+    });
     sigma.on("clickStage", () => setSelected(null));
     // Sigma tracks window resizes only; panel/fullscreen toggles resize the
     // container without firing one. scheduleRender repaints (render() resizes
@@ -155,13 +186,144 @@ export default function KnowledgeGraphViewer({ path, onNotGraph }: { path: strin
   }, [built, webgl, data]);
 
   // Re-apply reducers when interaction state changes.
-  useEffect(() => { sigmaRef.current?.refresh(); }, [filters, selected, hovered, pathSets]);
+  useEffect(() => { sigmaRef.current?.refresh(); }, [filters, selected, selectedSubgraph, hovered, pathSets]);
 
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setSelected(null); };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        if (dragBox || lassoPoints.length > 0) {
+          setDragBox(null);
+          setLassoPoints([]);
+          return;
+        }
+        if (selectionMode !== "pan") {
+          setSelectionMode("pan");
+          return;
+        }
+        setSelected(null);
+        setSelectedSubgraph(new Set());
+      }
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [dragBox, lassoPoints.length, selectionMode]);
+
+  const computeVisibleScreenNodes = () => {
+    const sigma = sigmaRef.current;
+    if (!sigma || !built) return [];
+    const out: { id: string; x: number; y: number }[] = [];
+    for (const node of visibleNodes) {
+      if (!built.hasNode(node.id)) continue;
+      const attrs = built.getNodeAttributes(node.id);
+      const vp = sigma.graphToViewport({
+        x: attrs.x as number,
+        y: attrs.y as number,
+      });
+      if (Number.isFinite(vp.x) && Number.isFinite(vp.y)) {
+        out.push({ id: node.id, x: vp.x, y: vp.y });
+      }
+    }
+    return out;
+  };
+
+  const handleOverlayPointerDown = (event: React.PointerEvent<SVGSVGElement>) => {
+    if (event.button !== 0 || selectionMode === "pan") return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = event.currentTarget.getBoundingClientRect();
+    const pt: Point2D = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    if (selectionMode === "box") {
+      setDragBox({ start: pt, current: pt });
+    } else if (selectionMode === "lasso") {
+      setLassoPoints([pt]);
+    }
+  };
+
+  const handleOverlayPointerMove = (event: React.PointerEvent<SVGSVGElement>) => {
+    if (selectionMode === "pan") return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const pt: Point2D = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    if (selectionMode === "box" && dragBox) {
+      setDragBox({ start: dragBox.start, current: pt });
+    } else if (selectionMode === "lasso" && lassoPoints.length > 0) {
+      const last = lassoPoints[lassoPoints.length - 1];
+      const dx = pt.x - last.x;
+      const dy = pt.y - last.y;
+      if (dx * dx + dy * dy >= 16) {
+        setLassoPoints((prev) => [...prev, pt]);
+      }
+    }
+  };
+
+  const handleOverlayPointerUp = (event: React.PointerEvent<SVGSVGElement>) => {
+    if (selectionMode === "pan") return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    const additive = event.shiftKey || event.metaKey || event.ctrlKey;
+    const screenNodes = computeVisibleScreenNodes();
+
+    let picked: string[] = [];
+    if (selectionMode === "box" && dragBox) {
+      picked = selectNodesInBox(screenNodes, dragBox.start, dragBox.current);
+      setDragBox(null);
+    } else if (selectionMode === "lasso" && lassoPoints.length >= 3) {
+      picked = selectNodesInLasso(screenNodes, lassoPoints);
+      setLassoPoints([]);
+    } else {
+      setDragBox(null);
+      setLassoPoints([]);
+      return;
+    }
+
+    if (picked.length > 0) {
+      setSelectedSubgraph((prev) => {
+        const next = additive ? new Set(prev) : new Set<string>();
+        for (const id of picked) next.add(id);
+        return next;
+      });
+      setSelected(picked[0]);
+    } else if (!additive) {
+      setSelectedSubgraph(new Set());
+    }
+  };
+
+  const selectNeighborhood = (rootId: string, maxHops: number) => {
+    if (!built || !built.hasNode(rootId)) return;
+    const picked = new Set<string>([rootId]);
+    let frontier = [rootId];
+    for (let h = 0; h < maxHops; h++) {
+      const next: string[] = [];
+      for (const curr of frontier) {
+        for (const nb of built.neighbors(curr)) {
+          if (!picked.has(nb)) {
+            picked.add(nb);
+            next.push(nb);
+          }
+        }
+      }
+      frontier = next;
+    }
+    setSelectedSubgraph(picked);
+  };
+
+  const selectCommunityOf = (node: GraphNode) => {
+    if (!data || typeof node.community !== "number") return;
+    const members = visibleNodes.filter((n) => n.community === node.community).map((n) => n.id);
+    setSelectedSubgraph(new Set(members));
+  };
+
+  const analyzeInResearchChat = (nodeIds?: string[]) => {
+    openWithGraphScope({
+      graphPath: path,
+      subgraphNodeIds: nodeIds ?? [...selectedSubgraph],
+      includeInferred: filters.showInferred,
+      minConfidence: filters.minConfidence,
+      nodeTypes: [],
+      edgeTypes: [],
+    });
+  };
 
   const focusFirstMatch = () => {
     if (!built) return;
@@ -364,6 +526,38 @@ export default function KnowledgeGraphViewer({ path, onNotGraph }: { path: strin
         {node.pagePath && node.type === "page" && node.pagePath.endsWith(".md") &&
           <a className="block text-xs underline" href={roomHref(node.pagePath)}>Open page</a>}
         {node.type === "source" && node.pagePath && <a className="block text-xs underline" href={roomHref(node.pagePath)}>Open source</a>}
+        <div className="space-y-1.5 rounded-md border border-border p-2.5">
+          <div className="text-[11px] font-medium uppercase text-muted-foreground">Subgraph scope for AI Research</div>
+          <div className="flex flex-wrap gap-1.5">
+            <Button
+              size="sm"
+              variant={selectedSubgraph.has(node.id) ? "default" : "outline"}
+              className="h-7 px-2 text-xs"
+              onClick={() =>
+                setSelectedSubgraph((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(node.id)) next.delete(node.id);
+                  else next.add(node.id);
+                  return next;
+                })
+              }
+            >
+              {selectedSubgraph.has(node.id) ? "In subgraph" : "+ Add node"}
+            </Button>
+            <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => selectNeighborhood(node.id, 1)}>
+              Select 1-hop
+            </Button>
+            <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => selectNeighborhood(node.id, 2)}>
+              Select 2-hop
+            </Button>
+            {typeof node.community === "number" && (
+              <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => selectCommunityOf(node)}>
+                Select community
+              </Button>
+            )}
+          </div>
+          <p className="text-[11px] text-muted-foreground">Tip: Shift+Click nodes on the graph to toggle multi-selection.</p>
+        </div>
         <div className="space-y-2 rounded-md border border-border p-2.5">
           <div className="flex items-center justify-between gap-2">
             <label htmlFor="graph-connects-input" className="text-xs font-medium uppercase text-muted-foreground">What connects to</label>
@@ -436,6 +630,77 @@ export default function KnowledgeGraphViewer({ path, onNotGraph }: { path: strin
       toolbar={
         <ViewerToolbar path={path} badge="GRAPH"
           sublabel={data ? `${data.stats.nodes} nodes, ${data.stats.edges} edges · generated ${new Date(data.generatedAt).toLocaleString()}` : undefined}>
+          {data && (
+            <>
+              <div
+                className="inline-flex items-center overflow-hidden rounded-md border border-border bg-background"
+                role="group"
+                aria-label="Graph selection mode"
+              >
+                <button
+                  type="button"
+                  onClick={() => setSelectionMode("pan")}
+                  title="Pan & Click (Shift+Click toggles nodes)"
+                  aria-pressed={selectionMode === "pan"}
+                  className={`inline-flex h-7 items-center gap-1 px-2 text-xs transition-colors ${
+                    selectionMode === "pan"
+                      ? "bg-secondary font-medium text-foreground"
+                      : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+                  }`}
+                >
+                  <Hand className="h-3.5 w-3.5" />
+                  Pan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectionMode("box")}
+                  title="Box select nodes (hold Shift to add to selection)"
+                  aria-pressed={selectionMode === "box"}
+                  className={`inline-flex h-7 items-center gap-1 border-l border-border px-2 text-xs transition-colors ${
+                    selectionMode === "box"
+                      ? "bg-primary text-primary-foreground font-medium"
+                      : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+                  }`}
+                >
+                  <BoxSelect className="h-3.5 w-3.5" />
+                  Box
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectionMode("lasso")}
+                  title="Freehand lasso select nodes (hold Shift to add to selection)"
+                  aria-pressed={selectionMode === "lasso"}
+                  className={`inline-flex h-7 items-center gap-1 border-l border-border px-2 text-xs transition-colors ${
+                    selectionMode === "lasso"
+                      ? "bg-primary text-primary-foreground font-medium"
+                      : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+                  }`}
+                >
+                  <Lasso className="h-3.5 w-3.5" />
+                  Lasso
+                </button>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 gap-1.5 px-2.5 text-xs"
+                onClick={() => setSelectedSubgraph(new Set(visibleNodes.map((n) => n.id)))}
+              >
+                Select visible ({visibleNodes.length})
+              </Button>
+              <Button
+                size="sm"
+                variant="default"
+                className="h-7 gap-1.5 px-2.5 text-xs"
+                onClick={() => analyzeInResearchChat()}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {selectedSubgraph.size > 0
+                  ? `Analyze Subgraph (${selectedSubgraph.size})`
+                  : "Analyze in AI Research"}
+              </Button>
+            </>
+          )}
           {!!data?.warnings.length && (
             <details className="relative text-xs">
               <summary className="cursor-pointer select-none rounded-md px-2 py-1 text-muted-foreground hover:bg-accent hover:text-accent-foreground">Warnings ({data.warnings.length})</summary>
@@ -474,6 +739,64 @@ export default function KnowledgeGraphViewer({ path, onNotGraph }: { path: strin
                       {visibleNodes.map((node) => <li key={node.id}><button type="button" className="underline" onClick={() => setSelected(node.id)}>{node.name}</button></li>)}
                     </ul>
                   </div>}
+              {webgl && selectionMode !== "pan" && (
+                <>
+                  <svg
+                    className="absolute inset-0 z-10 h-full w-full cursor-crosshair touch-none"
+                    aria-label={selectionMode === "box" ? "Box selection overlay" : "Lasso selection overlay"}
+                    onPointerDown={handleOverlayPointerDown}
+                    onPointerMove={handleOverlayPointerMove}
+                    onPointerUp={handleOverlayPointerUp}
+                  >
+                    {dragBox && (() => {
+                      const b = normalizeBox(dragBox.start, dragBox.current);
+                      return (
+                        <rect
+                          x={b.minX}
+                          y={b.minY}
+                          width={b.maxX - b.minX}
+                          height={b.maxY - b.minY}
+                          fill="rgba(59, 130, 246, 0.14)"
+                          stroke="rgb(59, 130, 246)"
+                          strokeWidth={1.5}
+                          strokeDasharray="4 3"
+                        />
+                      );
+                    })()}
+                    {lassoPoints.length > 1 && (
+                      <polygon
+                        points={lassoPoints.map((p) => `${p.x},${p.y}`).join(" ")}
+                        fill="rgba(59, 130, 246, 0.14)"
+                        stroke="rgb(59, 130, 246)"
+                        strokeWidth={1.5}
+                        strokeDasharray="4 3"
+                      />
+                    )}
+                  </svg>
+                  <div className="pointer-events-none absolute top-3 left-1/2 z-20 -translate-x-1/2 rounded-full border border-border bg-background/90 px-3 py-1 text-[11px] text-muted-foreground shadow-sm backdrop-blur">
+                    {selectionMode === "box"
+                      ? "Drag to box-select nodes · Hold Shift to add · Esc to return to Pan"
+                      : "Draw a lasso around nodes · Hold Shift to add · Esc to return to Pan"}
+                  </div>
+                </>
+              )}
+              {selectedSubgraph.size > 0 && (
+                <div className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-border bg-background/95 px-3.5 py-1.5 text-xs shadow-lg backdrop-blur">
+                  <span className="font-medium">{selectedSubgraph.size} nodes selected</span>
+                  <Button size="sm" className="h-7 gap-1.5 rounded-full px-3 text-xs" onClick={() => analyzeInResearchChat()}>
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Analyze Subgraph in AI Research
+                  </Button>
+                  <button
+                    type="button"
+                    aria-label="Clear subgraph selection"
+                    className="rounded-full p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    onClick={() => setSelectedSubgraph(new Set())}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
             <aside className="w-80 shrink-0 overflow-y-auto border-l border-border" aria-label="Node details">{renderDetail()}</aside>
           </>

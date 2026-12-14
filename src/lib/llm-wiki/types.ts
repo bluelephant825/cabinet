@@ -79,7 +79,7 @@ export interface ConverterProvenance {
   readonly version: string;
 }
 
-export type SourceType = "markdown" | "html" | "pdf" | "document" | "presentation" | "latex" | "typst" | "notebook";
+export type SourceType = "markdown" | "html" | "pdf" | "epub" | "document" | "presentation" | "latex" | "typst" | "notebook";
 
 /** Small immutable document description captured with a version. */
 export interface SourceDocumentMetadata {

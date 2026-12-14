@@ -43,10 +43,19 @@ test("valid output becomes per-page records with recomputed ids and defaults", a
   assert.equal(alpha.model, "test/model");
   // Entity id is recomputed from the name; the model's supplied id is ignored.
   assert.deepEqual(alpha.nodes.map((item) => item.id), ["entity:ada-lovelace"]);
+  assert.equal(alpha.nodes[0].provenance, "inferred");
+  assert.equal(alpha.nodes[0].extractor, "llm:test/model");
+  assert.equal(alpha.nodes[0].validationStatus, "quote-verified");
+  assert.equal(alpha.nodes[0].evidence![0].quote, "Ada Lovelace");
+  assert.equal(alpha.nodes[0].evidence![0].pagePath, p1.path);
+  assert.equal(alpha.nodes[0].promptVersion, GRAPH_PROMPT_VERSION);
+  assert.ok(typeof alpha.nodes[0].extractedAt === "string");
   assert.equal(alpha.edges[0].source, "entity:ada-lovelace");
   assert.equal(alpha.edges[0].provenance, "inferred");
   assert.equal(alpha.edges[0].extractor, "llm:test/model");
   assert.equal(alpha.edges[0].confidence, 0.5); // related default weight
+  assert.equal(alpha.edges[0].validationStatus, "quote-verified");
+  assert.equal(alpha.edges[0].promptVersion, GRAPH_PROMPT_VERSION);
   assert.equal(alpha.edges[0].evidence![0].quote, "Ada Lovelace");
   // Claim id = page stem slug + name slug; explicit weight honored.
   assert.deepEqual(beta.nodes.map((item) => item.id), ["claim:beta-engines"]);

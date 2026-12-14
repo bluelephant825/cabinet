@@ -3,7 +3,7 @@ import louvain from "graphology-communities-louvain";
 import { slugify } from "../wiki-index";
 import { normalizeEdgeType, normalizeNodeType, validateWikiGraph } from "./schema";
 import type { ScanResult } from "./scan";
-import type { GraphEdge, GraphLayer, GraphNode, WikiGraph } from "./types";
+import type { GraphEdge, GraphEvidence, GraphLayer, GraphNode, WikiGraph } from "./types";
 import { WIKI_GRAPH_KIND } from "./types";
 import { normalizeEntityType } from "./entity-types";
 
@@ -39,6 +39,20 @@ export function mergeWikiGraph(input: MergeInput): WikiGraph {
   const warnings: string[] = [...input.explicit.warnings];
   const nodes = new Map<string, GraphNode>();
   const remap = new Map<string, string>();
+  const mergeEvidence = (a?: GraphEvidence[], b?: GraphEvidence[]): GraphEvidence[] | undefined => {
+    const combined = [...(a ?? []), ...(b ?? [])];
+    if (!combined.length) return undefined;
+    const seenEvidence = new Set<string>();
+    const out: GraphEvidence[] = [];
+    for (const item of combined) {
+      const k = `${item.pagePath ?? ""}\t${item.sourceId ?? ""}\t${item.versionId ?? ""}\t${item.quote}`;
+      if (!seenEvidence.has(k)) {
+        seenEvidence.add(k);
+        out.push(item);
+      }
+    }
+    return out;
+  };
   const remapEntity = (node: GraphNode, targetId: string) => {
     remap.set(node.id, targetId);
     const target = nodes.get(targetId)!;
@@ -47,6 +61,9 @@ export function mergeWikiGraph(input: MergeInput): WikiGraph {
       const entityType = normalizeEntityType(node.entityType) ?? normalizeEntityType(node.type);
       if (entityType) target.entityType = entityType;
     }
+    const mergedEv = mergeEvidence(target.evidence, node.evidence);
+    if (mergedEv) target.evidence = mergedEv;
+    if (!target.extractedAt && node.extractedAt) target.extractedAt = node.extractedAt;
   };
 
   for (const node of input.explicit.nodes) nodes.set(node.id, { ...node });
@@ -111,8 +128,14 @@ export function mergeWikiGraph(input: MergeInput): WikiGraph {
     const candidate: GraphEdge = { ...edge, source, target, type };
     const key = `${source}	${target}	${type}`;
     const prior = edges.get(key);
-    if (!prior || (prior.provenance === "inferred" && (candidate.provenance === "explicit" || candidate.confidence > prior.confidence))) {
+    if (!prior) {
       edges.set(key, candidate);
+    } else if (prior.provenance === "inferred" && (candidate.provenance === "explicit" || candidate.confidence > prior.confidence)) {
+      const mergedEv = mergeEvidence(candidate.evidence, prior.evidence);
+      edges.set(key, { ...candidate, ...(mergedEv ? { evidence: mergedEv } : {}) });
+    } else {
+      const mergedEv = mergeEvidence(prior.evidence, candidate.evidence);
+      if (mergedEv) prior.evidence = mergedEv;
     }
   };
   for (const edge of input.explicit.edges) push(edge);

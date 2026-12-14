@@ -1,7 +1,7 @@
 import { record } from "../filesystem";
 import { entityTypes } from "./entity-types";
 import {
-  WIKI_GRAPH_KIND, graphEdgeTypes, graphNodeTypes, pageKinds,
+  WIKI_GRAPH_KIND, graphEdgeTypes, graphNodeTypes, graphValidationStatuses, pageKinds,
   type GraphEdgeType, type GraphNodeType, type WikiGraph, type WikiGraphStats,
 } from "./types";
 
@@ -84,6 +84,12 @@ export function validateWikiGraph(graph: WikiGraph): { issues: string[]; warning
         (node.type !== "entity" && !(node.type === "page" && node.pageKind === "entity")))) {
       issues.push(`Invalid entityTypeOverride: ${node.id}`);
     }
+    if (node.confidence !== undefined && (typeof node.confidence !== "number" || node.confidence < 0 || node.confidence > 1)) {
+      issues.push(`Node confidence outside 0..1: ${node.id}`);
+    }
+    if (node.validationStatus !== undefined && !(graphValidationStatuses as string[]).includes(node.validationStatus)) {
+      issues.push(`Invalid node validationStatus: ${node.id}`);
+    }
     degree.set(node.id, node.degree ?? 0);
     byNodeType[node.type] = (byNodeType[node.type] ?? 0) + 1;
   }
@@ -107,6 +113,9 @@ export function validateWikiGraph(graph: WikiGraph): { issues: string[]; warning
     if (!ids.has(edge.source)) issues.push(`Edge endpoint missing: ${edge.source} (${edge.type})`);
     if (!ids.has(edge.target)) issues.push(`Edge endpoint missing: ${edge.target} (${edge.type})`);
     if (edge.confidence < 0 || edge.confidence > 1) issues.push(`Confidence outside 0..1: ${edge.source} -> ${edge.target}`);
+    if (edge.validationStatus !== undefined && !(graphValidationStatuses as string[]).includes(edge.validationStatus)) {
+      issues.push(`Invalid edge validationStatus: ${edge.source} -> ${edge.target}`);
+    }
     if (edge.source === edge.target) warnings.push(`Self-edge: ${edge.source} (${edge.type})`);
     const key = `${edge.source}	${edge.target}	${edge.type}`;
     if (seen.has(key)) warnings.push(`Duplicate edge: ${edge.source} -> ${edge.target} (${edge.type})`);

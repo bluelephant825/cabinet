@@ -124,8 +124,17 @@ export async function analyzeWikiBatch(
         const slug = slugify(name) || "item";
         const id = node.type === "entity" ? `entity:${slug}` : `claim:${stem}-${slug}`.slice(0, 160);
         idMap.set(node.id, id);
-        return { id, type: node.type, name, summary, tags: [], pagePath,
-          ...(node.type === "entity" ? { entityType: (node.entityType ?? "other") as GraphEntityType } : {}) };
+        return {
+          id, type: node.type, name, summary, tags: [], pagePath,
+          ...(node.type === "entity" ? { entityType: (node.entityType ?? "other") as GraphEntityType } : {}),
+          provenance: "inferred",
+          extractor: `llm:${modelName}`,
+          confidence: node.type === "claim" ? 0.75 : 0.7,
+          validationStatus: "quote-verified",
+          evidence: [{ pagePath, quote }],
+          extractedAt: analyzedAt,
+          promptVersion: GRAPH_PROMPT_VERSION,
+        };
       });
       const nodeIds = new Set(nodes.map((node) => node.id));
       const resolve = (value: unknown): string => {
@@ -152,8 +161,14 @@ export async function analyzeWikiBatch(
           confidence = edge.weight;
         }
         const description = edge.description === undefined ? undefined : text(edge.description, 400, "description").trim();
-        return { source, target, type: type as GraphEdge["type"], direction: "forward", provenance: "inferred",
-          extractor: `llm:${modelName}`, confidence, ...(description ? { description } : {}), evidence: [{ pagePath, quote }] };
+        return {
+          source, target, type: type as GraphEdge["type"], direction: "forward", provenance: "inferred",
+          extractor: `llm:${modelName}`, confidence, ...(description ? { description } : {}),
+          evidence: [{ pagePath, quote }],
+          validationStatus: "quote-verified",
+          extractedAt: analyzedAt,
+          promptVersion: GRAPH_PROMPT_VERSION,
+        };
       });
       return { nodes, edges };
     }, signal);

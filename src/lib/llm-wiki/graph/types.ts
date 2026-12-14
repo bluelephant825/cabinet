@@ -11,6 +11,13 @@ export type GraphEdgeType =
   | "related" | "similar_to" | "builds_on" | "contradicts" | "exemplifies" | "authored_by";
 export type GraphEdgeDirection = "forward" | "bidirectional";
 export type GraphEdgeProvenance = "explicit" | "inferred";
+export type GraphValidationStatus =
+  | "deterministic"
+  | "quote-verified"
+  | "user-confirmed"
+  | "user-override"
+  | "unverified"
+  | "stale";
 export type GraphExtractor =
   | "wikilink" | "frontmatter" | "provenance" | "concept-table" | "source-manifest" | `llm:${string}`;
 
@@ -39,6 +46,18 @@ export interface GraphNode {
   category?: string;
   community?: number;
   degree?: number;
+  /** Node-level provenance metadata (additive, backward-compatible with schemaVersion 1). */
+  provenance?: GraphEdgeProvenance;
+  extractor?: GraphExtractor;
+  confidence?: number;
+  validationStatus?: GraphValidationStatus;
+  evidence?: GraphEvidence[];
+  sourceId?: string;
+  sourceVersionId?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  extractedAt?: string;
+  promptVersion?: string;
 }
 
 export interface GraphEdge {
@@ -51,6 +70,11 @@ export interface GraphEdge {
   confidence: number;
   description?: string;
   evidence?: GraphEvidence[];
+  /** Edge-level temporal & validation provenance (additive). */
+  validationStatus?: GraphValidationStatus;
+  extractedAt?: string;
+  sourceDate?: string;
+  promptVersion?: string;
 }
 
 export interface GraphLayer { id: string; name: string; nodeIds: string[] }
@@ -93,4 +117,7 @@ export const pageKinds: readonly PageKind[] = ["source-summary", "entity", "conc
 export const graphEdgeTypes: readonly GraphEdgeType[] = [
   "links_to", "cites", "categorized_under", "part_of", "asserts", "supported_by",
   "related", "similar_to", "builds_on", "contradicts", "exemplifies", "authored_by",
+];
+export const graphValidationStatuses: readonly GraphValidationStatus[] = [
+  "deterministic", "quote-verified", "user-confirmed", "user-override", "unverified", "stale",
 ];

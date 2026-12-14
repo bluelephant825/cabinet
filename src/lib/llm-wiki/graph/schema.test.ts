@@ -88,3 +88,31 @@ test("validator accepts legacy entities and classified entity pages, rejecting i
     { ...typed, entityTypeOverride: "invalid" } as unknown as GraphNode,
   ], [])).issues.join("\n"), /Invalid entityTypeOverride/);
 });
+
+test("validator validates node and edge provenance confidence and validationStatus", () => {
+  const validNode: GraphNode = {
+    ...node("entity:ada", "entity"),
+    provenance: "inferred",
+    extractor: "llm:test",
+    confidence: 0.85,
+    validationStatus: "quote-verified",
+    evidence: [{ pagePath: "wiki/concepts/alpha.md", quote: "Ada" }],
+    extractedAt: "2026-12-13T10:00:00Z",
+    promptVersion: "2026-10-20.1",
+  };
+  const validEdge = edge("entity:ada", "page:a", "related", {
+    provenance: "inferred",
+    extractor: "llm:test",
+    confidence: 0.8,
+    validationStatus: "quote-verified",
+    evidence: [{ pagePath: "wiki/concepts/alpha.md", quote: "Ada" }],
+  });
+  assert.deepEqual(validateWikiGraph(graph([validNode, node("page:a")], [validEdge])).issues, []);
+
+  const badNode = { ...validNode, confidence: 1.5, validationStatus: "bogus" as unknown as GraphNode["validationStatus"] };
+  const badEdge = edge("entity:ada", "page:a", "links_to", { validationStatus: "bogus" as unknown as GraphEdge["validationStatus"] });
+  const issues = validateWikiGraph(graph([badNode, node("page:a")], [badEdge])).issues.join("\n");
+  assert.match(issues, /Node confidence outside 0\.\.1/);
+  assert.match(issues, /Invalid node validationStatus/);
+  assert.match(issues, /Invalid edge validationStatus/);
+});

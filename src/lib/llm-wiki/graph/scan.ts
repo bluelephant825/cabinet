@@ -146,10 +146,20 @@ export function scanWikiGraph(input: ScanInput): ScanResult {
   const pageId = (page: ScanPage) => `page:${stemOf(page)}`;
   const addEdge = (edge: GraphEdge) => {
     const key = `${edge.source}	${edge.target}	${edge.type}`;
-    if (!edgeMap.has(key)) edgeMap.set(key, edge);
+    if (!edgeMap.has(key)) {
+      edgeMap.set(key, {
+        validationStatus: edge.provenance === "explicit" ? "deterministic" : "unverified",
+        ...edge,
+      });
+    }
   };
   const topic = (id: string, name: string) => {
-    if (!nodes.has(id)) nodes.set(id, { id, type: "topic", name, summary: "", tags: [] });
+    if (!nodes.has(id)) {
+      nodes.set(id, {
+        id, type: "topic", name, summary: "", tags: [],
+        provenance: "explicit", extractor: "frontmatter", confidence: 1, validationStatus: "deterministic",
+      });
+    }
     return id;
   };
 
@@ -158,6 +168,9 @@ export function scanWikiGraph(input: ScanInput): ScanResult {
     nodes.set(`source:${source.id}`, {
       id: `source:${source.id}`, type: "source", name: source.title,
       summary: `Raw source (${source.status})`, tags: [], pagePath: source.rawPath,
+      provenance: "explicit", extractor: "source-manifest", confidence: 1, validationStatus: "deterministic",
+      sourceId: source.id,
+      ...(source.currentVersionId ? { sourceVersionId: source.currentVersionId } : {}),
     });
   }
 
@@ -214,6 +227,9 @@ export function scanWikiGraph(input: ScanInput): ScanResult {
     const tags = Array.isArray(meta.tags) ? meta.tags.filter((item): item is string => typeof item === "string").slice(0, 32) : [];
     const entityType = kind === "entity"
       ? normalizeEntityType(meta.subtype) ?? normalizeEntityType(meta.category) : null;
+    const createdAt = typeof meta.created === "string" && meta.created.trim() ? meta.created.trim() : undefined;
+    const updatedAt = typeof meta.updated === "string" && meta.updated.trim() ? meta.updated.trim() : undefined;
+    const sourceDate = updatedAt ?? createdAt;
     nodes.set(id, {
       id, type: "page", name: pageName(page, meta, stem),
       summary: firstParagraph(page.markdown), tags,
@@ -222,6 +238,12 @@ export function scanWikiGraph(input: ScanInput): ScanResult {
       ...(entityType ? { entityType } : {}),
       ...(typeof meta.category === "string" && meta.category ? { category: meta.category }
         : typeof meta.subtype === "string" && meta.subtype ? { category: meta.subtype } : {}),
+      provenance: "explicit",
+      extractor: "frontmatter",
+      confidence: 1,
+      validationStatus: "deterministic",
+      ...(createdAt ? { createdAt } : {}),
+      ...(updatedAt ? { updatedAt } : {}),
     });
 
     if (kind !== "overview" && kind !== "concept-table" && wordCount(page.markdown) < STUB_WORD_THRESHOLD) {
@@ -275,7 +297,8 @@ export function scanWikiGraph(input: ScanInput): ScanResult {
     for (const target of linkTargets) {
       if (target === page.path) continue;
       addEdge({ source: id, target: pageId(pageByPath.get(target)!), type: "links_to",
-        direction: "forward", provenance: "explicit", extractor: "wikilink", confidence: 1 });
+        direction: "forward", provenance: "explicit", extractor: "wikilink", confidence: 1,
+        ...(sourceDate ? { sourceDate } : {}) });
     }
 
     // Explicit typed links in frontmatter (contradicts, builds_on, extends, supports, part_of, related, exemplifies).
@@ -333,23 +356,28 @@ export function scanWikiGraph(input: ScanInput): ScanResult {
     for (const item of knowledge.slice(0, 256)) {
       if (!CLAIM_KINDS.has(item.kind)) continue;
       const claimId = `claim:${item.id}`;
-      if (!nodes.has(claimId)) nodes.set(claimId, {
-        id: claimId, type: "claim",
-        name: item.text.length > 120 ? `${item.text.slice(0, 117)}...` : item.text,
-        summary: item.text, tags: [], pagePath: page.path,
-      });
-      addEdge({ source: id, target: claimId, type: "asserts",
-        direction: "forward", provenance: "explicit", extractor: "provenance", confidence: 1 });
       const evidence: GraphEvidence[] = [];
       const targets: string[] = [];
       for (const support of item.supports) {
         if (!sourceIds.has(support.sourceId)) continue;
         targets.push(`source:${support.sourceId}`);
-        evidence.push({ sourceId: support.sourceId, versionId: support.versionId, quote: support.quote, start: support.start, end: support.end });
+        evidence.push({ pagePath: page.path, sourceId: support.sourceId, versionId: support.versionId, quote: support.quote, start: support.start, end: support.end });
       }
+      if (!nodes.has(claimId)) nodes.set(claimId, {
+        id: claimId, type: "claim",
+        name: item.text.length > 120 ? `${item.text.slice(0, 117)}...` : item.text,
+        summary: item.text, tags: [], pagePath: page.path,
+        provenance: "explicit", extractor: "provenance", confidence: 1, validationStatus: "deterministic",
+        ...(evidence.length ? { evidence } : {}),
+        ...(sourceDate ? { updatedAt: sourceDate } : {}),
+      });
+      addEdge({ source: id, target: claimId, type: "asserts",
+        direction: "forward", provenance: "explicit", extractor: "provenance", confidence: 1,
+        ...(sourceDate ? { sourceDate } : {}) });
       for (const target of targets) {
         addEdge({ source: claimId, target, type: "supported_by",
           direction: "forward", provenance: "explicit", extractor: "provenance", confidence: 1,
+          ...(sourceDate ? { sourceDate } : {}),
           evidence: evidence.filter((entry) => `source:${entry.sourceId}` === target) });
       }
     }

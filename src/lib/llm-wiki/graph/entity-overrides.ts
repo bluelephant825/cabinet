@@ -65,7 +65,9 @@ export function applyEntityOverrides(graph: WikiGraph, overrides: readonly Entit
       }));
       if (matches.size === 1) entry = [...matches][0];
     }
-    return entry ? { ...base, entityTypeOverride: entry.entityType } : base;
+    return entry
+      ? { ...base, entityTypeOverride: entry.entityType, validationStatus: "user-override" as const }
+      : base;
   }) };
 }
 

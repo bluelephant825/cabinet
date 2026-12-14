@@ -26,7 +26,7 @@ const MAX_HEADER_BYTES = 64 * 1024;
 const MAX_MARKDOWN_BYTES = 20 * 1024 * 1024;
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const formats: Record<string, SourceType> = { md: "markdown", markdown: "markdown", html: "html", htm: "html",
-  pdf: "pdf", doc: "document", docx: "document", odt: "document", ppt: "presentation", pptx: "presentation",
+  pdf: "pdf", epub: "epub", doc: "document", docx: "document", odt: "document", ppt: "presentation", pptx: "presentation",
   tex: "latex", latex: "latex", typ: "typst", typst: "typst", ipynb: "notebook" };
 const fields = ["schema_version", "cabinet_id", "source_id", "source_version_id", "source_version", "title",
   "source_type", "original_filename", "original_format", "language", "imported_at", "sha256", "conversion"];
