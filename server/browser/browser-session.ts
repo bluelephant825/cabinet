@@ -149,6 +149,23 @@ export class BrowserSession extends EventEmitter {
       info.title = "";
       this.emitTab("tab-updated", targetId);
     });
+    this.cdp.onEvent("Page.navigatedWithinDocument", (event) => {
+      const sessionId = event.sessionId;
+      const url = typeof event.params?.url === "string" ? event.params.url : null;
+      if (!sessionId || !url) return;
+      let targetId: string | null = null;
+      for (const [tid, sid] of this.sessions) {
+        if (sid === sessionId) {
+          targetId = tid;
+          break;
+        }
+      }
+      if (!targetId) return;
+      const info = this.targets.get(targetId);
+      if (!info || info.url === url) return;
+      info.url = url;
+      this.emitTab("tab-updated", targetId);
+    });
     this.cdp.onEvent("Runtime.bindingCalled", (event) => {
       if (event.params?.name !== "cabinetInstallExtension") return;
       const sessionId = event.sessionId;
@@ -433,7 +450,22 @@ export class BrowserSession extends EventEmitter {
   }
 
   async close(id: string): Promise<{ ok: true }> {
-    this.requireTarget(id);
+    const target = this.requireTarget(id);
+    // Never close the sole remaining Chromium page target (which would close
+    // the browser window); reset it to about:blank instead.
+    const remainingOthers = [...this.targets.values()].filter(
+      (t) => t.targetId !== id && t.type === "page",
+    );
+    if (remainingOthers.length === 0) {
+      if (target.url && target.url !== "about:blank") {
+        const sessionId = await this.sessionFor(id);
+        await this.cdp.send("Page.navigate", { url: "about:blank" }, sessionId).catch(() => {});
+        target.url = "about:blank";
+        target.title = "";
+        this.emitTab("tab-updated", id);
+      }
+      return { ok: true };
+    }
     await this.cdp.send("Target.closeTarget", { targetId: id });
     this.removeTarget(id);
     return { ok: true };
@@ -473,26 +505,150 @@ export class BrowserSession extends EventEmitter {
     return this.toTab(target)!;
   }
 
-  private async navigateHistory(id: string, delta: -1 | 1): Promise<{ ok: true; skipped?: boolean }> {
-    this.requireTarget(id);
-    const sessionId = await this.sessionFor(id);
-    const history = (await this.cdp.send("Page.getNavigationHistory", {}, sessionId)) as
-      | { currentIndex?: number; entries?: { id: number }[] }
-      | undefined;
-    const entries = history?.entries ?? [];
-    const currentIndex = history?.currentIndex ?? 0;
-    const next = currentIndex + delta;
-    const entry = entries[next];
-    if (!entry) return { ok: true, skipped: true };
-    await this.cdp.send("Page.navigateToHistoryEntry", { entryId: entry.id }, sessionId);
-    return { ok: true };
+  private static isNavigableHistoryUrl(url: string): boolean {
+    const trimmed = url.trim();
+    if (!trimmed) return false;
+    const lower = trimmed.toLowerCase();
+    if (lower === "about:blank" || lower === "about:srcdoc") return false;
+    if (
+      lower.startsWith("chrome://") ||
+      lower.startsWith("devtools://") ||
+      lower.startsWith("edge://")
+    ) {
+      return false;
+    }
+    return true;
   }
 
-  back(id: string): Promise<{ ok: true; skipped?: boolean }> {
+  private static buildExpectedHistory(
+    before: {
+      currentIndex: number;
+      canGoBack: boolean;
+      canGoForward: boolean;
+      entries: { id: number; url: string; title: string }[];
+    },
+    targetEntryId: number,
+  ) {
+    const entries = before.entries.filter(
+      (e) => e.id === targetEntryId || BrowserSession.isNavigableHistoryUrl(e.url),
+    );
+    const currentIndex = Math.max(
+      0,
+      entries.findIndex((e) => e.id === targetEntryId),
+    );
+    return {
+      currentIndex,
+      canGoBack: currentIndex > 0,
+      canGoForward: entries.length > 0 && currentIndex + 1 < entries.length,
+      entries,
+    };
+  }
+
+  async getHistory(id: string): Promise<{
+    currentIndex: number;
+    canGoBack: boolean;
+    canGoForward: boolean;
+    entries: { id: number; url: string; title: string }[];
+  }> {
+    this.requireTarget(id);
+    const sessionId = await this.sessionFor(id);
+    const raw = (await this.cdp.send("Page.getNavigationHistory", {}, sessionId)) as
+      | { currentIndex?: number; entries?: { id?: number; url?: string; title?: string }[] }
+      | undefined;
+    const rawEntries = (raw?.entries ?? [])
+      .filter((e): e is { id: number; url?: string; title?: string } => typeof e.id === "number")
+      .map((e) => ({
+        id: e.id,
+        url: typeof e.url === "string" ? e.url : "",
+        title: typeof e.title === "string" ? e.title : "",
+      }));
+    if (rawEntries.length === 0) {
+      return { currentIndex: 0, canGoBack: false, canGoForward: false, entries: [] };
+    }
+    const rawIndex = Math.max(
+      0,
+      Math.min(rawEntries.length - 1, typeof raw?.currentIndex === "number" ? raw.currentIndex : 0),
+    );
+    const hasAnyNavigable = rawEntries.some((e) =>
+      BrowserSession.isNavigableHistoryUrl(e.url),
+    );
+    if (!hasAnyNavigable) {
+      return { currentIndex: 0, canGoBack: false, canGoForward: false, entries: [] };
+    }
+    const entries: { id: number; url: string; title: string }[] = [];
+    let currentIndex = 0;
+    for (let idx = 0; idx < rawEntries.length; idx += 1) {
+      const entry = rawEntries[idx];
+      const isCurrent = idx === rawIndex;
+      if (BrowserSession.isNavigableHistoryUrl(entry.url) || isCurrent) {
+        if (isCurrent) currentIndex = entries.length;
+        entries.push(entry);
+      }
+    }
+    return {
+      currentIndex,
+      canGoBack: currentIndex > 0,
+      canGoForward: entries.length > 0 && currentIndex + 1 < entries.length,
+      entries,
+    };
+  }
+
+  async navigateToHistoryEntry(id: string, entryId: number): Promise<{
+    ok: true;
+    history: {
+      currentIndex: number;
+      canGoBack: boolean;
+      canGoForward: boolean;
+      entries: { id: number; url: string; title: string }[];
+    };
+  }> {
+    const target = this.requireTarget(id);
+    const sessionId = await this.sessionFor(id);
+    const before = await this.getHistory(id);
+    const matched = before.entries.find((e) => e.id === entryId);
+    await this.cdp.send("Page.navigateToHistoryEntry", { entryId }, sessionId);
+    if (matched) {
+      target.url = matched.url;
+      target.title = matched.title;
+      this.emitTab("tab-updated", id);
+      return { ok: true, history: BrowserSession.buildExpectedHistory(before, matched.id) };
+    }
+    const history = await this.getHistory(id);
+    return { ok: true, history };
+  }
+
+  private async navigateHistory(
+    id: string,
+    delta: -1 | 1,
+  ): Promise<{
+    ok: true;
+    skipped?: boolean;
+    history: {
+      currentIndex: number;
+      canGoBack: boolean;
+      canGoForward: boolean;
+      entries: { id: number; url: string; title: string }[];
+    };
+  }> {
+    const target = this.requireTarget(id);
+    const sessionId = await this.sessionFor(id);
+    const history = await this.getHistory(id);
+    const next = history.currentIndex + delta;
+    const entry = history.entries[next];
+    if (!entry) return { ok: true, skipped: true, history };
+    await this.cdp.send("Page.navigateToHistoryEntry", { entryId: entry.id }, sessionId);
+    target.url = entry.url;
+    target.title = entry.title;
+    this.emitTab("tab-updated", id);
+    const updated = BrowserSession.buildExpectedHistory(history, entry.id);
+    return { ok: true, history: updated };
+  }
+
+  back(id: string) {
     return this.navigateHistory(id, -1);
   }
 
-  forward(id: string): Promise<{ ok: true; skipped?: boolean }> {
+  forward(id: string) {
     return this.navigateHistory(id, 1);
   }
 
@@ -522,15 +678,33 @@ export class BrowserSession extends EventEmitter {
     return result?.result?.value;
   }
 
-  async extract(id: string, opts: { html?: boolean } = {}): Promise<{ url: string; title: string; text: string; html?: string }> {
+  async extract(
+    id: string,
+    opts: { html?: boolean } = {},
+  ): Promise<{
+    url: string;
+    title: string;
+    text: string;
+    selection?: string;
+    metaDescription?: string;
+    html?: string;
+  }> {
     this.requireTarget(id);
     const sessionId = await this.sessionFor(id);
     const expression = `(() => {
-      const text = (document.body && document.body.innerText) || "";
+      const main = document.querySelector('main, article, [role="main"]');
+      const rawText = (main && main.innerText && main.innerText.trim().length > 200)
+        ? main.innerText
+        : ((document.body && document.body.innerText) || "");
+      const text = rawText.replace(/\\n{3,}/g, "\\n\\n").trim();
+      const selection = ((window.getSelection && window.getSelection()?.toString()) || "").trim();
+      const meta = document.querySelector('meta[name="description"]')?.getAttribute("content") || "";
       return {
         url: location.href,
         title: document.title || "",
         text: text.length > ${EXTRACT_TEXT_CAP} ? text.slice(0, ${EXTRACT_TEXT_CAP}) : text,
+        selection: selection ? selection.slice(0, 8192) : null,
+        metaDescription: meta ? meta.trim().slice(0, 1024) : null,
         html: ${opts.html ? "document.documentElement.outerHTML" : "null"},
       };
     })()`;
@@ -538,12 +712,29 @@ export class BrowserSession extends EventEmitter {
       "Runtime.evaluate",
       { expression, returnByValue: true, awaitPromise: true },
       sessionId,
-    )) as { result?: { value?: { url?: string; title?: string; text?: string; html?: string | null } } } | undefined;
+    )) as
+      | {
+          result?: {
+            value?: {
+              url?: string;
+              title?: string;
+              text?: string;
+              selection?: string | null;
+              metaDescription?: string | null;
+              html?: string | null;
+            };
+          };
+        }
+      | undefined;
     const value = result?.result?.value ?? {};
     return {
       url: value.url ?? "",
       title: value.title ?? "",
       text: value.text ?? "",
+      ...(typeof value.selection === "string" && value.selection ? { selection: value.selection } : {}),
+      ...(typeof value.metaDescription === "string" && value.metaDescription
+        ? { metaDescription: value.metaDescription }
+        : {}),
       ...(opts.html && typeof value.html === "string" ? { html: value.html } : {}),
     };
   }

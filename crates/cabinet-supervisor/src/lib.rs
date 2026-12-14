@@ -1,3 +1,5 @@
+pub mod clipper_bridge;
+
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

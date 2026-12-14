@@ -7,9 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use cabinet_supervisor::clipper_bridge::{
+    register_clipper_native_host, run_clipper_native_host_cli,
+};
 use cabinet_supervisor::{
     BUNDLE_ID, SupervisorPaths, append_rotating_log, copy_dir_bytes, copy_file_bytes,
-    ensure_daemon_token, get_free_port, get_stable_app_port, http_loopback_ok,
+    ensure_daemon_token, get_free_port, get_stable_app_port, home_dir, http_loopback_ok,
     parse_cabinet_deep_link, resolve_supervisor_paths, seed_default_content, strip_quarantine,
     wait_for_health,
 };
@@ -158,8 +161,42 @@ fn kill_children(children: &mut Vec<Child>) {
     children.clear();
 }
 
+fn register_clipper_bridge(paths: &SupervisorPaths, log_file: &Path) {
+    let supervisor_exe = std::env::current_exe()
+        .unwrap_or_else(|_| paths.exec_dir.join("CabinetSupervisor"));
+    let candidate_launcher = paths.exec_dir.join("Cabinet");
+    let launcher_path = if candidate_launcher.is_file() {
+        candidate_launcher
+    } else {
+        supervisor_exe.clone()
+    };
+    let home = home_dir();
+    match register_clipper_native_host(
+        &paths.user_data_dir,
+        &supervisor_exe,
+        &launcher_path,
+        &home,
+    ) {
+        Ok(files) => append_rotating_log(
+            log_file,
+            &format!(
+                "supervisor: registered clipper native bridge ({} manifests)",
+                files.len()
+            ),
+        ),
+        Err(err) => append_rotating_log(
+            log_file,
+            &format!("supervisor: clipper native bridge registration failed: {err}"),
+        ),
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--clipper-native-host") {
+        std::process::exit(run_clipper_native_host_cli(&args));
+    }
+
     let paths = resolve_supervisor_paths();
 
     if args.iter().any(|a| a == "--dry-run-config") {
@@ -300,6 +337,8 @@ fn main() {
             let _ = core_child.wait();
             std::process::exit(1);
         }
+
+        register_clipper_bridge(&paths, &log_file);
 
         let deadline = Instant::now() + Duration::from_secs(30);
         let mut confirmed = false;
@@ -494,6 +533,8 @@ fn main() {
         kill_children(&mut children);
         std::process::exit(1);
     }
+
+    register_clipper_bridge(&paths, &log_file);
 
     // Launch Chromium fork via daemon host-mode API.
     let deadline = Instant::now() + Duration::from_secs(45);

@@ -134,6 +134,9 @@ export function createBrowserDaemon(): BrowserDaemon {
     navigateTab: async (id, url) => requireSession(manager).navigate(id, url),
     backTab: async (id) => requireSession(manager).back(id),
     forwardTab: async (id) => requireSession(manager).forward(id),
+    getTabHistory: async (id) => requireSession(manager).getHistory(id),
+    navigateTabHistoryEntry: async (id, entryId) =>
+      requireSession(manager).navigateToHistoryEntry(id, entryId),
     reloadTab: async (id) => requireSession(manager).reload(id),
     evaluateTab: async (id, expression) => requireSession(manager).evaluate(id, expression),
     extractTab: async (id, opts) => requireSession(manager).extract(id, opts),

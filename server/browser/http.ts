@@ -46,6 +46,8 @@ export type BrowserFacade = {
   navigateTab(id: string, url: string): Promise<BrowserTab>;
   backTab(id: string): Promise<unknown>;
   forwardTab(id: string): Promise<unknown>;
+  getTabHistory?(id: string): Promise<unknown>;
+  navigateTabHistoryEntry?(id: string, entryId: number): Promise<unknown>;
   reloadTab(id: string): Promise<unknown>;
   evaluateTab(id: string, expression: string): Promise<unknown>;
   extractTab(id: string, opts: { html?: boolean }): Promise<unknown>;
@@ -284,7 +286,10 @@ export async function handleBrowserRequest(
       }
       const tabId = decodeURIComponent(parts[2] ?? "");
       const op = parts[3];
-      if (method !== "POST" && !(method === "GET" && (op === "extract" || op === "screenshot"))) {
+      if (
+        method !== "POST" &&
+        !(method === "GET" && (op === "extract" || op === "screenshot" || op === "history"))
+      ) {
         sendJson(res, 405, { error: "Method not allowed", code: "invalid" });
         return true;
       }
@@ -312,6 +317,26 @@ export async function handleBrowserRequest(
           await browser.ensureRunning();
           sendJson(res, 200, await browser.forwardTab(tabId));
           return true;
+        case "history": {
+          await browser.ensureRunning();
+          if (method === "GET") {
+            const history = browser.getTabHistory
+              ? await browser.getTabHistory(tabId)
+              : { currentIndex: 0, canGoBack: false, canGoForward: false, entries: [] };
+            sendJson(res, 200, history);
+            return true;
+          }
+          const body = await readJson(req);
+          const entryId = typeof body.entryId === "number" ? body.entryId : NaN;
+          if (!Number.isFinite(entryId)) {
+            throw new BrowserError("invalid", "entryId is required");
+          }
+          const result = browser.navigateTabHistoryEntry
+            ? await browser.navigateTabHistoryEntry(tabId, entryId)
+            : { ok: false };
+          sendJson(res, 200, result);
+          return true;
+        }
         case "reload":
           await browser.ensureRunning();
           sendJson(res, 200, await browser.reloadTab(tabId));

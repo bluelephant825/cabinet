@@ -2,7 +2,12 @@ import crypto from "crypto";
 import fs from "fs/promises";
 import path from "path";
 import { NextRequest, NextResponse } from "next/server";
-import { DATA_PARENT_DIR } from "@/lib/storage/path-utils";
+import {
+  legacyBookmarksPath,
+  resolveBrowserRoom,
+  roomBookmarksPath,
+  type ResolvedBrowserRoom,
+} from "@/lib/browser/room-storage";
 
 export const dynamic = "force-dynamic";
 
@@ -65,7 +70,6 @@ type ResolveTitlePayload = {
 
 type PostPayload = AddBookmarkPayload | CreateFolderPayload | MarkUsedPayload | ResolveTitlePayload;
 
-const BOOKMARKS_PATH = path.join(DATA_PARENT_DIR, "bookmarks.json");
 const EPOCH_OFFSET_US = BigInt("11644473600000000");
 
 function chromeNow(): string {
@@ -189,25 +193,39 @@ function sanitizeBookmarkFile(input: unknown): BookmarkFile {
   };
 }
 
-async function readBookmarks(): Promise<BookmarkFile> {
+async function readBookmarks(room: ResolvedBrowserRoom): Promise<BookmarkFile> {
+  const target = roomBookmarksPath(room);
   try {
-    const raw = await fs.readFile(BOOKMARKS_PATH, "utf-8");
+    const raw = await fs.readFile(target, "utf-8");
     return sanitizeBookmarkFile(JSON.parse(raw));
   } catch {
+    if (room.isDefault) {
+      try {
+        const legacyRaw = await fs.readFile(legacyBookmarksPath(), "utf-8");
+        const migrated = sanitizeBookmarkFile(JSON.parse(legacyRaw));
+        await writeBookmarks(room, migrated);
+        return migrated;
+      } catch {
+        // no legacy bookmarks file
+      }
+    }
     const defaults = makeDefaultBookmarks();
-    await writeBookmarks(defaults);
+    await writeBookmarks(room, defaults);
     return defaults;
   }
 }
 
-async function writeBookmarks(bookmarks: BookmarkFile): Promise<void> {
+async function writeBookmarks(room: ResolvedBrowserRoom, bookmarks: BookmarkFile): Promise<void> {
+  const target = roomBookmarksPath(room);
   const payload: BookmarkFile = {
     ...bookmarks,
     version: 1,
     checksum: computeChecksum(bookmarks.roots, 1),
   };
-  await fs.mkdir(path.dirname(BOOKMARKS_PATH), { recursive: true });
-  await fs.writeFile(BOOKMARKS_PATH, `${JSON.stringify(payload, null, 2)}\n`, "utf-8");
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  const tmpPath = `${target}.tmp-${process.pid}`;
+  await fs.writeFile(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, "utf-8");
+  await fs.rename(tmpPath, target);
 }
 
 function walkNodes(folder: BookmarkFolderNode, visit: (node: BookmarkNode, parent: BookmarkFolderNode) => void): void {
@@ -347,9 +365,10 @@ async function resolveBookmarkTitle(nextUrl: string): Promise<string | null> {
   }
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
-    const bookmarks = await readBookmarks();
+    const room = resolveBrowserRoom(request.nextUrl.searchParams.get("room"));
+    const bookmarks = await readBookmarks(room);
     return NextResponse.json(bookmarks);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Failed to read bookmarks";
@@ -359,8 +378,12 @@ export async function GET() {
 
 export async function POST(request: NextRequest) {
   try {
-    const payload = (await request.json()) as PostPayload;
-    const bookmarks = await readBookmarks();
+    const payload = (await request.json()) as PostPayload & { room?: string };
+    const room = resolveBrowserRoom(
+      request.nextUrl.searchParams.get("room") ??
+        (typeof payload.room === "string" ? payload.room : null),
+    );
+    const bookmarks = await readBookmarks(room);
     const now = chromeNow();
 
     if (payload.action === "addBookmark") {
@@ -380,7 +403,7 @@ export async function POST(request: NextRequest) {
       };
       targetFolder.children.push(node);
       targetFolder.date_modified = now;
-      await writeBookmarks(bookmarks);
+      await writeBookmarks(room, bookmarks);
       return NextResponse.json({ ok: true, bookmarks, node });
     }
 
@@ -396,7 +419,7 @@ export async function POST(request: NextRequest) {
       };
       targetFolder.children.push(folder);
       targetFolder.date_modified = now;
-      await writeBookmarks(bookmarks);
+      await writeBookmarks(room, bookmarks);
       return NextResponse.json({ ok: true, bookmarks, node: folder });
     }
 
@@ -407,7 +430,7 @@ export async function POST(request: NextRequest) {
       }
       found.node.date_last_used = now;
       found.parent.date_modified = now;
-      await writeBookmarks(bookmarks);
+      await writeBookmarks(room, bookmarks);
       return NextResponse.json({ ok: true, bookmarks });
     }
 
@@ -426,11 +449,22 @@ export async function POST(request: NextRequest) {
 
 export async function PATCH(request: NextRequest) {
   try {
-    const payload = (await request.json()) as { id?: string; name?: string; url?: string; tags?: unknown; parentId?: string };
+    const payload = (await request.json()) as {
+      id?: string;
+      name?: string;
+      url?: string;
+      tags?: unknown;
+      parentId?: string;
+      room?: string;
+    };
     if (!payload.id) {
       return NextResponse.json({ error: "id is required" }, { status: 400 });
     }
-    const bookmarks = await readBookmarks();
+    const room = resolveBrowserRoom(
+      request.nextUrl.searchParams.get("room") ??
+        (typeof payload.room === "string" ? payload.room : null),
+    );
+    const bookmarks = await readBookmarks(room);
     const found = findNodeAndParent(bookmarks, payload.id);
     if (!found) {
       return NextResponse.json({ error: "Node not found" }, { status: 404 });
@@ -454,7 +488,7 @@ export async function PATCH(request: NextRequest) {
       }
     }
     found.parent.date_modified = now;
-    await writeBookmarks(bookmarks);
+    await writeBookmarks(room, bookmarks);
     return NextResponse.json({ ok: true, bookmarks });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Failed to patch bookmarks";
@@ -464,11 +498,15 @@ export async function PATCH(request: NextRequest) {
 
 export async function DELETE(request: NextRequest) {
   try {
-    const payload = (await request.json()) as { id?: string };
+    const payload = (await request.json()) as { id?: string; room?: string };
     if (!payload.id) {
       return NextResponse.json({ error: "id is required" }, { status: 400 });
     }
-    const bookmarks = await readBookmarks();
+    const room = resolveBrowserRoom(
+      request.nextUrl.searchParams.get("room") ??
+        (typeof payload.room === "string" ? payload.room : null),
+    );
+    const bookmarks = await readBookmarks(room);
     const found = findNodeAndParent(bookmarks, payload.id);
     if (!found) {
       return NextResponse.json({ error: "Node not found" }, { status: 404 });
@@ -476,7 +514,7 @@ export async function DELETE(request: NextRequest) {
     const now = chromeNow();
     found.parent.children = found.parent.children.filter((child) => child.id !== payload.id);
     found.parent.date_modified = now;
-    await writeBookmarks(bookmarks);
+    await writeBookmarks(room, bookmarks);
     return NextResponse.json({ ok: true, bookmarks });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Failed to delete bookmark";

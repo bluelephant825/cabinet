@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Blocks,
   Bookmark,
@@ -8,9 +8,9 @@ import {
   ChevronLeft,
   Pencil,
   ChevronRight,
+  Clock,
   ExternalLink,
   Folder,
-  Globe,
   Icon,
   Loader2,
   PackagePlus,
@@ -19,9 +19,9 @@ import {
   Plus,
   Puzzle,
   RefreshCw,
+  Sparkles,
   Tags,
   Trash2,
-  X,
 } from "lucide-react";
 import type { IconNode } from "lucide-react";
 import {
@@ -36,22 +36,29 @@ import { Header } from "@/components/layout/header";
 import { useAppStore } from "@/stores/app-store";
 import { useLocale } from "@/i18n/use-locale";
 import { useTreeStore } from "@/stores/tree-store";
+import { useBrowserStore } from "@/stores/browser-store";
+import { findBookmarkByUrl } from "@/lib/browser/bookmarks-types";
 import { openExternalUrl } from "@/lib/runtime/open-url";
 import { useDaemonChannel } from "@/hooks/use-daemon-channel";
 import {
   activateTab as activateSidecarTabRequest,
   backTab as backSidecarTab,
-  closeTab as closeSidecarTab,
+  displayDomainFor,
+  fetchBrowserHistory,
   fitWidthTab as fitWidthSidecarTab,
   focusWindow as focusSidecarWindow,
   forwardTab as forwardSidecarTab,
   getStatus as getSidecarStatus,
+  getTabHistory as getSidecarTabHistory,
   isSidecarUrl,
   listTabs as listSidecarTabs,
   navigateTab as navigateSidecarTab,
+  navigateTabHistoryEntry,
   openTab as openSidecarTab,
+  recordBrowserHistory,
   reloadTab as reloadSidecarTab,
   setWindowBounds as setSidecarWindowBounds,
+  type BrowserHistoryRecord,
   type SidecarExtension,
   type SidecarStatus,
   type SidecarTab,
@@ -105,7 +112,7 @@ type BookmarkFile = {
     bookmark_bar: BookmarkFolderNode;
     other: BookmarkFolderNode;
   };
-  version: number;
+  version: 1;
 };
 
 type BookmarkFolderOption = {
@@ -608,8 +615,29 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
   const syncBrowseUrl = useAppStore((s) => s.syncBrowseUrl);
   const restoreSidecarSessionRef = useRef(!navigationRequest);
   const selectedPath = useTreeStore((s) => s.selectedPath);
+  const openTaskPanelCompose = useAppStore((s) => s.openTaskPanelCompose);
+  const activeRoom = useBrowserStore((s) => s.activeRoom);
+  const storeBookmarks = useBrowserStore((s) => s.bookmarksByRoom[s.activeRoom] ?? null);
+  const loadRoomBookmarks = useBrowserStore((s) => s.loadBookmarks);
+  const setRoomBookmarks = useBrowserStore((s) => s.setRoomBookmarks);
+  const storeSyncTabs = useBrowserStore((s) => s.setTabs);
+  const storeSyncStatus = useBrowserStore((s) => s.setSidecarStatus);
+  const activeTabHistory = useBrowserStore((s) => s.activeTabHistory);
+  const setActiveTabHistory = useBrowserStore((s) => s.setActiveTabHistory);
+  const bookmarkDialogRequest = useBrowserStore((s) => s.bookmarkDialogRequest);
+  const setBookmarkDialogRequest = useBrowserStore((s) => s.setBookmarkDialogRequest);
+
   const initialSessionRef = useRef<BrowserSessionState>(loadBrowserSessionState());
   const [addressValue, setAddressValue] = useState(toAddressBarValue(url ?? initialSessionRef.current.url ?? ""));
+  const addressInputRef = useRef<HTMLInputElement | null>(null);
+  const [addressFocused, setAddressFocused] = useState(false);
+  const [historySuggestions, setHistorySuggestions] = useState<BrowserHistoryRecord[]>([]);
+  const [historyMenu, setHistoryMenu] = useState<{
+    direction: "back" | "forward";
+    top: number;
+    left: number;
+  } | null>(null);
+  const historyMenuRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const bookmarksMenuRef = useRef<HTMLDivElement | null>(null);
   const bookmarksTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -623,7 +651,11 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
   const [iframeReloadKey, setIframeReloadKey] = useState(0);
   const [iframeFailure, setIframeFailure] = useState<string | null>(null);
   const [iframePolicyBlocked, setIframePolicyBlocked] = useState(false);
-  const [bookmarks, setBookmarks] = useState<BookmarkFile | null>(null);
+  const bookmarks = storeBookmarks;
+  const setBookmarks = useCallback(
+    (next: BookmarkFile) => setRoomBookmarks(activeRoom, next),
+    [activeRoom, setRoomBookmarks],
+  );
   const [bookmarksLoading, setBookmarksLoading] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
   const [bookmarksMenuOpen, setBookmarksMenuOpen] = useState(false);
@@ -635,7 +667,6 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
   const [managerEditUrl, setManagerEditUrl] = useState("");
   const [managerEditTags, setManagerEditTags] = useState("");
   const [managerEditParentId, setManagerEditParentId] = useState("1");
-  const [bookmarksBarVisible, setBookmarksBarVisible] = useState(true);
   const [bookmarkDialogOpen, setBookmarkDialogOpen] = useState(false);
   const [bookmarkTitle, setBookmarkTitle] = useState("");
   const [bookmarkUrl, setBookmarkUrl] = useState("");
@@ -680,6 +711,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
   const boundsThrottleRef = useRef<number | null>(null);
   const fitWidthTimersRef = useRef<number[]>([]);
   const boundsTrailingRef = useRef(false);
+  const forceResendBoundsRef = useRef<(() => void) | null>(null);
   sidecarStatusRef.current = sidecarStatus;
   sidecarTabsRef.current = sidecarTabs;
 
@@ -709,17 +741,71 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
     setAddressValue(toAddressBarValue(url));
   }, [url]);
 
-  const fetchBookmarks = async () => {
+  const fetchBookmarks = useCallback(async () => {
     setBookmarksLoading(true);
     try {
-      const response = await fetch("/api/browser/bookmarks", { method: "GET", cache: "no-store" });
-      if (!response.ok) return;
-      const data = (await response.json()) as BookmarkFile;
-      setBookmarks(data);
+      await loadRoomBookmarks(activeRoom);
     } finally {
       setBookmarksLoading(false);
     }
-  };
+  }, [activeRoom, loadRoomBookmarks]);
+
+  const existingBookmarkMatch = useMemo(
+    () => findBookmarkByUrl(bookmarks, url),
+    [bookmarks, url],
+  );
+
+  // Focus URL bar when "+ New Tab" is triggered from the left sidebar
+  useEffect(() => {
+    const onFocusAddress = () => {
+      window.setTimeout(() => {
+        addressInputRef.current?.focus();
+        addressInputRef.current?.select();
+      }, 40);
+    };
+    window.addEventListener("cabinet:focus-browser-address", onFocusAddress);
+    return () => window.removeEventListener("cabinet:focus-browser-address", onFocusAddress);
+  }, []);
+
+  // Close Back/Forward history dropdown on outside click or Escape
+  useEffect(() => {
+    if (!historyMenu) return;
+    const onDown = (e: PointerEvent) => {
+      if (historyMenuRef.current?.contains(e.target as Node | null)) return;
+      setHistoryMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setHistoryMenu(null);
+    };
+    window.addEventListener("pointerdown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [historyMenu]);
+
+  // Fetch persistent browsing history suggestions when address bar is focused
+  useEffect(() => {
+    if (!addressFocused) {
+      setHistorySuggestions([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void fetchBrowserHistory({
+        q: addressValue.trim() || undefined,
+        room: activeRoom,
+        limit: 8,
+      }).then((entries) => {
+        if (!cancelled) setHistorySuggestions(entries);
+      });
+    }, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [addressFocused, addressValue, activeRoom]);
 
   const refreshToolbarExtensions = useCallback(async () => {
     try {
@@ -793,15 +879,19 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
   };
 
   const resolveCurrentPageTitle = async (currentUrl: string): Promise<string> => {
+    const activeTabTitle = sidecarTabsRef.current
+      .find((t) => t.active && t.url === currentUrl)
+      ?.title?.trim();
+    if (activeTabTitle) return activeTabTitle;
     try {
       const iframeTitle = iframeRef.current?.contentDocument?.title?.trim();
       if (iframeTitle) return iframeTitle;
     } catch {}
     try {
-      const response = await fetch("/api/browser/bookmarks", {
+      const response = await fetch(`/api/browser/bookmarks?room=${encodeURIComponent(activeRoom)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "resolveTitle", url: currentUrl }),
+        body: JSON.stringify({ action: "resolveTitle", url: currentUrl, room: activeRoom }),
       });
       if (!response.ok) return "";
       const data = (await response.json()) as { title?: string | null };
@@ -811,19 +901,25 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
     }
   };
 
-  const openBookmarkDialog = async () => {
-    if (!url || url === "about:blank") return;
-    const currentUrl = addressValue || url;
+  const openBookmarkDialog = async (override?: { url?: string; title?: string; parentId?: string }) => {
+    const targetUrl = override?.url ?? (addressValue || url || "");
+    if (!targetUrl || targetUrl === "about:blank") return;
+    if (!override?.url && existingBookmarkMatch) {
+      openManagerEditDialog(existingBookmarkMatch.node, existingBookmarkMatch.parentId);
+      return;
+    }
     const requestId = bookmarkTitleRequestRef.current + 1;
     bookmarkTitleRequestRef.current = requestId;
-    setBookmarkUrl(currentUrl);
-    setBookmarkTitle("");
+    setBookmarkUrl(targetUrl);
+    setBookmarkTitle(override?.title ?? "");
     setBookmarkTags("");
-    setBookmarkParentId(bookmarks?.roots.bookmark_bar.id ?? "1");
+    setBookmarkParentId(override?.parentId ?? bookmarks?.roots.bookmark_bar.id ?? "1");
     setBookmarkDialogOpen(true);
-    const nextTitle = await resolveCurrentPageTitle(currentUrl);
-    if (bookmarkTitleRequestRef.current !== requestId) return;
-    setBookmarkTitle(nextTitle);
+    if (!override?.title) {
+      const nextTitle = await resolveCurrentPageTitle(targetUrl);
+      if (bookmarkTitleRequestRef.current !== requestId) return;
+      setBookmarkTitle(nextTitle);
+    }
   };
 
   const saveBookmarkFromDialog = async () => {
@@ -832,7 +928,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
       .split(",")
       .map((tag) => tag.trim())
       .filter((tag) => tag.length > 0);
-    const response = await fetch("/api/browser/bookmarks", {
+    const response = await fetch(`/api/browser/bookmarks?room=${encodeURIComponent(activeRoom)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -841,6 +937,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
         url: normalizedUrl,
         parentId: bookmarkParentId,
         tags,
+        room: activeRoom,
       }),
     });
     if (!response.ok) return;
@@ -860,14 +957,30 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
     setManagerEditDialogOpen(true);
   };
 
+  // Honor bookmark dialog requests dispatched from the left sidebar Tabs/Bookmarks drawers
+  useEffect(() => {
+    if (!bookmarkDialogRequest) return;
+    const req = bookmarkDialogRequest;
+    setBookmarkDialogRequest(null);
+    if (req.kind === "add") {
+      void openBookmarkDialog({ url: req.url, title: req.title, parentId: req.parentId });
+    } else if (req.kind === "edit") {
+      openManagerEditDialog(req.node, req.parentId);
+    } else if (req.kind === "manager") {
+      setManagerOpen(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bookmarkDialogRequest]);
+
   const saveManagerEditDialog = async () => {
     if (!managerEditNodeId) return;
-    const response = await fetch("/api/browser/bookmarks", {
+    const response = await fetch(`/api/browser/bookmarks?room=${encodeURIComponent(activeRoom)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         id: managerEditNodeId,
         name: managerEditTitle,
+        room: activeRoom,
         ...(managerEditNodeType === "url"
           ? {
               url: normalizeBookmarkUrl(managerEditUrl),
@@ -885,14 +998,13 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
     if (data.bookmarks) setBookmarks(data.bookmarks);
     setManagerEditDialogOpen(false);
     setManagerEditNodeId(null);
-    setManagerOpen(true);
   };
 
   const markBookmarkUsed = async (id: string) => {
-    const response = await fetch("/api/browser/bookmarks", {
+    const response = await fetch(`/api/browser/bookmarks?room=${encodeURIComponent(activeRoom)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "markUsed", id }),
+      body: JSON.stringify({ action: "markUsed", id, room: activeRoom }),
     });
     if (!response.ok) return;
     const data = (await response.json()) as { bookmarks?: BookmarkFile };
@@ -920,10 +1032,10 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
   };
 
   const createFolder = async () => {
-    const response = await fetch("/api/browser/bookmarks", {
+    const response = await fetch(`/api/browser/bookmarks?room=${encodeURIComponent(activeRoom)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "createFolder", name: "New Folder" }),
+      body: JSON.stringify({ action: "createFolder", name: "New Folder", room: activeRoom }),
     });
     if (!response.ok) return;
     const data = (await response.json()) as { bookmarks?: BookmarkFile };
@@ -931,14 +1043,80 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
   };
 
   const deleteNode = async (id: string) => {
-    const response = await fetch("/api/browser/bookmarks", {
+    const response = await fetch(`/api/browser/bookmarks?room=${encodeURIComponent(activeRoom)}`, {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id }),
+      body: JSON.stringify({ id, room: activeRoom }),
     });
     if (!response.ok) return;
     const data = (await response.json()) as { bookmarks?: BookmarkFile };
     if (data.bookmarks) setBookmarks(data.bookmarks);
+  };
+
+  const historyNavPendingUntilRef = useRef<number>(0);
+  const historyConfirmTimerRef = useRef<number | null>(null);
+
+  const refreshActiveTabHistoryNow = useCallback(
+    async (tabId?: string, opts?: { force?: boolean }) => {
+      const targetId = tabId ?? sidecarTabsRef.current.find((tab) => tab.active)?.id;
+      if (!targetId || sidecarStatusRef.current?.status !== "running") {
+        setActiveTabHistory(null, null);
+        return;
+      }
+      if (!opts?.force && Date.now() < historyNavPendingUntilRef.current) {
+        return;
+      }
+      try {
+        const hist = await getSidecarTabHistory(targetId);
+        if (!opts?.force && Date.now() < historyNavPendingUntilRef.current) {
+          return;
+        }
+        setActiveTabHistory(targetId, hist);
+      } catch {
+        // non-fatal
+      }
+    },
+    [setActiveTabHistory],
+  );
+
+  const scheduleHistoryConfirm = useCallback(
+    (tabId: string) => {
+      historyNavPendingUntilRef.current = Date.now() + 500;
+      if (historyConfirmTimerRef.current !== null) {
+        window.clearTimeout(historyConfirmTimerRef.current);
+      }
+      historyConfirmTimerRef.current = window.setTimeout(() => {
+        historyConfirmTimerRef.current = null;
+        void refreshActiveTabHistoryNow(tabId, { force: true });
+      }, 550);
+    },
+    [refreshActiveTabHistoryNow],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (historyConfirmTimerRef.current !== null) {
+        window.clearTimeout(historyConfirmTimerRef.current);
+      }
+    };
+  }, []);
+
+  const applySidecarHistoryResult = (
+    tabId: string,
+    history: NonNullable<Awaited<ReturnType<typeof backSidecarTab>>["history"]>,
+    skipped?: boolean,
+  ) => {
+    setActiveTabHistory(tabId, history);
+    if (skipped) return;
+    scheduleHistoryConfirm(tabId);
+    const currentEntry = history.entries[history.currentIndex];
+    if (currentEntry?.url && isSidecarUrl(currentEntry.url)) {
+      setAddressValue(toAddressBarValue(currentEntry.url));
+      const normalized = normalizeSessionUrl(currentEntry.url);
+      if (useAppStore.getState().browseUrl !== normalized) {
+        syncBrowseUrl(normalized);
+      }
+    }
   };
 
   const navigateBack = () => {
@@ -948,62 +1126,77 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
     }
     if (activeEngine === "sidecar") {
       const active = sidecarTabsRef.current.find((tab) => tab.active);
-      if (active) {
-        iframeNavActionRef.current = "back";
-        void backSidecarTab(active.id)
-          .then((result) => {
-            if (result?.ok && !result.skipped) return;
-            iframeNavActionRef.current = null;
-            applyAppHistoryBack();
-          })
-          .catch(() => {
-            iframeNavActionRef.current = null;
-            applyAppHistoryBack();
-          });
-        return;
-      }
-    }
-    const applyAppHistoryBack = () => {
-      const nextIndex = iframeHistoryIndexRef.current - 1;
-      if (nextIndex < 0) return;
-      iframeHistoryIndexRef.current = nextIndex;
-      iframeNavActionRef.current = "back";
-      setAppMode("browse", iframeHistoryRef.current[nextIndex] || "about:blank");
-    };
-    try {
-      iframeRef.current?.contentWindow?.history.back();
+      if (!active) return;
+      void backSidecarTab(active.id)
+        .then((result) => {
+          if (result?.history) {
+            applySidecarHistoryResult(active.id, result.history, result.skipped);
+          } else {
+            void refreshActiveTabHistoryNow(active.id, { force: true });
+          }
+          if (!result?.skipped) refreshSidecarTabs();
+        })
+        .catch(() => {});
       return;
-    } catch {
-      applyAppHistoryBack();
     }
+    const nextIndex = iframeHistoryIndexRef.current - 1;
+    if (nextIndex < 0) return;
+    iframeHistoryIndexRef.current = nextIndex;
+    iframeNavActionRef.current = "back";
+    setAppMode("browse", iframeHistoryRef.current[nextIndex] || "about:blank");
   };
 
   const navigateForward = () => {
     if (activeEngine === "sidecar") {
       const active = sidecarTabsRef.current.find((tab) => tab.active);
-      if (active) {
-        iframeNavActionRef.current = "forward";
-        void forwardSidecarTab(active.id)
-          .then((result) => {
-            if (result?.ok && !result.skipped) return;
-            iframeNavActionRef.current = null;
-            applyAppHistoryForward();
-          })
-          .catch(() => {
-            iframeNavActionRef.current = null;
-            applyAppHistoryForward();
-          });
-        return;
-      }
+      if (!active) return;
+      void forwardSidecarTab(active.id)
+        .then((result) => {
+          if (result?.history) {
+            applySidecarHistoryResult(active.id, result.history, result.skipped);
+          } else {
+            void refreshActiveTabHistoryNow(active.id, { force: true });
+          }
+          if (!result?.skipped) refreshSidecarTabs();
+        })
+        .catch(() => {});
+      return;
     }
-    const applyAppHistoryForward = () => {
-      const nextIndex = iframeHistoryIndexRef.current + 1;
-      if (nextIndex >= iframeHistoryRef.current.length) return;
-      iframeHistoryIndexRef.current = nextIndex;
-      iframeNavActionRef.current = "forward";
-      setAppMode("browse", iframeHistoryRef.current[nextIndex] || "about:blank");
-    };
-    applyAppHistoryForward();
+    const nextIndex = iframeHistoryIndexRef.current + 1;
+    if (nextIndex >= iframeHistoryRef.current.length) return;
+    iframeHistoryIndexRef.current = nextIndex;
+    iframeNavActionRef.current = "forward";
+    setAppMode("browse", iframeHistoryRef.current[nextIndex] || "about:blank");
+  };
+
+  const jumpToHistoryEntry = async (entryId: number) => {
+    const active = sidecarTabsRef.current.find((tab) => tab.active);
+    setHistoryMenu(null);
+    if (!active) return;
+    try {
+      const res = await navigateTabHistoryEntry(active.id, entryId);
+      if (res.history) {
+        applySidecarHistoryResult(active.id, res.history);
+      }
+      refreshSidecarTabs();
+    } catch {
+      // non-fatal
+    }
+  };
+
+  const handleAskAiAboutActiveTab = () => {
+    const active = sidecarTabsRef.current.find((tab) => tab.active);
+    const tabUrl = active?.url || url || "";
+    if (!tabUrl || tabUrl === "about:blank") return;
+    openTaskPanelCompose({
+      source: "browser",
+      browserTab: {
+        tabId: active?.id ?? "",
+        url: tabUrl,
+        title: active?.title?.trim() || displayDomainFor(tabUrl),
+      },
+      greeting: "Ask me anything about this web page.",
+    });
   };
 
   const reloadPage = () => {
@@ -1178,12 +1371,13 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
       sidecarTabsRef.current = tabs;
       sidecarTabsLoadedRef.current = true;
       setSidecarTabs(tabs);
+      storeSyncTabs(tabs);
       return tabs;
     });
     sidecarTabLoadRef.current = loading;
     void loading.finally(() => { if (sidecarTabLoadRef.current === loading) sidecarTabLoadRef.current = null; }).catch(() => {});
     return loading;
-  }, []);
+  }, [storeSyncTabs]);
   const refreshSidecarTabs = useCallback(function refreshTabs() {
     if (sidecarStatusRef.current?.status !== "running") return;
     sidecarTabsDirtyRef.current = true;
@@ -1234,8 +1428,28 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
     const active = sidecarTabs.find((tab) => tab.active);
     if (!active) return;
     syncActiveSidecarTabRef.current(active.url);
+    void refreshActiveTabHistoryNow(active.id);
+    if (/^https?:\/\//i.test(active.url)) {
+      void recordBrowserHistory({
+        url: active.url,
+        title: active.title,
+        room: activeRoom,
+      });
+    }
+    forceResendBoundsRef.current?.();
     scheduleFitWidthCheck();
-  }, [sidecarTabs, activeEngine, scheduleFitWidthCheck]);
+  }, [sidecarTabs, activeEngine, activeRoom, refreshActiveTabHistoryNow, scheduleFitWidthCheck]);
+
+  // Immediately refresh sidecar tabs and re-sync host bounds when the left
+  // sidebar Tabs/Bookmarks drawers open or activate a tab directly.
+  useEffect(() => {
+    const onTabsChanged = () => {
+      refreshSidecarTabs();
+      forceResendBoundsRef.current?.();
+    };
+    window.addEventListener("cabinet:browser-tabs-changed", onTabsChanged);
+    return () => window.removeEventListener("cabinet:browser-tabs-changed", onTabsChanged);
+  }, [refreshSidecarTabs]);
 
   const syncActiveSidecarTab = (tabUrl: string) => {
     if (activeEngineRef.current !== "sidecar" || useAppStore.getState().browseNavigationRequest) return;
@@ -1255,6 +1469,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
         .then((s) => {
           setSidecarStatus(s);
           setSidecarStatusLoaded(true);
+          storeSyncStatus(s, true);
         })
         .catch(() => setSidecarStatusLoaded(true));
       return;
@@ -1284,6 +1499,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
         if (cancelled) return;
         setSidecarStatus(status);
         setSidecarStatusLoaded(true);
+        storeSyncStatus(status, true);
       })
       .catch(() => {
         if (!cancelled) setSidecarStatusLoaded(true);
@@ -1291,7 +1507,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [storeSyncStatus]);
 
   // Refresh the tab list whenever the sidecar (re)enters running state.
   useEffect(() => {
@@ -1347,10 +1563,10 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
         }
         if (useAppStore.getState().browseNavigationRequest?.version !== request.version) throw new Error("Navigation superseded");
         const active = sidecarTabsRef.current.find((tab) => tab.active);
-        if (active) return active.url === request.url ? active : (await navigateSidecarTab(active.id, request.url)).tab;
+        if (active) return active.url === request.url ? active : (await navigateSidecarTab(active.id, request.url, activeRoom)).tab;
         pendingSidecarOpenRef.current = request.url;
         try {
-          return await openSidecarTab(request.url);
+          return await openSidecarTab(request.url, activeRoom);
         } finally {
           if (pendingSidecarOpenRef.current === request.url) pendingSidecarOpenRef.current = null;
         }
@@ -1366,8 +1582,10 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
       sidecarTabsRef.current = tabs;
       sidecarTabsLoadedRef.current = true;
       setSidecarTabs(tabs);
+      storeSyncTabs(tabs);
       completeBrowseNavigation(request.version);
       syncBrowseUrl(settledUrl);
+      void refreshActiveTabHistoryNow(tab.id);
       refreshSidecarTabs();
     }).catch(() => {
       if (cancelled || useAppStore.getState().browseNavigationRequest?.version !== request.version) return;
@@ -1377,7 +1595,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
     return () => {
       cancelled = true;
     };
-  }, [navigationRequest, activeEngine, loadSidecarTabs, completeBrowseNavigation, syncBrowseUrl, refreshSidecarTabs]);
+  }, [navigationRequest, activeEngine, activeRoom, loadSidecarTabs, completeBrowseNavigation, syncBrowseUrl, refreshSidecarTabs, refreshActiveTabHistoryNow, storeSyncTabs]);
 
   // Sidecar failure: toast once per URL and fall back to the native engine.
   useEffect(() => {
@@ -1464,8 +1682,13 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
       // clipping the page out under them blanks the pane for no visual gain,
       // and presses there already dismiss the UI via OverlayClicked.
       const paints = (el: Element) => {
+        if (el.hasAttribute("data-closed") || el.getAttribute("aria-hidden") === "true") {
+          return false;
+        }
         const s = getComputedStyle(el);
-        if (s.opacity === "0") return false;
+        if (s.display === "none" || s.visibility === "hidden" || parseFloat(s.opacity) < 0.01) {
+          return false;
+        }
         if (
           s.backgroundColor !== "rgba(0, 0, 0, 0)" &&
           s.backgroundColor !== "transparent"
@@ -1483,8 +1706,15 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
           return true;
         if (s.outlineStyle !== "none" && parseFloat(s.outlineWidth) > 0)
           return true;
-        if ((el.textContent || "").trim()) return true;
-        if (el.children.length > 0) return true;
+        // Transparent pointer-events-none full-viewport wrappers (e.g. toast
+        // portals, drag overlays) don't themselves paint pixels — let their
+        // painting child elements be detected individually instead.
+        if (s.pointerEvents === "none") return false;
+        for (const node of el.childNodes) {
+          if (node.nodeType === Node.TEXT_NODE && (node.textContent || "").trim()) {
+            return true;
+          }
+        }
         return false;
       };
       // How far the element's drop shadow extends past its border-box. The
@@ -1586,7 +1816,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
             ) {
               el = el.parentElement;
             }
-            if (!el || pane.contains(el) || el.contains(pane)) return null;
+            if (!el || pane.contains(el) || el.contains(pane)) continue;
             covers.add(el);
           }
         }
@@ -1621,7 +1851,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
         if (!container) return undefined;
         const crect = container.getBoundingClientRect();
         const cs = getComputedStyle(container);
-        const near = (a: number, b: number) => Math.abs(a - b) <= 1.5;
+        const near = (a: number, b: number) => Math.abs(a - b) <= 3;
         const corners: NonNullable<HostContentBounds["corners"]> = {};
         if (near(rect.left, crect.left) && near(rect.top, crect.top)) {
           corners.tl = parseFloat(cs.borderTopLeftRadius) || 0;
@@ -1639,7 +1869,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
       };
 
       let lastBoundsJson = "";
-      const sendBounds = () => {
+      const sendBounds = (force = false) => {
         if (sidecarStatusRef.current?.status !== "running") return;
         const pane = paneEl();
         if (!pane) return;
@@ -1669,11 +1899,15 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
                 };
         }
         const json = JSON.stringify(payload);
-        if (json === lastBoundsJson) return;
+        if (!force && json === lastBoundsJson) return;
         lastBoundsJson = json;
         void host.layout.setContentBounds(payload).catch(() => {});
         // The tab's viewport just changed — re-evaluate fit-width scaling.
         scheduleFitWidthCheck();
+      };
+      forceResendBoundsRef.current = () => {
+        lastBoundsJson = "";
+        sendBounds(true);
       };
 
       const scheduleSendBounds = () => {
@@ -1713,6 +1947,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
       const exclusionPoll = window.setInterval(sendBounds, 400);
 
       return () => {
+        forceResendBoundsRef.current = null;
         observer.disconnect();
         domObserver.disconnect();
         window.clearInterval(exclusionPoll);
@@ -1742,25 +1977,6 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
     }
     if (sidecarStatusRef.current?.status !== "running") return;
     void focusSidecarWindow().catch(() => {});
-  };
-
-  const selectSidecarTab = (tab: SidecarTab) => {
-    if (sidecarStatusRef.current?.status !== "running") return;
-    const pending = useAppStore.getState().browseNavigationRequest;
-    if (pending) completeBrowseNavigation(pending.version);
-    const tabs = sidecarTabsRef.current.map((entry) => ({ ...entry, active: entry.id === tab.id }));
-    if (!tabs.some((entry) => entry.id === tab.id)) tabs.push({ ...tab, active: true });
-    sidecarTabsRef.current = tabs;
-    setSidecarTabs(tabs);
-    // Fit while the tab is still hidden so a wide page is first shown already
-    // scaled rather than snapping from its natural size a moment later.
-    void fitWidthSidecarTab(tab.id, sidecarPaneViewport())
-      .catch(() => {})
-      .then(() => activateSidecarTabRequest(tab.id))
-      .catch(() => {});
-    if (useAppStore.getState().browseUrl !== tab.url) syncBrowseUrl(normalizeSessionUrl(tab.url));
-    setAddressValue(toAddressBarValue(tab.url));
-    focusSidecar();
   };
 
   useEffect(() => {
@@ -1863,7 +2079,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
 
   useEffect(() => {
     void fetchBookmarks();
-  }, []);
+  }, [fetchBookmarks]);
 
   useEffect(() => {
     if (!bookmarksMenuOpen) {
@@ -1961,12 +2177,6 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
       ])
     : [];
 
-  const bookmarkBarNodes = bookmarks
-    ? normalizeBookmarkNodes(bookmarks.roots.bookmark_bar.children).filter(
-        (node): node is BookmarkUrlNode => node.type === "url"
-      )
-    : [];
-
   const bookmarkFolderOptions: BookmarkFolderOption[] = (() => {
     if (!bookmarks) return [];
     const options: BookmarkFolderOption[] = [];
@@ -2060,36 +2270,71 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
     });
   };
 
+  const canGoBack =
+    onReturnToSource != null
+      ? true
+      : activeEngine === "sidecar"
+        ? Boolean(activeTabHistory?.canGoBack)
+        : iframeHistoryIndexRef.current > 0;
+  const canGoForward =
+    activeEngine === "sidecar"
+      ? Boolean(activeTabHistory?.canGoForward)
+      : iframeHistoryIndexRef.current >= 0 &&
+        iframeHistoryIndexRef.current < iframeHistoryRef.current.length - 1;
+
+  const backHistoryEntries = useMemo(() => {
+    if (!activeTabHistory || activeTabHistory.currentIndex <= 0) return [];
+    return activeTabHistory.entries.slice(0, activeTabHistory.currentIndex).reverse();
+  }, [activeTabHistory]);
+
+  const forwardHistoryEntries = useMemo(() => {
+    if (!activeTabHistory) return [];
+    return activeTabHistory.entries.slice(activeTabHistory.currentIndex + 1);
+  }, [activeTabHistory]);
+
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       <Header />
       <div className="flex flex-1 min-h-0 flex-col overflow-hidden bg-(--gutter)">
         <div className="grid grid-cols-1 items-center gap-3 border-b border-border/70 bg-[#F1E4D3] px-4 py-2 text-sm text-muted-foreground lg:grid-cols-[auto_minmax(0,1fr)_auto]">
-          <div className="flex items-center gap-2 truncate">
-            <button
-              type="button"
-              onClick={() => setBookmarksBarVisible((visible) => !visible)}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-foreground hover:border-border hover:bg-muted"
-              aria-label={bookmarksBarVisible ? "Hide bookmarks bar" : "Show bookmarks bar"}
-              title={bookmarksBarVisible ? "Hide bookmarks bar" : "Show bookmarks bar"}
-            >
-              <Globe className="h-4 w-4" />
-            </button>
+          <div className="flex items-center gap-1.5 truncate">
             <button
               type="button"
               onClick={navigateBack}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-foreground hover:border-border hover:bg-muted"
+              onContextMenu={(event) => {
+                if (activeEngine !== "sidecar" || backHistoryEntries.length === 0) return;
+                event.preventDefault();
+                const rect = event.currentTarget.getBoundingClientRect();
+                setHistoryMenu({ direction: "back", top: rect.bottom + 6, left: rect.left });
+              }}
+              disabled={!canGoBack}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-foreground hover:border-border hover:bg-muted disabled:opacity-35 disabled:pointer-events-none"
               aria-label={t("editor:browser.back")}
-              title={t("editor:browser.back")}
+              title={
+                backHistoryEntries.length > 0
+                  ? `${t("editor:browser.back")} (right-click for history)`
+                  : t("editor:browser.back")
+              }
             >
               <ChevronLeft className="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
               onClick={navigateForward}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-foreground hover:border-border hover:bg-muted"
+              onContextMenu={(event) => {
+                if (activeEngine !== "sidecar" || forwardHistoryEntries.length === 0) return;
+                event.preventDefault();
+                const rect = event.currentTarget.getBoundingClientRect();
+                setHistoryMenu({ direction: "forward", top: rect.bottom + 6, left: rect.left });
+              }}
+              disabled={!canGoForward}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-foreground hover:border-border hover:bg-muted disabled:opacity-35 disabled:pointer-events-none"
               aria-label={t("editor:browser.forward")}
-              title={t("editor:browser.forward")}
+              title={
+                forwardHistoryEntries.length > 0
+                  ? `${t("editor:browser.forward")} (right-click for history)`
+                  : t("editor:browser.forward")
+              }
             >
               <ChevronRight className="h-3.5 w-3.5" />
             </button>
@@ -2104,31 +2349,81 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
             </button>
           </div>
           <div className="flex items-center gap-2">
-            <input
-              type="text"
-              value={addressValue}
-              onChange={(event) => setAddressValue(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key !== "Enter") return;
-                event.preventDefault();
-                const nextUrl = normalizeEnteredUrl(addressValue);
-                setAppMode("browse", nextUrl);
-                setAddressValue(toAddressBarValue(nextUrl));
-                if (activeEngine === "sidecar") {
-                  focusSidecar();
-                }
-              }}
-              placeholder={t("editor:browser.noUrl")}
-              className="h-9 w-full min-w-0 rounded-md border border-border bg-background px-3 text-sm text-foreground shadow-sm outline-none ring-offset-background focus:ring-2 focus:ring-ring"
-            />
-              <button
-                type="button"
-                onClick={openBookmarkDialog}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-transparent text-foreground hover:border-border hover:bg-muted"
-                title="Save bookmark"
-                aria-label="Save bookmark"
-              >
-              <Bookmark className="h-4 w-4" />
+            <div className="relative flex-1 min-w-0">
+              <input
+                ref={addressInputRef}
+                type="text"
+                value={addressValue}
+                onFocus={() => setAddressFocused(true)}
+                onBlur={() => {
+                  window.setTimeout(() => setAddressFocused(false), 160);
+                }}
+                onChange={(event) => setAddressValue(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    setAddressFocused(false);
+                    addressInputRef.current?.blur();
+                    return;
+                  }
+                  if (event.key !== "Enter") return;
+                  event.preventDefault();
+                  setAddressFocused(false);
+                  const nextUrl = normalizeEnteredUrl(addressValue);
+                  setAppMode("browse", nextUrl);
+                  setAddressValue(toAddressBarValue(nextUrl));
+                  if (activeEngine === "sidecar") {
+                    focusSidecar();
+                  }
+                }}
+                placeholder={t("editor:browser.noUrl")}
+                className="h-9 w-full min-w-0 rounded-md border border-border bg-background px-3 text-sm text-foreground shadow-sm outline-none ring-offset-background focus:ring-2 focus:ring-ring"
+              />
+              {addressFocused && historySuggestions.length > 0 && (
+                <div
+                  role="listbox"
+                  aria-label="Browsing history suggestions"
+                  className="absolute inset-x-0 top-full z-50 mt-1 max-h-72 overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-lg"
+                >
+                  {historySuggestions.map((entry) => (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      role="option"
+                      aria-selected={false}
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                        setAddressFocused(false);
+                        setAppMode("browse", entry.url);
+                        setAddressValue(toAddressBarValue(entry.url));
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-muted"
+                    >
+                      <Clock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-medium text-foreground">
+                          {entry.title || displayDomainFor(entry.url)}
+                        </div>
+                        <div className="truncate text-[11px] text-muted-foreground">
+                          {entry.url}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => void openBookmarkDialog()}
+              className={`inline-flex h-9 w-9 items-center justify-center rounded-md border border-transparent hover:border-border hover:bg-muted ${
+                existingBookmarkMatch ? "text-amber-700 dark:text-amber-400" : "text-foreground"
+              }`}
+              title={existingBookmarkMatch ? "Edit bookmark" : "Save bookmark"}
+              aria-label={existingBookmarkMatch ? "Edit bookmark" : "Save bookmark"}
+            >
+              <Bookmark
+                className={`h-4 w-4 ${existingBookmarkMatch ? "fill-current" : ""}`}
+              />
             </button>
             <button
               type="button"
@@ -2223,6 +2518,18 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
             ) : null}
           </div>
           <div className="flex justify-end gap-2">
+            {url && url !== "about:blank" ? (
+              <button
+                type="button"
+                onClick={handleAskAiAboutActiveTab}
+                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/80 px-2.5 py-1 text-xs font-medium text-foreground shadow-2xs hover:bg-accent transition-colors"
+                title="Ask a Cabinet agent about the current webpage"
+                aria-label="Ask AI about this page"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-amber-700 dark:text-amber-400" />
+                Ask AI
+              </button>
+            ) : null}
             {url ? (
               <a
                 href={url}
@@ -2236,81 +2543,29 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
             ) : null}
           </div>
         </div>
-        {bookmarksBarVisible ? (
-          <div className="border-b border-border/70 bg-[#F1E4D3] px-4 py-1.5">
-            <div className="flex items-center gap-1.5 overflow-x-auto">
-              {bookmarkBarNodes.length > 0 ? (
-                bookmarkBarNodes.map((node) => (
-                  <button
-                    key={node.id}
-                    type="button"
-                    onClick={() => {
-                      void openBookmarkUrl(node);
-                    }}
-                    className="inline-flex h-7 max-w-55 shrink-0 items-center rounded-md border border-transparent px-2 text-xs text-foreground hover:border-border hover:bg-muted"
-                    title={node.name}
-                    aria-label={node.name}
-                  >
-                    <span className="truncate">{node.name}</span>
-                  </button>
-                ))
-              ) : (
-                <div className="px-1 text-xs text-muted-foreground">No bookmarks in Bookmarks bar</div>
-              )}
-            </div>
-          </div>
-        ) : null}
-        {/* In-app tab strip: drives the real browser engine's tabs on both
-            web (separate window) and the chromium fork (which hides its native
-            tabstrip for shell-hosted tabs). */}
-        {(activeEngine === "sidecar" || (sidecarStatus?.status === "running" && sidecarTabs.length > 0)) && (
-          <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/70 bg-muted/40 px-2 py-1">
-            {sidecarTabs.map((tab) => (
-              <div
-                key={tab.id}
-                className={`group flex max-w-48 shrink-0 items-center rounded-md border text-xs ${
-                  activeEngine === "sidecar" && tab.active
-                    ? "border-border bg-background text-foreground"
-                    : "border-transparent text-muted-foreground hover:bg-muted"
-                }`}
-              >
+        {historyMenu && (
+          <div
+            ref={historyMenuRef}
+            role="menu"
+            className="fixed z-50 w-72 max-h-72 overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-lg"
+            style={{ top: historyMenu.top, left: historyMenu.left }}
+          >
+            {(historyMenu.direction === "back" ? backHistoryEntries : forwardHistoryEntries).map(
+              (entry) => (
                 <button
+                  key={entry.id}
                   type="button"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    selectSidecarTab(tab);
-                  }}
-                  className="min-w-0 truncate px-2 py-1.5"
-                  title={tab.url}
+                  role="menuitem"
+                  onClick={() => void jumpToHistoryEntry(entry.id)}
+                  className="flex w-full flex-col rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-muted"
                 >
-                  {tab.title || tab.url || "New tab"}
+                  <span className="truncate font-medium text-foreground">
+                    {entry.title || displayDomainFor(entry.url)}
+                  </span>
+                  <span className="truncate text-[11px] text-muted-foreground">{entry.url}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    void closeSidecarTab(tab.id).then(refreshSidecarTabs).catch(() => {});
-                  }}
-                  className="mr-1 hidden h-4 w-4 items-center justify-center rounded hover:bg-foreground/10 group-hover:inline-flex"
-                  aria-label="Close tab"
-                  title="Close tab"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            ))}
-            <button
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                void openSidecarTab("about:blank").then(selectSidecarTab).catch(() => {});
-              }}
-              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
-              aria-label="New tab"
-              title="New tab"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
+              ),
+            )}
           </div>
         )}
         <div

@@ -15,6 +15,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::cdp::{CdpPipeParser, encode_cdp_message};
+use crate::db::CabinetDb;
 use crate::error::{CoreError, CoreResult};
 
 const ROOT_CDP_METHODS: &[&str] = &[
@@ -421,6 +422,35 @@ pub struct BrowserTab {
     pub active: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TabNavigationEntry {
+    pub id: i64,
+    pub url: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TabNavigationHistory {
+    pub current_index: usize,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub entries: Vec<TabNavigationEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractedTabContent {
+    pub url: String,
+    pub title: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta_description: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 struct TrackedTarget {
     target_id: String,
@@ -468,8 +498,8 @@ impl PendingReply {
 /// Thread-safe CDP pipe handle communicating with `cabinet-chromium` over
 /// parent ends of `--remote-debugging-pipe` (child FD 3 write / FD 4 read).
 struct CdpPipeHandle {
-    next_id: AtomicU64,
-    writer: Mutex<File>,
+    next_id: Arc<AtomicU64>,
+    writer: Arc<Mutex<File>>,
     pending: Arc<Mutex<HashMap<u64, PendingReply>>>,
     state: Arc<Mutex<CdpSessionState>>,
     closed: Arc<std::sync::atomic::AtomicBool>,
@@ -480,6 +510,7 @@ impl CdpPipeHandle {
         writer: File,
         mut reader: File,
         on_browser_event: Option<BrowserEventCallback>,
+        history_db: Option<CabinetDb>,
     ) -> Arc<Self> {
         let pending: Arc<Mutex<HashMap<u64, PendingReply>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -489,10 +520,14 @@ impl CdpPipeHandle {
             active_target_id: None,
         }));
         let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = Arc::new(Mutex::new(writer));
+        let next_id = Arc::new(AtomicU64::new(1));
 
         let pending_bg = Arc::clone(&pending);
         let state_bg = Arc::clone(&state);
         let closed_bg = Arc::clone(&closed);
+        let writer_bg = Arc::clone(&writer);
+        let next_id_bg = Arc::clone(&next_id);
 
         std::thread::spawn(move || {
             let mut parser = CdpPipeParser::default();
@@ -550,18 +585,65 @@ impl CdpPipeHandle {
                                                 .and_then(Value::as_str)
                                                 .unwrap_or("")
                                                 .to_string();
-                                            let mut st = state_bg.lock().unwrap();
-                                            st.targets.insert(
-                                                tid.to_string(),
-                                                TrackedTarget {
-                                                    target_id: tid.to_string(),
-                                                    target_type: ttype.to_string(),
-                                                    url: url.clone(),
-                                                    title,
-                                                },
-                                            );
+                                            let prev_url = {
+                                                let mut st = state_bg.lock().unwrap();
+                                                let prev = st.targets.get(tid).map(|t| t.url.clone());
+                                                st.targets.insert(
+                                                    tid.to_string(),
+                                                    TrackedTarget {
+                                                        target_id: tid.to_string(),
+                                                        target_type: ttype.to_string(),
+                                                        url: url.clone(),
+                                                        title: title.clone(),
+                                                    },
+                                                );
+                                                if st.active_target_id.is_none()
+                                                    && !is_internal_target_type_and_url(ttype, &url)
+                                                {
+                                                    st.active_target_id = Some(tid.to_string());
+                                                }
+                                                prev
+                                            };
+                                            if let Some(ref db) = history_db {
+                                                if url.starts_with("http://") || url.starts_with("https://") {
+                                                    if prev_url.as_deref() != Some(url.as_str()) {
+                                                        let _ = db.record_browser_history(&url, &title, None);
+                                                    } else if !title.is_empty() {
+                                                        let _ = db.update_browser_history_title(&url, &title);
+                                                    }
+                                                }
+                                            }
                                             if !is_internal_target_type_and_url(ttype, &url) {
                                                 emit_tab = true;
+                                            }
+                                        }
+                                    }
+                                }
+                                "Target.attachedToTarget" => {
+                                    if let (Some(sid), Some(info)) = (
+                                        params.and_then(|p| p.get("sessionId")).and_then(Value::as_str),
+                                        params.and_then(|p| p.get("targetInfo")),
+                                    ) {
+                                        let ttype = info.get("type").and_then(Value::as_str).unwrap_or("");
+                                        let tid = info.get("targetId").and_then(Value::as_str).unwrap_or("");
+                                        if ttype == "page" && !tid.is_empty() {
+                                            {
+                                                let mut st = state_bg.lock().unwrap();
+                                                st.sessions.insert(tid.to_string(), sid.to_string());
+                                            }
+                                            // Enable Page domain so in-page link clicks and SPA
+                                            // navigations immediately emit frameNavigated / navigatedWithinDocument.
+                                            let req_id = next_id_bg.fetch_add(1, Ordering::Relaxed);
+                                            let enable_msg = json!({
+                                                "id": req_id,
+                                                "method": "Page.enable",
+                                                "params": {},
+                                                "sessionId": sid,
+                                            });
+                                            let encoded = encode_cdp_message(&enable_msg);
+                                            if let Ok(mut w) = writer_bg.lock() {
+                                                let _ = w.write_all(&encoded);
+                                                let _ = w.flush();
                                             }
                                         }
                                     }
@@ -600,22 +682,61 @@ impl CdpPipeHandle {
                                             if let Some(url) =
                                                 frame.get("url").and_then(Value::as_str)
                                             {
-                                                let mut st = state_bg.lock().unwrap();
-                                                let tid = st
-                                                    .sessions
-                                                    .iter()
-                                                    .find(|(_, v)| v.as_str() == sid)
-                                                    .map(|(k, _)| k.clone());
-                                                if let Some(tid) = tid {
-                                                    if let Some(target) = st.targets.get_mut(&tid) {
-                                                        if target.url != url {
-                                                            target.url = url.to_string();
-                                                            target.title.clear();
-                                                            emit_tab = true;
+                                                let mut changed = false;
+                                                {
+                                                    let mut st = state_bg.lock().unwrap();
+                                                    let tid = st
+                                                        .sessions
+                                                        .iter()
+                                                        .find(|(_, v)| v.as_str() == sid)
+                                                        .map(|(k, _)| k.clone());
+                                                    if let Some(tid) = tid {
+                                                        if let Some(target) = st.targets.get_mut(&tid) {
+                                                            if target.url != url {
+                                                                target.url = url.to_string();
+                                                                target.title.clear();
+                                                                changed = true;
+                                                            }
                                                         }
                                                     }
                                                 }
+                                                if changed {
+                                                    if let Some(ref db) = history_db {
+                                                        let _ = db.record_browser_history(url, "", None);
+                                                    }
+                                                    emit_tab = true;
+                                                }
                                             }
+                                        }
+                                    }
+                                }
+                                "Page.navigatedWithinDocument" => {
+                                    if let (Some(sid), Some(url)) = (
+                                        session_id,
+                                        params.and_then(|p| p.get("url")).and_then(Value::as_str),
+                                    ) {
+                                        let mut changed = false;
+                                        {
+                                            let mut st = state_bg.lock().unwrap();
+                                            let tid = st
+                                                .sessions
+                                                .iter()
+                                                .find(|(_, v)| v.as_str() == sid)
+                                                .map(|(k, _)| k.clone());
+                                            if let Some(tid) = tid {
+                                                if let Some(target) = st.targets.get_mut(&tid) {
+                                                    if target.url != url {
+                                                        target.url = url.to_string();
+                                                        changed = true;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if changed {
+                                            if let Some(ref db) = history_db {
+                                                let _ = db.record_browser_history(url, "", None);
+                                            }
+                                            emit_tab = true;
                                         }
                                     }
                                 }
@@ -639,16 +760,26 @@ impl CdpPipeHandle {
         });
 
         let handle = Arc::new(Self {
-            next_id: AtomicU64::new(1),
-            writer: Mutex::new(writer),
+            next_id,
+            writer,
             pending,
             state,
             closed,
         });
-        // Enable Target discovery immediately so Chromium streams targetCreated/targetInfoChanged.
+        // Enable Target discovery + auto-attach so Chromium streams
+        // targetCreated/targetInfoChanged AND page frameNavigated / navigatedWithinDocument.
         let _ = handle.send_fire_and_forget(
             "Target.setDiscoverTargets",
             Some(json!({ "discover": true })),
+            None,
+        );
+        let _ = handle.send_fire_and_forget(
+            "Target.setAutoAttach",
+            Some(json!({
+                "autoAttach": true,
+                "waitForDebuggerOnStart": false,
+                "flatten": true,
+            })),
             None,
         );
         handle
@@ -825,6 +956,62 @@ impl CdpPipeHandle {
         Ok(())
     }
 
+    async fn ensure_active_target(&self) {
+        let candidate_ids: Vec<String> = {
+            let st = self.state.lock().unwrap();
+            if let Some(ref active) = st.active_target_id {
+                if st
+                    .targets
+                    .get(active)
+                    .map(|t| !is_internal_target_type_and_url(&t.target_type, &t.url))
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+            }
+            st.targets
+                .values()
+                .filter(|t| !is_internal_target_type_and_url(&t.target_type, &t.url))
+                .map(|t| t.target_id.clone())
+                .collect()
+        };
+
+        if candidate_ids.is_empty() {
+            return;
+        }
+        if candidate_ids.len() == 1 {
+            self.state.lock().unwrap().active_target_id = Some(candidate_ids[0].clone());
+            return;
+        }
+
+        let mut visible_id: Option<String> = None;
+        for tid in &candidate_ids {
+            if let Ok(sid) = self.session_for(tid).await {
+                if let Ok(res) = self
+                    .send(
+                        "Runtime.evaluate",
+                        Some(json!({
+                            "expression": "document.visibilityState",
+                            "returnByValue": true,
+                        })),
+                        Some(&sid),
+                    )
+                    .await
+                {
+                    if res.pointer("/result/value").and_then(Value::as_str) == Some("visible") {
+                        visible_id = Some(tid.clone());
+                        break;
+                    }
+                }
+            }
+        }
+
+        let chosen = visible_id.or_else(|| candidate_ids.into_iter().next());
+        if let Some(id) = chosen {
+            self.state.lock().unwrap().active_target_id = Some(id);
+        }
+    }
+
     fn snapshot_tabs(&self) -> Vec<BrowserTab> {
         let st = self.state.lock().unwrap();
         let active_id = st.active_target_id.as_deref();
@@ -858,6 +1045,7 @@ struct ChromiumHostInner {
     /// Keeping this open keeps Chromium alive and enables real native web tabs.
     cdp: Option<Arc<CdpPipeHandle>>,
     on_browser_event: Option<BrowserEventCallback>,
+    history_db: Option<CabinetDb>,
 }
 
 #[derive(Clone)]
@@ -896,12 +1084,17 @@ impl ChromiumHostManager {
                 child: None,
                 cdp: None,
                 on_browser_event: None,
+                history_db: None,
             })),
         }
     }
 
     pub fn set_event_callback(&self, cb: BrowserEventCallback) {
         self.inner.lock().unwrap().on_browser_event = Some(cb);
+    }
+
+    pub fn set_history_db(&self, db: CabinetDb) {
+        self.inner.lock().unwrap().history_db = Some(db);
     }
 
     fn cdp_handle(&self) -> CoreResult<Arc<CdpPipeHandle>> {
@@ -916,6 +1109,7 @@ impl ChromiumHostManager {
     pub async fn list_tabs(&self) -> CoreResult<Vec<BrowserTab>> {
         let cdp = self.cdp_handle()?;
         cdp.refresh_targets().await?;
+        cdp.ensure_active_target().await;
         Ok(cdp.snapshot_tabs())
     }
 
@@ -1059,14 +1253,60 @@ impl ChromiumHostManager {
 
     pub async fn close_tab(&self, id: &str) -> CoreResult<()> {
         let cdp = self.cdp_handle()?;
+        let _ = cdp.refresh_targets().await;
+
+        // Never call Target.closeTarget on the last remaining browser page
+        // target: in Chromium host mode (CABINET_EXIT_ON_BROWSER_QUIT=1),
+        // closing the final tab closes the host window and quits Cabinet.
+        // Instead, reset the sole remaining tab cleanly to about:blank.
+        let (is_last_page, current_url) = {
+            let st = cdp.state.lock().unwrap();
+            let pages: Vec<&TrackedTarget> = st
+                .targets
+                .values()
+                .filter(|t| !is_internal_target_type_and_url(&t.target_type, &t.url))
+                .collect();
+            let other_pages = pages.iter().filter(|t| t.target_id != id).count();
+            let cur_url = st
+                .targets
+                .get(id)
+                .map(|t| t.url.clone())
+                .unwrap_or_default();
+            (other_pages == 0, cur_url)
+        };
+
+        if is_last_page {
+            if !current_url.is_empty() && current_url != "about:blank" {
+                if let Ok(sid) = cdp.session_for(id).await {
+                    let _ = cdp
+                        .send(
+                            "Page.navigate",
+                            Some(json!({ "url": "about:blank" })),
+                            Some(&sid),
+                        )
+                        .await;
+                }
+            }
+            let mut st = cdp.state.lock().unwrap();
+            if let Some(t) = st.targets.get_mut(id) {
+                t.url = "about:blank".into();
+                t.title.clear();
+            }
+            st.active_target_id = Some(id.to_string());
+            return Ok(());
+        }
+
         cdp.send("Target.closeTarget", Some(json!({ "targetId": id })), None)
             .await?;
-        let mut st = cdp.state.lock().unwrap();
-        st.targets.remove(id);
-        st.sessions.remove(id);
-        if st.active_target_id.as_deref() == Some(id) {
-            st.active_target_id = None;
+        {
+            let mut st = cdp.state.lock().unwrap();
+            st.targets.remove(id);
+            st.sessions.remove(id);
+            if st.active_target_id.as_deref() == Some(id) {
+                st.active_target_id = None;
+            }
         }
+        cdp.ensure_active_target().await;
         Ok(())
     }
 
@@ -1103,35 +1343,121 @@ impl ChromiumHostManager {
         })
     }
 
-    pub async fn navigate_history(&self, id: &str, delta: isize) -> CoreResult<bool> {
+    pub async fn get_tab_history(&self, id: &str) -> CoreResult<TabNavigationHistory> {
         let cdp = self.cdp_handle()?;
         let sid = cdp.session_for(id).await?;
         let hist = cdp
             .send("Page.getNavigationHistory", Some(json!({})), Some(&sid))
             .await?;
-        let current = hist
-            .get("currentIndex")
-            .and_then(Value::as_i64)
-            .unwrap_or(0) as isize;
-        let entries = hist
-            .get("entries")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let next = current + delta;
-        if next < 0 || (next as usize) >= entries.len() {
-            return Ok(true); // skipped
+        Ok(parse_cdp_navigation_history(&hist))
+    }
+
+    pub async fn navigate_to_history_entry(
+        &self,
+        id: &str,
+        entry_id: i64,
+    ) -> CoreResult<TabNavigationHistory> {
+        let cdp = self.cdp_handle()?;
+        let sid = cdp.session_for(id).await?;
+        let before = self.get_tab_history(id).await?;
+        let target_entry = before.entries.iter().find(|e| e.id == entry_id).cloned();
+        cdp.send(
+            "Page.navigateToHistoryEntry",
+            Some(json!({ "entryId": entry_id })),
+            Some(&sid),
+        )
+        .await?;
+        if let Some(ref entry) = target_entry {
+            let mut st = cdp.state.lock().unwrap();
+            st.active_target_id = Some(id.to_string());
+            if let Some(t) = st.targets.get_mut(id) {
+                t.url = entry.url.clone();
+                t.title = entry.title.clone();
+            }
+            return Ok(build_expected_navigation_history(&before, entry.id));
         }
-        if let Some(entry_id) = entries[next as usize].get("id").and_then(Value::as_i64) {
-            cdp.send(
-                "Page.navigateToHistoryEntry",
-                Some(json!({ "entryId": entry_id })),
+        self.get_tab_history(id).await
+    }
+
+    pub async fn navigate_history(
+        &self,
+        id: &str,
+        delta: isize,
+    ) -> CoreResult<(bool, TabNavigationHistory)> {
+        let cdp = self.cdp_handle()?;
+        let sid = cdp.session_for(id).await?;
+        let hist = cdp
+            .send("Page.getNavigationHistory", Some(json!({})), Some(&sid))
+            .await?;
+        let parsed = parse_cdp_navigation_history(&hist);
+        let next = parsed.current_index as isize + delta;
+        if next < 0 || (next as usize) >= parsed.entries.len() {
+            return Ok((true, parsed)); // skipped
+        }
+        let target_entry = parsed.entries[next as usize].clone();
+        cdp.send(
+            "Page.navigateToHistoryEntry",
+            Some(json!({ "entryId": target_entry.id })),
+            Some(&sid),
+        )
+        .await?;
+        {
+            let mut st = cdp.state.lock().unwrap();
+            st.active_target_id = Some(id.to_string());
+            if let Some(t) = st.targets.get_mut(id) {
+                t.url = target_entry.url.clone();
+                t.title = target_entry.title.clone();
+            }
+        }
+        let expected = build_expected_navigation_history(&parsed, target_entry.id);
+        Ok((false, expected))
+    }
+
+    pub async fn extract_tab(&self, id: &str) -> CoreResult<ExtractedTabContent> {
+        let cdp = self.cdp_handle()?;
+        let sid = cdp.session_for(id).await?;
+        let expression = r#"(() => {
+            const cap = 65536;
+            const main = document.querySelector('main, article, [role="main"]');
+            const rawText = (main && main.innerText && main.innerText.trim().length > 200)
+                ? main.innerText
+                : ((document.body && document.body.innerText) || '');
+            const cleaned = rawText.replace(/\n{3,}/g, '\n\n').trim();
+            const sel = (window.getSelection && window.getSelection()?.toString() || '').trim();
+            const meta = document.querySelector('meta[name="description"]')?.getAttribute('content') || '';
+            return {
+                url: location.href || '',
+                title: document.title || '',
+                text: cleaned.length > cap ? cleaned.slice(0, cap) : cleaned,
+                selection: sel ? sel.slice(0, 8192) : null,
+                metaDescription: meta ? meta.trim().slice(0, 1024) : null,
+            };
+        })()"#;
+        let res = cdp
+            .send(
+                "Runtime.evaluate",
+                Some(json!({
+                    "expression": expression,
+                    "returnByValue": true,
+                    "awaitPromise": true,
+                })),
                 Some(&sid),
             )
             .await?;
-            return Ok(false);
-        }
-        Ok(true)
+        let val = res.pointer("/result/value").cloned().unwrap_or(Value::Null);
+        Ok(ExtractedTabContent {
+            url: val.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
+            title: val.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+            text: val.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
+            selection: val
+                .get("selection")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            meta_description: val
+                .get("metaDescription")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        })
     }
 
     pub async fn reload_tab(&self, id: &str) -> CoreResult<()> {
@@ -1244,8 +1570,9 @@ impl ChromiumHostManager {
             .unwrap_or_else(|_| Stdio::null());
 
         let on_event = guard.on_browser_event.clone();
+        let history_db = guard.history_db.clone();
         let (child, cdp_handle) =
-            spawn_chromium_with_cdp_pipes(&bin, &args, stdout_cfg, stderr_cfg, on_event)?;
+            spawn_chromium_with_cdp_pipes(&bin, &args, stdout_cfg, stderr_cfg, on_event, history_db)?;
         let pid = child.id();
         guard.child = Some(child);
         if let Some(ref cdp) = cdp_handle {
@@ -1435,6 +1762,117 @@ fn parse_normal_window_bounds(res: &Value) -> Option<SavedWindowBounds> {
     })
 }
 
+fn is_navigable_history_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "about:blank" || lower == "about:srcdoc" {
+        return false;
+    }
+    if lower.starts_with("chrome://")
+        || lower.starts_with("devtools://")
+        || lower.starts_with("edge://")
+    {
+        return false;
+    }
+    true
+}
+
+fn build_expected_navigation_history(
+    before: &TabNavigationHistory,
+    target_entry_id: i64,
+) -> TabNavigationHistory {
+    // Drop any non-navigable placeholder (such as a previous about:blank current entry)
+    // once the user moves onto a real page.
+    let entries: Vec<TabNavigationEntry> = before
+        .entries
+        .iter()
+        .filter(|e| e.id == target_entry_id || is_navigable_history_url(&e.url))
+        .cloned()
+        .collect();
+    let current_index = entries
+        .iter()
+        .position(|e| e.id == target_entry_id)
+        .unwrap_or(0);
+    let can_go_back = current_index > 0;
+    let can_go_forward = !entries.is_empty() && current_index + 1 < entries.len();
+    TabNavigationHistory {
+        current_index,
+        can_go_back,
+        can_go_forward,
+        entries,
+    }
+}
+
+fn parse_cdp_navigation_history(hist: &Value) -> TabNavigationHistory {
+    let raw_entries: Vec<TabNavigationEntry> = hist
+        .get("entries")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|e| {
+                    let id = e.get("id").and_then(Value::as_i64)?;
+                    let url = e.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+                    let title = e.get("title").and_then(Value::as_str).unwrap_or("").to_string();
+                    Some(TabNavigationEntry { id, url, title })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if raw_entries.is_empty() {
+        return TabNavigationHistory {
+            current_index: 0,
+            can_go_back: false,
+            can_go_forward: false,
+            entries: Vec::new(),
+        };
+    }
+
+    let raw_index = hist
+        .get("currentIndex")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .clamp(0, (raw_entries.len() - 1) as i64) as usize;
+
+    let has_any_navigable = raw_entries.iter().any(|e| is_navigable_history_url(&e.url));
+    if !has_any_navigable {
+        return TabNavigationHistory {
+            current_index: 0,
+            can_go_back: false,
+            can_go_forward: false,
+            entries: Vec::new(),
+        };
+    }
+
+    // Filter out synthetic blank/internal entries (such as the initial about:blank
+    // entry created on launch or "+ New Tab") so Back never navigates to about:blank.
+    // If the tab is currently parked on a non-navigable entry while real entries exist
+    // ahead/behind it, retain only the current position as a temporary anchor.
+    let mut entries = Vec::with_capacity(raw_entries.len());
+    let mut current_index = 0usize;
+    for (idx, entry) in raw_entries.into_iter().enumerate() {
+        let is_current = idx == raw_index;
+        if is_navigable_history_url(&entry.url) || is_current {
+            if is_current {
+                current_index = entries.len();
+            }
+            entries.push(entry);
+        }
+    }
+
+    let can_go_back = current_index > 0;
+    let can_go_forward = !entries.is_empty() && current_index + 1 < entries.len();
+    TabNavigationHistory {
+        current_index,
+        can_go_back,
+        can_go_forward,
+        entries,
+    }
+}
+
 /// Spawn `cabinet-chromium` with live OS pipes attached to child FDs 3 (read) and 4 (write),
 /// matching Chromium's `--remote-debugging-pipe` contract (identical to Node's
 /// `stdio: ["ignore", "pipe", "pipe", "pipe", "pipe"]`).
@@ -1445,6 +1883,7 @@ fn spawn_chromium_with_cdp_pipes(
     stdout_cfg: Stdio,
     stderr_cfg: Stdio,
     on_browser_event: Option<BrowserEventCallback>,
+    history_db: Option<CabinetDb>,
 ) -> CoreResult<(Child, Option<Arc<CdpPipeHandle>>)> {
     use std::os::unix::io::FromRawFd;
     use std::os::unix::process::CommandExt;
@@ -1523,7 +1962,7 @@ fn spawn_chromium_with_cdp_pipes(
         Ok(child) => {
             let cdp_write = unsafe { File::from_raw_fd(to_chrome[1]) };
             let cdp_read = unsafe { File::from_raw_fd(from_chrome[0]) };
-            let handle = CdpPipeHandle::new(cdp_write, cdp_read, on_browser_event);
+            let handle = CdpPipeHandle::new(cdp_write, cdp_read, on_browser_event, history_db);
             Ok((child, Some(handle)))
         }
         Err(err) => {
@@ -1543,6 +1982,7 @@ fn spawn_chromium_with_cdp_pipes(
     stdout_cfg: Stdio,
     stderr_cfg: Stdio,
     _on_browser_event: Option<BrowserEventCallback>,
+    _history_db: Option<CabinetDb>,
 ) -> CoreResult<(Child, Option<Arc<CdpPipeHandle>>)> {
     let child = Command::new(bin)
         .args(args)
@@ -1665,5 +2105,51 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filters_about_blank_from_cdp_navigation_history() {
+        // Fresh tab with only about:blank -> empty history, cannot go back/forward.
+        let blank_only = parse_cdp_navigation_history(&json!({
+            "currentIndex": 0,
+            "entries": [{ "id": 1, "url": "about:blank", "title": "" }]
+        }));
+        assert!(blank_only.entries.is_empty());
+        assert!(!blank_only.can_go_back);
+        assert!(!blank_only.can_go_forward);
+
+        // First real page after launch/new-tab about:blank -> can_go_back must be false!
+        let first_page = parse_cdp_navigation_history(&json!({
+            "currentIndex": 1,
+            "entries": [
+                { "id": 1, "url": "about:blank", "title": "" },
+                { "id": 2, "url": "https://example.com/", "title": "Example" }
+            ]
+        }));
+        assert_eq!(first_page.entries.len(), 1);
+        assert_eq!(first_page.current_index, 0);
+        assert!(!first_page.can_go_back);
+        assert!(!first_page.can_go_forward);
+        assert_eq!(first_page.entries[0].url, "https://example.com/");
+
+        // Two real pages after about:blank -> can go back to first real page, never to about:blank.
+        let second_page = parse_cdp_navigation_history(&json!({
+            "currentIndex": 2,
+            "entries": [
+                { "id": 1, "url": "about:blank", "title": "" },
+                { "id": 2, "url": "https://a.example/", "title": "A" },
+                { "id": 3, "url": "https://b.example/", "title": "B" }
+            ]
+        }));
+        assert_eq!(second_page.entries.len(), 2);
+        assert_eq!(second_page.current_index, 1);
+        assert!(second_page.can_go_back);
+        assert!(!second_page.can_go_forward);
+
+        let after_back = build_expected_navigation_history(&second_page, 2);
+        assert_eq!(after_back.current_index, 0);
+        assert!(!after_back.can_go_back);
+        assert!(after_back.can_go_forward);
+        assert_eq!(after_back.entries[0].url, "https://a.example/");
     }
 }

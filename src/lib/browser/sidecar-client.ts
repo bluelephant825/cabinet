@@ -44,6 +44,78 @@ export type SidecarTab = {
   active: boolean;
 };
 
+export type TabNavigationEntry = {
+  id: number;
+  url: string;
+  title: string;
+};
+
+export type TabNavigationHistory = {
+  currentIndex: number;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  entries: TabNavigationEntry[];
+};
+
+export type ExtractedTabContent = {
+  url: string;
+  title: string;
+  text: string;
+  selection?: string;
+  metaDescription?: string;
+  html?: string;
+};
+
+export type BrowserHistoryRecord = {
+  id: number;
+  url: string;
+  title: string;
+  faviconUrl?: string;
+  roomPath: string;
+  visitCount: number;
+  firstVisitedAt: string;
+  lastVisitedAt: string;
+};
+
+export type BrowserFavoriteItem = {
+  id: string;
+  url: string;
+  title: string;
+  faviconUrl?: string;
+  tabId?: string;
+};
+
+export type BrowserFolderTabItem = {
+  id: string;
+  url: string;
+  title: string;
+  faviconUrl?: string;
+  tabId?: string;
+};
+
+export type BrowserTabFolder = {
+  id: string;
+  name: string;
+  collapsed: boolean;
+  color?: string;
+  items: BrowserFolderTabItem[];
+};
+
+export type BrowserRoomOpenTab = {
+  tabId?: string;
+  url: string;
+  title: string;
+  faviconUrl?: string;
+};
+
+export type BrowserWorkspace = {
+  version: 1;
+  favorites: BrowserFavoriteItem[];
+  folders: BrowserTabFolder[];
+  openTabs: BrowserRoomOpenTab[];
+  lastActiveUrl: string | null;
+};
+
 export type SidecarExtension = {
   id: string;
   name: string;
@@ -102,20 +174,118 @@ export const updateBrowserAutomationSettings = (settings: Partial<BrowserAutomat
   post<{ settings: BrowserAutomationSettings; status: BrowserAutomationStatus }>("automation/settings", settings);
 
 export const listTabs = async () => (await api<{ tabs: SidecarTab[] }>("tabs")).tabs;
-export const openTab = async (url: string) =>
-  (await post<{ tab: SidecarTab }>("tabs", { url })).tab;
+export const openTab = async (url: string, room?: string) =>
+  (await post<{ tab: SidecarTab }>("tabs", room ? { url, room } : { url })).tab;
 export const activateTab = (id: string) =>
   post<{ tab: SidecarTab }>(`tabs/${encodeURIComponent(id)}/activate`);
 export const closeTab = (id: string) =>
   post<{ ok: boolean }>(`tabs/${encodeURIComponent(id)}/close`);
-export const navigateTab = (id: string, url: string) =>
-  post<{ tab: SidecarTab }>(`tabs/${encodeURIComponent(id)}/navigate`, { url });
+export const navigateTab = (id: string, url: string, room?: string) =>
+  post<{ tab: SidecarTab }>(
+    `tabs/${encodeURIComponent(id)}/navigate`,
+    room ? { url, room } : { url },
+  );
 export const backTab = (id: string) =>
-  post<{ ok: boolean; skipped?: boolean }>(`tabs/${encodeURIComponent(id)}/back`);
+  post<{ ok: boolean; skipped?: boolean; history?: TabNavigationHistory }>(
+    `tabs/${encodeURIComponent(id)}/back`,
+  );
 export const forwardTab = (id: string) =>
-  post<{ ok: boolean; skipped?: boolean }>(`tabs/${encodeURIComponent(id)}/forward`);
+  post<{ ok: boolean; skipped?: boolean; history?: TabNavigationHistory }>(
+    `tabs/${encodeURIComponent(id)}/forward`,
+  );
+export const getTabHistory = (id: string) =>
+  api<TabNavigationHistory>(`tabs/${encodeURIComponent(id)}/history`);
+export const navigateTabHistoryEntry = (id: string, entryId: number) =>
+  post<{ ok: boolean; history?: TabNavigationHistory }>(
+    `tabs/${encodeURIComponent(id)}/history`,
+    { entryId },
+  );
+export const extractTab = (id: string) =>
+  api<ExtractedTabContent>(`tabs/${encodeURIComponent(id)}/extract`);
 export const reloadTab = (id: string) =>
   post<{ ok: boolean }>(`tabs/${encodeURIComponent(id)}/reload`);
+
+export async function fetchBrowserWorkspace(room?: string): Promise<BrowserWorkspace> {
+  const qs = room ? `?room=${encodeURIComponent(room)}` : "";
+  const res = await fetch(`/api/browser/workspace${qs}`, { cache: "no-store" });
+  if (!res.ok) {
+    return { version: 1, favorites: [], folders: [], openTabs: [], lastActiveUrl: null };
+  }
+  return (await res.json()) as BrowserWorkspace;
+}
+
+export async function saveBrowserWorkspace(
+  workspace: BrowserWorkspace,
+  room?: string,
+  opts?: { keepalive?: boolean },
+): Promise<BrowserWorkspace> {
+  const qs = room ? `?room=${encodeURIComponent(room)}` : "";
+  const res = await fetch(`/api/browser/workspace${qs}`, {
+    method: "PUT",
+    headers: JSON_HEADERS,
+    body: JSON.stringify(room ? { ...workspace, room } : workspace),
+    ...(opts?.keepalive ? { keepalive: true } : {}),
+  });
+  if (!res.ok) return workspace;
+  const data = (await res.json()) as { workspace?: BrowserWorkspace };
+  return data.workspace ?? workspace;
+}
+
+export async function fetchBrowserHistory(opts?: {
+  q?: string;
+  room?: string;
+  limit?: number;
+}): Promise<BrowserHistoryRecord[]> {
+  const params = new URLSearchParams();
+  if (opts?.q) params.set("q", opts.q);
+  if (opts?.room) params.set("room", opts.room);
+  if (opts?.limit) params.set("limit", String(opts.limit));
+  const qs = params.toString();
+  const res = await fetch(`/api/browser/history${qs ? `?${qs}` : ""}`, { cache: "no-store" });
+  if (!res.ok) return [];
+  const data = (await res.json()) as { entries?: BrowserHistoryRecord[] };
+  return data.entries ?? [];
+}
+
+export async function recordBrowserHistory(payload: {
+  url: string;
+  title?: string;
+  room?: string;
+}): Promise<void> {
+  if (!/^https?:\/\//i.test(payload.url)) return;
+  await fetch("/api/browser/history", {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload),
+  }).catch(() => {});
+}
+
+export async function deleteBrowserHistory(opts?: { url?: string; id?: number }): Promise<void> {
+  const params = new URLSearchParams();
+  if (opts?.url) params.set("url", opts.url);
+  if (typeof opts?.id === "number") params.set("id", String(opts.id));
+  const qs = params.toString();
+  await fetch(`/api/browser/history${qs ? `?${qs}` : ""}`, { method: "DELETE" }).catch(() => {});
+}
+
+export function faviconUrlFor(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return `${parsed.origin}/favicon.ico`;
+  } catch {
+    return null;
+  }
+}
+
+export function displayDomainFor(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.hostname.replace(/^www\./i, "") || rawUrl;
+  } catch {
+    return rawUrl;
+  }
+}
 /** Ask the daemon to scale the tab's page to fit the viewport when its
  * content is wider (or clear such an override once it fits again). */
 export const fitWidthTab = (id: string, viewport?: { width: number; height: number }) =>

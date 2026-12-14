@@ -644,6 +644,42 @@ async function finalizeSessionConversation(session: ActiveSession): Promise<void
     errorRetryAfterSec: adapterErrorRetryAfterSec ?? undefined,
   }, meta.cabinetPath);
 
+  // Feed completed CLI token usage into Cabinet AI Manager's SQLite usage ledger.
+  if (adapterUsage && (adapterUsage.inputTokens > 0 || adapterUsage.outputTokens > 0)) {
+    try {
+      const db = getDb();
+      const providerId = session.providerId || meta.providerId || "cli";
+      const modelId =
+        typeof meta.adapterConfig?.model === "string" && meta.adapterConfig.model.trim()
+          ? meta.adapterConfig.model.trim()
+          : providerId;
+      db.prepare(
+        `INSERT INTO ai_usage_records (
+           id, provider_id, deployment_id, model_id, agent_slug, cabinet_path, task_type,
+           input_tokens, output_tokens, cached_input_tokens, billing_type, status, request_id, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        `cli-${session.id}-${Date.now()}`,
+        providerId,
+        `${providerId}::${modelId}`,
+        modelId,
+        meta.agentSlug || null,
+        meta.cabinetPath || null,
+        "agent_run",
+        adapterUsage.inputTokens,
+        adapterUsage.outputTokens,
+        adapterUsage.cachedInputTokens ?? 0,
+        "subscription",
+        completedPayload.status,
+        session.id,
+        new Date().toISOString()
+      );
+      broadcast("ai_manager", { type: "usage:recorded", providerId, modelId });
+    } catch {
+      // Non-fatal: usage ledger write must never disrupt conversation finalization.
+    }
+  }
+
   // Legacy PTY terminal-mode resume: if the provider's stream parser caught
   // a session id during the run, persist it via writeSession so the next
   // continue turn can pass it back to the CLI as `--resume` / `--session`.
