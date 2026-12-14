@@ -71,6 +71,9 @@ import { subscribeConversationEvents } from "@/lib/agents/conversation-events-cl
 import { peekTaskIsTerminal } from "@/lib/agents/terminal-mode-cache";
 import { buildRuntimeLabel } from "@/lib/agents/runtime-format";
 import { useAppStore } from "@/stores/app-store";
+import { useBrowserStore } from "@/stores/browser-store";
+import { displayDomainFor, extractTab } from "@/lib/browser/sidecar-client";
+import { SiteFavicon } from "@/components/sidebar/site-favicon";
 
 /** Map ConversationMeta.status from SSE payloads → Task UI status. */
 function conversationStatusToTaskStatus(status: string): TaskStatus | null {
@@ -943,6 +946,14 @@ export function TaskConversationPage({
     lastTurn?.role === "agent" &&
     !lastTurn.pending;
 
+  const appMode = useAppStore((s) => s.appMode);
+  const liveBrowserTabs = useBrowserStore((s) => s.tabs);
+  const liveActiveBrowserTab = useMemo(
+    () => liveBrowserTabs.find((t) => t.active && /^https?:\/\//i.test(t.url)) ?? null,
+    [liveBrowserTabs],
+  );
+  const [attachActiveTabOnFollowUp, setAttachActiveTabOnFollowUp] = useState(false);
+
   const handleSend = useCallback(
     async (payload: {
       text: string;
@@ -1016,6 +1027,41 @@ export function TaskConversationPage({
       setBusy(true);
       setSendError(null);
       try {
+        let browserContext:
+          | {
+              tabId?: string;
+              url: string;
+              title: string;
+              text: string;
+              selection?: string;
+              metaDescription?: string;
+            }
+          | undefined;
+        if (attachActiveTabOnFollowUp && liveActiveBrowserTab) {
+          let extractedText = "";
+          let extractedTitle = liveActiveBrowserTab.title || displayDomainFor(liveActiveBrowserTab.url);
+          let extractedUrl = liveActiveBrowserTab.url;
+          let extractedSelection: string | undefined;
+          let extractedMeta: string | undefined;
+          try {
+            const extracted = await extractTab(liveActiveBrowserTab.id);
+            if (extracted.url) extractedUrl = extracted.url;
+            if (extracted.title) extractedTitle = extracted.title;
+            extractedText = extracted.text || "";
+            extractedSelection = extracted.selection;
+            extractedMeta = extracted.metaDescription;
+          } catch {
+            // Fall back to URL + title on restricted pages
+          }
+          browserContext = {
+            tabId: liveActiveBrowserTab.id,
+            url: extractedUrl,
+            title: extractedTitle,
+            text: extractedText,
+            selection: extractedSelection,
+            metaDescription: extractedMeta,
+          };
+        }
         const result = await postTurn(
           taskId,
           {
@@ -1024,10 +1070,12 @@ export function TaskConversationPage({
             mentionedPaths: payload.mentionedPaths,
             mentionedSkills: payload.mentionedSkills,
             attachmentPaths: payload.attachmentPaths,
+            browserContext,
             runtime: payload.runtime,
           },
           task.meta.cabinetPath
         );
+        if (attachActiveTabOnFollowUp) setAttachActiveTabOnFollowUp(false);
         // postTurn returns task: null when the send was accepted but the
         // refetch failed — keep the current view and let SSE reconcile.
         if (result.task) setTask(result.task);
@@ -1039,7 +1087,7 @@ export function TaskConversationPage({
         setBusy(false);
       }
     },
-    [task, isDemo, taskId]
+    [task, isDemo, taskId, attachActiveTabOnFollowUp, liveActiveBrowserTab]
   );
 
   const handleMarkDone = useCallback(async () => {
@@ -2131,6 +2179,28 @@ export function TaskConversationPage({
           {!readOnly ? (
             <div className={cn("shrink-0 bg-background", isCompact && "pb-1")}>
               <div className="mx-auto w-full max-w-3xl">
+                {appMode === "browse" && liveActiveBrowserTab && (
+                  <div className="px-3 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setAttachActiveTabOnFollowUp((v) => !v)}
+                      className={cn(
+                        "inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition-colors",
+                        attachActiveTabOnFollowUp
+                          ? "border-amber-700/40 bg-[#E4D1B7]/75 text-foreground font-medium"
+                          : "border-dashed border-border/70 text-muted-foreground hover:border-border hover:text-foreground",
+                      )}
+                      title={liveActiveBrowserTab.url}
+                    >
+                      <SiteFavicon url={liveActiveBrowserTab.url} size="sm" />
+                      <span className="truncate">
+                        {attachActiveTabOnFollowUp
+                          ? `Context attached: ${liveActiveBrowserTab.title || displayDomainFor(liveActiveBrowserTab.url)}`
+                          : `Include active tab: ${liveActiveBrowserTab.title || displayDomainFor(liveActiveBrowserTab.url)}`}
+                      </span>
+                    </button>
+                  </div>
+                )}
                 <TaskComposerPanel
                   awaitingInput={task.meta.status === "awaiting-input"}
                   compact={isCompact}

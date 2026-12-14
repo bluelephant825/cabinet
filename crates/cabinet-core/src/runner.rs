@@ -118,11 +118,7 @@ const KNOWN_PROVIDERS: &[(&str, &str, &str)] = &[
     ("ollama", "Ollama", "ollama"),
 ];
 
-pub fn find_executable_on_path(cmd: &str) -> Option<PathBuf> {
-    let candidate = Path::new(cmd);
-    if candidate.components().count() > 1 {
-        return candidate.is_file().then(|| candidate.to_path_buf());
-    }
+fn augmented_path_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = env::var_os("PATH")
         .map(|p| env::split_paths(&p).collect())
         .unwrap_or_default();
@@ -161,7 +157,19 @@ pub fn find_executable_on_path(cmd: &str) -> Option<PathBuf> {
             }
         }
     }
-    for dir in dirs {
+    dirs
+}
+
+fn augmented_path_env() -> Option<std::ffi::OsString> {
+    env::join_paths(augmented_path_dirs()).ok()
+}
+
+pub fn find_executable_on_path(cmd: &str) -> Option<PathBuf> {
+    let candidate = Path::new(cmd);
+    if candidate.components().count() > 1 {
+        return candidate.is_file().then(|| candidate.to_path_buf());
+    }
+    for dir in augmented_path_dirs() {
         let full = dir.join(cmd);
         if full.is_file() {
             return Some(full);
@@ -229,7 +237,7 @@ pub fn classify_cli_error(
         };
     }
 
-    if re(r"(?i)(?:model[_ -]?(?:not[_ -]?found|unavailable)|does not have access to model|unsupported model)")
+    if re(r"(?i)(?:model[_ -]?(?:not[_ -]?found|unavailable)|does not have access to model|unsupported model|invalid model selection|not recognized as a known model)")
         .is_match(text)
     {
         return ErrorClassification {
@@ -340,6 +348,11 @@ fn build_provider_invocation(
     req: &StartAgentRunRequest,
 ) -> CoreResult<(String, Vec<String>, String)> {
     let provider = req.provider.trim().to_lowercase();
+    let resolve_bin = |bin: &str| {
+        find_executable_on_path(bin)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| bin.to_string())
+    };
     match provider.as_str() {
         "custom" => {
             let cmd = req
@@ -350,9 +363,25 @@ fn build_provider_invocation(
                 .ok_or_else(|| {
                     CoreError::InvalidPath("custom provider requires `command`".into())
                 })?;
-            Ok((cmd.to_string(), req.args.clone(), "Custom CLI".into()))
+            Ok((resolve_bin(cmd), req.args.clone(), "Custom CLI".into()))
         }
-        "claude" => {
+        "antigravity" | "antigravity-cli" | "agy" => {
+            let mut args = vec![
+                "-p".into(),
+                req.prompt.clone(),
+                "--output-format".into(),
+                "text".into(),
+                "--disable-slash-commands".into(),
+                "--dangerously-skip-permissions".into(),
+            ];
+            if let Some(ref model) = req.model {
+                args.push("--model".into());
+                args.push(model.clone());
+            }
+            args.extend(req.args.clone());
+            Ok((resolve_bin("agy"), args, "Antigravity CLI".into()))
+        }
+        "claude" | "claude-code" | "claude-cli" => {
             let mut args = vec![
                 "-p".into(),
                 req.prompt.clone(),
@@ -364,9 +393,9 @@ fn build_provider_invocation(
                 args.push(model.clone());
             }
             args.extend(req.args.clone());
-            Ok(("claude".into(), args, "Claude Code".into()))
+            Ok((resolve_bin("claude"), args, "Claude Code".into()))
         }
-        "codex" => {
+        "codex" | "codex-cli" => {
             let mut args = vec!["exec".into()];
             if let Some(ref model) = req.model {
                 args.push("--model".into());
@@ -374,18 +403,18 @@ fn build_provider_invocation(
             }
             args.extend(req.args.clone());
             args.push(req.prompt.clone());
-            Ok(("codex".into(), args, "Codex CLI".into()))
+            Ok((resolve_bin("codex"), args, "Codex CLI".into()))
         }
-        "gemini" => {
+        "gemini" | "gemini-cli" => {
             let mut args = vec!["-p".into(), req.prompt.clone()];
             if let Some(ref model) = req.model {
                 args.push("-m".into());
                 args.push(model.clone());
             }
             args.extend(req.args.clone());
-            Ok(("gemini".into(), args, "Gemini CLI".into()))
+            Ok((resolve_bin("gemini"), args, "Gemini CLI".into()))
         }
-        "opencode" => {
+        "opencode" | "opencode-cli" => {
             let mut args = vec!["run".into()];
             if let Some(ref model) = req.model {
                 args.push("-m".into());
@@ -393,11 +422,438 @@ fn build_provider_invocation(
             }
             args.extend(req.args.clone());
             args.push(req.prompt.clone());
-            Ok(("opencode".into(), args, "OpenCode".into()))
+            Ok((resolve_bin("opencode"), args, "OpenCode".into()))
+        }
+        "cursor" | "cursor-cli" | "cursor-agent" => {
+            let bin = find_executable_on_path("agent")
+                .or_else(|| find_executable_on_path("cursor-agent"))
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "agent".to_string());
+            let mut args = vec![
+                "-p".into(),
+                req.prompt.clone(),
+                "--output-format".into(),
+                "text".into(),
+                "--yolo".into(),
+            ];
+            if let Some(ref model) = req.model {
+                args.push("--model".into());
+                args.push(model.clone());
+            }
+            args.extend(req.args.clone());
+            Ok((bin, args, "Cursor CLI".into()))
+        }
+        "copilot" | "copilot-cli" => {
+            let mut args = vec![
+                "-p".into(),
+                req.prompt.clone(),
+                "--allow-all-tools".into(),
+            ];
+            if let Some(ref model) = req.model {
+                args.push("--model".into());
+                args.push(model.clone());
+            }
+            args.extend(req.args.clone());
+            Ok((resolve_bin("copilot"), args, "Copilot CLI".into()))
+        }
+        "grok" | "grok-cli" => {
+            let mut args = vec!["-p".into(), req.prompt.clone()];
+            if let Some(ref model) = req.model {
+                args.push("--model".into());
+                args.push(model.clone());
+            }
+            args.extend(req.args.clone());
+            Ok((resolve_bin("grok"), args, "Grok CLI".into()))
+        }
+        "pi" | "pi-cli" => {
+            let mut args = vec!["-p".into(), req.prompt.clone()];
+            if let Some(ref model) = req.model {
+                args.push("--model".into());
+                args.push(model.clone());
+            }
+            args.extend(req.args.clone());
+            Ok((resolve_bin("pi"), args, "Pi CLI".into()))
         }
         other => Err(CoreError::InvalidPath(format!(
             "unsupported agent runner provider: {other}"
         ))),
+    }
+}
+
+/// Returns true when `provider` names a supported headless CLI agent provider
+/// (as opposed to an HTTP API or local runtime provider in AiManager).
+pub fn is_cli_provider_id(provider: &str) -> bool {
+    matches!(
+        provider.trim().to_ascii_lowercase().as_str(),
+        "antigravity"
+            | "antigravity-cli"
+            | "agy"
+            | "claude"
+            | "claude-code"
+            | "claude-cli"
+            | "codex"
+            | "codex-cli"
+            | "gemini"
+            | "gemini-cli"
+            | "opencode"
+            | "opencode-cli"
+            | "cursor"
+            | "cursor-cli"
+            | "cursor-agent"
+            | "copilot"
+            | "copilot-cli"
+            | "grok"
+            | "grok-cli"
+            | "pi"
+            | "pi-cli"
+    )
+}
+
+fn canonical_cli_family(provider: &str) -> &str {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "antigravity" | "antigravity-cli" | "agy" => "antigravity",
+        "claude" | "claude-code" | "claude-cli" => "claude",
+        "codex" | "codex-cli" => "codex",
+        "gemini" | "gemini-cli" => "gemini",
+        "opencode" | "opencode-cli" => "opencode",
+        "cursor" | "cursor-cli" | "cursor-agent" => "cursor",
+        "copilot" | "copilot-cli" => "copilot",
+        "grok" | "grok-cli" => "grok",
+        "pi" | "pi-cli" => "pi",
+        _ => "",
+    }
+}
+
+fn cli_binary_installed(provider: &str) -> bool {
+    match canonical_cli_family(provider) {
+        "antigravity" => find_executable_on_path("agy").is_some(),
+        "claude" => find_executable_on_path("claude").is_some(),
+        "codex" => find_executable_on_path("codex").is_some(),
+        "gemini" => find_executable_on_path("gemini").is_some(),
+        "opencode" => find_executable_on_path("opencode").is_some(),
+        "cursor" => {
+            find_executable_on_path("agent").is_some()
+                || find_executable_on_path("cursor-agent").is_some()
+        }
+        "copilot" => find_executable_on_path("copilot").is_some(),
+        "grok" => find_executable_on_path("grok").is_some(),
+        "pi" => find_executable_on_path("pi").is_some(),
+        _ => false,
+    }
+}
+
+/// Return an ordered list of enabled & installed CLI providers from
+/// `<data_dir>/.agents/.config/providers.json` (starting with `defaultProvider`
+/// and its configured `defaultModel` if any, followed by remaining installed
+/// enabled CLIs with `None` model for clean automatic failover).
+pub fn find_cli_provider_candidates(data_dir: &Path) -> Vec<(String, Option<String>)> {
+    let settings_path = data_dir
+        .join(".agents")
+        .join(".config")
+        .join("providers.json");
+    let settings: serde_json::Value = std::fs::read_to_string(&settings_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+
+    let disabled_families: Vec<String> = settings
+        .get("disabledProviderIds")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .map(|s| canonical_cli_family(s).to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let is_disabled = |id: &str| {
+        let fam = canonical_cli_family(id);
+        !fam.is_empty() && disabled_families.iter().any(|d| d == fam)
+    };
+
+    let default_model = settings
+        .get("defaultModel")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+        .map(String::from);
+
+    let mut out: Vec<(String, Option<String>)> = Vec::new();
+    let mut seen_families: Vec<String> = Vec::new();
+
+    if let Some(default_provider) = settings
+        .get("defaultProvider")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if is_cli_provider_id(default_provider)
+            && !is_disabled(default_provider)
+            && cli_binary_installed(default_provider)
+        {
+            seen_families.push(canonical_cli_family(default_provider).to_string());
+            out.push((default_provider.to_string(), default_model));
+        }
+    }
+
+    const FALLBACK_ORDER: &[&str] = &[
+        "claude-code",
+        "antigravity-cli",
+        "codex-cli",
+        "gemini-cli",
+        "opencode",
+        "cursor-cli",
+        "copilot-cli",
+        "grok-cli",
+        "pi-cli",
+    ];
+    for candidate in FALLBACK_ORDER {
+        let fam = canonical_cli_family(candidate);
+        if !seen_families.iter().any(|f| f == fam)
+            && !is_disabled(candidate)
+            && cli_binary_installed(candidate)
+        {
+            seen_families.push(fam.to_string());
+            out.push(((*candidate).to_string(), None));
+        }
+    }
+    out
+}
+
+/// Resolve the user's preferred enabled & installed CLI provider from
+/// `<data_dir>/.agents/.config/providers.json`, falling back to the first
+/// enabled installed CLI on the augmented PATH.
+pub fn find_default_cli_provider(data_dir: &Path) -> Option<(String, Option<String>)> {
+    find_cli_provider_candidates(data_dir).into_iter().next()
+}
+
+fn build_headless_readonly_invocation(
+    provider: &str,
+    model: Option<&str>,
+    prompt: &str,
+    timeout_secs: u64,
+) -> CoreResult<(String, Vec<String>, String)> {
+    let clean_model = model
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("auto"));
+
+    match canonical_cli_family(provider) {
+        "antigravity" => {
+            let bin = find_executable_on_path("agy")
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "agy".to_string());
+            let mut args = vec![
+                "-p".into(),
+                prompt.to_string(),
+                "--output-format".into(),
+                "text".into(),
+                "--disable-slash-commands".into(),
+                "--sandbox".into(),
+                "--print-timeout".into(),
+                format!("{}s", timeout_secs.clamp(5, 180)),
+            ];
+            if let Some(m) = clean_model {
+                args.push("--model".into());
+                args.push(m.to_string());
+            } else {
+                // Only pass `--effort low` when no explicit model is set (`agy` model slugs like `*-high` conflict with `--effort`).
+                args.push("--effort".into());
+                args.push("low".into());
+            }
+            return Ok((bin, args, "Antigravity CLI".into()));
+        }
+        "codex" => {
+            let bin = find_executable_on_path("codex")
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "codex".to_string());
+            let mut args = vec![
+                "exec".into(),
+                "--skip-git-repo-check".into(),
+                "--sandbox".into(),
+                "read-only".into(),
+            ];
+            if let Some(m) = clean_model {
+                args.push("--model".into());
+                args.push(m.to_string());
+            }
+            args.push(prompt.to_string());
+            return Ok((bin, args, "Codex CLI".into()));
+        }
+        _ => {}
+    }
+
+    let req = StartAgentRunRequest {
+        provider: provider.to_string(),
+        agent: "cabinet-research-analyst".to_string(),
+        prompt: prompt.to_string(),
+        conversation_id: None,
+        cabinet: None,
+        model: clean_model.map(String::from),
+        title: None,
+        trigger: Some("manual".to_string()),
+        command: None,
+        args: Vec::new(),
+        env: HashMap::new(),
+        timeout_secs: Some(timeout_secs),
+    };
+    build_provider_invocation(&req)
+}
+
+fn execute_cli_once(
+    provider: &str,
+    model: Option<&str>,
+    prompt: &str,
+    timeout_secs: u64,
+) -> Result<String, (String, ErrorClassification)> {
+    let (program, args, display_name) =
+        build_headless_readonly_invocation(provider, model, prompt, timeout_secs).map_err(|e| {
+            (
+                provider.to_string(),
+                ErrorClassification {
+                    kind: "unknown".into(),
+                    hint: e.to_string(),
+                    retry_after_sec: None,
+                },
+            )
+        })?;
+
+    let mut cmd = std::process::Command::new(&program);
+    cmd.args(&args)
+        .current_dir(env::temp_dir())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_CODE_ENTRYPOINT");
+    if let Some(path_env) = augmented_path_env() {
+        cmd.env("PATH", path_env);
+    }
+
+    let mut child = cmd.spawn().map_err(|e| {
+        (
+            display_name.clone(),
+            ErrorClassification {
+                kind: "cli_not_found".into(),
+                hint: format!("Failed to launch {display_name} ({program}): {e}"),
+                retry_after_sec: None,
+            },
+        )
+    })?;
+
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+
+    let stdout_handle = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        if let Some(ref mut out) = stdout_pipe {
+            let mut limited = out.take(MAX_CAPTURE_BYTES as u64);
+            let _ = limited.read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        if let Some(ref mut err) = stderr_pipe {
+            let mut limited = err.take(MAX_CAPTURE_BYTES as u64);
+            let _ = limited.read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+
+    let clamped = timeout_secs.clamp(5, 180);
+    let deadline = std::time::Instant::now() + Duration::from_secs(clamped);
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    timed_out = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => break None,
+        }
+    };
+
+    let stdout = stdout_handle.join().unwrap_or_default();
+    let stderr = stderr_handle.join().unwrap_or_default();
+
+    if timed_out {
+        return Err((
+            display_name.clone(),
+            ErrorClassification {
+                kind: "timeout".into(),
+                hint: format!("{display_name} synthesis timed out after {clamped}s"),
+                retry_after_sec: None,
+            },
+        ));
+    }
+
+    let exit_code = status.and_then(|s| s.code());
+    if exit_code == Some(0) && !stdout.trim().is_empty() {
+        return Ok(stdout.trim().to_string());
+    }
+
+    let diag = if stderr.trim().is_empty() {
+        stdout.as_str()
+    } else {
+        stderr.as_str()
+    };
+    let classified = classify_cli_error(diag, exit_code, &display_name, &program);
+    Err((display_name, classified))
+}
+
+/// Execute a bounded, read-only headless CLI text completion in an isolated temp
+/// directory (never inside the user's Cabinet data directory).
+///
+/// If an explicit `model` override is rejected by the CLI (for example, a stale
+/// `defaultModel` from `providers.json`), automatically retries once without
+/// `--model` so the CLI uses its own configured default model.
+pub fn run_headless_cli_completion(
+    provider: &str,
+    model: Option<&str>,
+    prompt: &str,
+    timeout_secs: u64,
+) -> CoreResult<String> {
+    if !is_cli_provider_id(provider) {
+        return Err(CoreError::InvalidPath(format!(
+            "Unsupported CLI synthesis provider: {provider}"
+        )));
+    }
+    if !cli_binary_installed(provider) {
+        return Err(CoreError::NotFound(format!(
+            "CLI binary for provider '{provider}' is not installed on PATH"
+        )));
+    }
+
+    let clean_model = model
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("auto"));
+
+    match execute_cli_once(provider, clean_model, prompt, timeout_secs) {
+        Ok(out) => Ok(out),
+        Err((display_name, classified)) => {
+            // If a stored/requested model was rejected or timed out, retry once using the CLI's own default model
+            if clean_model.is_some()
+                && !matches!(classified.kind.as_str(), "auth_expired" | "cli_not_found")
+            {
+                if let Ok(out) = execute_cli_once(provider, None, prompt, timeout_secs) {
+                    return Ok(out);
+                }
+            }
+            Err(CoreError::Internal(format!(
+                "{display_name}: {}",
+                classified.hint
+            )))
+        }
     }
 }
 
@@ -466,6 +922,22 @@ impl AgentRunner {
             entry.info.completed_at = Some(Utc::now().to_rfc3339());
         }
         Ok(entry.info.clone())
+    }
+
+    pub fn cancel_by_conversation(&self, conversation_id: &str) -> usize {
+        let mut guard = self.runs.lock().unwrap();
+        let mut count = 0usize;
+        for entry in guard.values_mut() {
+            if entry.info.conversation_id == conversation_id && entry.info.status == "running" {
+                if let Some(tx) = entry.cancel_tx.take() {
+                    let _ = tx.send(());
+                }
+                entry.info.status = "cancelled".into();
+                entry.info.completed_at = Some(Utc::now().to_rfc3339());
+                count += 1;
+            }
+        }
+        count
     }
 
     pub fn start_run(&self, req: StartAgentRunRequest) -> CoreResult<AgentRunInfo> {
@@ -542,27 +1014,161 @@ impl AgentRunner {
         let timeout_secs = req.timeout_secs.unwrap_or(600).clamp(1, 3600);
         let run_id_bg = run_id.clone();
 
+        // Build a fallback invocation without `--model` / `-m` so if a saved
+        // settings file still references a retired model ID (e.g. an older
+        // Antigravity/Claude/Gemini slug), we automatically retry once using
+        // the CLI provider's own default model.
+        let fallback_invocation = if req
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some()
+        {
+            let mut no_model_req = req.clone();
+            no_model_req.model = None;
+            build_provider_invocation(&no_model_req).ok()
+        } else {
+            None
+        };
+
         tokio::spawn(async move {
-            let mut cmd = Command::new(&program);
-            cmd.args(&args)
-                .current_dir(&resolved_cwd)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                // Prevent nested-session deadlocks when invoking Claude Code from inside a session.
-                .env_remove("CLAUDECODE")
-                .env_remove("CLAUDE_CODE_ENTRYPOINT");
-            for (k, v) in env_overrides {
-                cmd.env(k, v);
+            async fn run_cli_once(
+                program: &str,
+                args: &[String],
+                resolved_cwd: &Path,
+                env_overrides: &HashMap<String, String>,
+                timeout_secs: u64,
+                cancel_rx: &mut oneshot::Receiver<()>,
+            ) -> Result<(Option<i32>, String, String, bool, bool), String> {
+                let mut cmd = Command::new(program);
+                cmd.args(args)
+                    .current_dir(resolved_cwd)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    // Prevent nested-session deadlocks when invoking Claude Code from inside a session.
+                    .env_remove("CLAUDECODE")
+                    .env_remove("CLAUDE_CODE_ENTRYPOINT");
+                if let Some(path_env) = augmented_path_env() {
+                    cmd.env("PATH", path_env);
+                }
+                for (k, v) in env_overrides {
+                    cmd.env(k, v);
+                }
+
+                let mut child = cmd
+                    .spawn()
+                    .map_err(|err| format!("spawn {program} failed: {err}"))?;
+
+                let mut stdout_pipe = child.stdout.take();
+                let mut stderr_pipe = child.stderr.take();
+
+                let stdout_task = tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    if let Some(mut pipe) = stdout_pipe.take() {
+                        let mut tmp = [0u8; 4096];
+                        while let Ok(n) = pipe.read(&mut tmp).await {
+                            if n == 0 {
+                                break;
+                            }
+                            if buf.len() < MAX_CAPTURE_BYTES {
+                                let take = (MAX_CAPTURE_BYTES - buf.len()).min(n);
+                                buf.extend_from_slice(&tmp[..take]);
+                            }
+                        }
+                    }
+                    String::from_utf8_lossy(&buf).into_owned()
+                });
+
+                let stderr_task = tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    if let Some(mut pipe) = stderr_pipe.take() {
+                        let mut tmp = [0u8; 4096];
+                        while let Ok(n) = pipe.read(&mut tmp).await {
+                            if n == 0 {
+                                break;
+                            }
+                            if buf.len() < MAX_CAPTURE_BYTES {
+                                let take = (MAX_CAPTURE_BYTES - buf.len()).min(n);
+                                buf.extend_from_slice(&tmp[..take]);
+                            }
+                        }
+                    }
+                    String::from_utf8_lossy(&buf).into_owned()
+                });
+
+                let mut cancelled = false;
+                let mut timed_out = false;
+                let exit_status = tokio::select! {
+                    res = child.wait() => res.ok(),
+                    _ = &mut *cancel_rx => {
+                        cancelled = true;
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                        None
+                    }
+                    _ = tokio::time::sleep(Duration::from_secs(timeout_secs)) => {
+                        timed_out = true;
+                        let _ = child.kill().await;
+                        let _ = child.wait().await;
+                        None
+                    }
+                };
+
+                let stdout_text = stdout_task.await.unwrap_or_default();
+                let stderr_text = stderr_task.await.unwrap_or_default();
+                let exit_code = exit_status.and_then(|s| s.code());
+                Ok((exit_code, stdout_text, stderr_text, cancelled, timed_out))
             }
 
-            let spawn_res = cmd.spawn();
-            let mut child = match spawn_res {
-                Ok(c) => c,
-                Err(err) => {
-                    let stderr_str = format!("spawn {program} failed: {err}");
-                    let cls =
-                        classify_cli_error(&stderr_str, None, &provider_display, &program);
+            let mut cancel_rx = cancel_rx;
+            let mut active_program = program;
+            let mut active_args = args;
+            let mut active_display = provider_display;
+
+            let mut attempt_res = run_cli_once(
+                &active_program,
+                &active_args,
+                &resolved_cwd,
+                &env_overrides,
+                timeout_secs,
+                &mut cancel_rx,
+            )
+            .await;
+
+            // If the CLI rejected a stale/retired `--model`, retry once without `--model`.
+            if let Ok((exit_code, ref stdout_text, ref stderr_text, false, false)) = attempt_res {
+                if exit_code != Some(0) {
+                    let diag = if stderr_text.trim().is_empty() {
+                        stdout_text.as_str()
+                    } else {
+                        stderr_text.as_str()
+                    };
+                    let cls = classify_cli_error(diag, exit_code, &active_display, &active_program);
+                    if cls.kind == "model_unavailable" {
+                        if let Some((fb_prog, fb_args, fb_display)) = fallback_invocation {
+                            active_program = fb_prog;
+                            active_args = fb_args;
+                            active_display = fb_display;
+                            attempt_res = run_cli_once(
+                                &active_program,
+                                &active_args,
+                                &resolved_cwd,
+                                &env_overrides,
+                                timeout_secs,
+                                &mut cancel_rx,
+                            )
+                            .await;
+                        }
+                    }
+                }
+            }
+
+            let (exit_code, stdout_text, mut stderr_text, cancelled, timed_out) = match attempt_res {
+                Ok(v) => v,
+                Err(stderr_str) => {
+                    let cls = classify_cli_error(&stderr_str, None, &active_display, &active_program);
                     finalize_run_state(
                         &runs_map,
                         &events,
@@ -581,72 +1187,13 @@ impl AgentRunner {
                 }
             };
 
-            let mut stdout_pipe = child.stdout.take();
-            let mut stderr_pipe = child.stderr.take();
-
-            let stdout_task = tokio::spawn(async move {
-                let mut buf = Vec::new();
-                if let Some(mut pipe) = stdout_pipe.take() {
-                    let mut tmp = [0u8; 4096];
-                    while let Ok(n) = pipe.read(&mut tmp).await {
-                        if n == 0 {
-                            break;
-                        }
-                        if buf.len() < MAX_CAPTURE_BYTES {
-                            let take = (MAX_CAPTURE_BYTES - buf.len()).min(n);
-                            buf.extend_from_slice(&tmp[..take]);
-                        }
-                    }
-                }
-                String::from_utf8_lossy(&buf).into_owned()
-            });
-
-            let stderr_task = tokio::spawn(async move {
-                let mut buf = Vec::new();
-                if let Some(mut pipe) = stderr_pipe.take() {
-                    let mut tmp = [0u8; 4096];
-                    while let Ok(n) = pipe.read(&mut tmp).await {
-                        if n == 0 {
-                            break;
-                        }
-                        if buf.len() < MAX_CAPTURE_BYTES {
-                            let take = (MAX_CAPTURE_BYTES - buf.len()).min(n);
-                            buf.extend_from_slice(&tmp[..take]);
-                        }
-                    }
-                }
-                String::from_utf8_lossy(&buf).into_owned()
-            });
-
-            let mut cancelled = false;
-            let mut timed_out = false;
-            let exit_status = tokio::select! {
-                res = child.wait() => res.ok(),
-                _ = cancel_rx => {
-                    cancelled = true;
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
-                    None
-                }
-                _ = tokio::time::sleep(Duration::from_secs(timeout_secs)) => {
-                    timed_out = true;
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
-                    None
-                }
-            };
-
-            let stdout_text = stdout_task.await.unwrap_or_default();
-            let mut stderr_text = stderr_task.await.unwrap_or_default();
-            let exit_code = exit_status.and_then(|s| s.code());
-
             let (status, error_kind, error_hint) = if cancelled {
                 ("cancelled", None, None)
             } else if timed_out {
                 if stderr_text.is_empty() {
                     stderr_text = format!("timed out after {timeout_secs}s");
                 }
-                let cls = classify_cli_error(&stderr_text, None, &provider_display, &program);
+                let cls = classify_cli_error(&stderr_text, None, &active_display, &active_program);
                 ("failed", Some(cls.kind), Some(cls.hint))
             } else if exit_code == Some(0) {
                 ("completed", None, None)
@@ -656,7 +1203,7 @@ impl AgentRunner {
                 } else {
                     &stderr_text
                 };
-                let cls = classify_cli_error(diag, exit_code, &provider_display, &program);
+                let cls = classify_cli_error(diag, exit_code, &active_display, &active_program);
                 ("failed", Some(cls.kind), Some(cls.hint))
             };
 
@@ -702,14 +1249,35 @@ fn finalize_run_state(
         .find(|l| !l.trim().is_empty())
         .map(|l| l.trim().chars().take(160).collect::<String>());
 
-    if !trimmed_out.is_empty() {
+    let turn_content = if !trimmed_out.is_empty() {
+        Some(trimmed_out)
+    } else if status == "failed" {
+        let first_err_line = stderr
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(|l| l.chars().take(240).collect::<String>());
+        let msg = match (error_hint.as_deref(), first_err_line) {
+            (Some(hint), Some(detail)) if !hint.contains(&detail) => {
+                format!("{hint}\n\n`{detail}`")
+            }
+            (Some(hint), _) => hint.to_string(),
+            (None, Some(detail)) => detail,
+            (None, None) => "The agent run failed before producing a response.".to_string(),
+        };
+        Some(msg)
+    } else {
+        None
+    };
+
+    if let Some(content) = turn_content {
         let _ = append_conversation_turn(
             data_dir,
             conversation_id,
             AppendTurnRequest {
                 cabinet: cabinet.map(String::from),
                 role: "agent".into(),
-                content: trimmed_out,
+                content,
                 turn: None,
                 exit_code,
                 error: error_hint.clone(),
@@ -726,13 +1294,14 @@ fn finalize_run_state(
         conversation_id,
         UpdateConversationRequest {
             cabinet: cabinet.map(String::from),
-            title: None,
             status: Some(status.into()),
             summary,
             awaiting_input: Some(false),
             error_kind: error_kind.clone(),
             error_hint: error_hint.clone(),
+            clear_error: status != "failed",
             completed_at: Some(completed_at.clone()),
+            ..Default::default()
         },
     );
 
@@ -782,6 +1351,14 @@ mod tests {
             "claude",
         );
         assert_eq!(miss.kind, "cli_not_found");
+
+        let stale_model = classify_cli_error(
+            "error: invalid model selection (--model \"gemini-3.8-flash-high\" --effort \"\"): model gemini-3.8-flash-high is not recognized as a known model or custom model in settings",
+            Some(1),
+            "Antigravity CLI",
+            "agy",
+        );
+        assert_eq!(stale_model.kind, "model_unavailable");
     }
 
     #[tokio::test]
@@ -826,5 +1403,45 @@ mod tests {
         let conv = get_conversation(root, &final_info.conversation_id, Some("work")).unwrap();
         assert_eq!(conv.status.as_deref(), Some("completed"));
         assert!(conv.transcript.as_deref().unwrap_or("").contains("RUST_RUNNER_OUTPUT_OK"));
+    }
+
+    #[test]
+    fn build_provider_invocation_accepts_frontend_provider_aliases() {
+        for (alias, expected_display) in [
+            ("antigravity", "Antigravity CLI"),
+            ("antigravity-cli", "Antigravity CLI"),
+            ("agy", "Antigravity CLI"),
+            ("claude", "Claude Code"),
+            ("claude-code", "Claude Code"),
+            ("codex", "Codex CLI"),
+            ("codex-cli", "Codex CLI"),
+            ("gemini", "Gemini CLI"),
+            ("gemini-cli", "Gemini CLI"),
+            ("opencode", "OpenCode"),
+            ("opencode-cli", "OpenCode"),
+            ("cursor-cli", "Cursor CLI"),
+            ("copilot-cli", "Copilot CLI"),
+            ("grok-cli", "Grok CLI"),
+            ("pi", "Pi CLI"),
+        ] {
+            let req = StartAgentRunRequest {
+                provider: alias.into(),
+                agent: "editor".into(),
+                prompt: "Summarize this page".into(),
+                conversation_id: None,
+                cabinet: None,
+                model: None,
+                title: None,
+                trigger: None,
+                command: None,
+                args: Vec::new(),
+                env: HashMap::new(),
+                timeout_secs: None,
+            };
+            let (_prog, args, display) = build_provider_invocation(&req)
+                .unwrap_or_else(|e| panic!("alias {alias} should resolve: {e}"));
+            assert_eq!(display, expected_display);
+            assert!(args.iter().any(|a| a == "Summarize this page"));
+        }
     }
 }

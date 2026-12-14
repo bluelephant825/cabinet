@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { continueConversationRun } from "@/lib/agents/conversation-runner";
+import {
+  continueConversationRun,
+  formatBrowserContextBlock,
+  type BrowserContextPromptInput,
+} from "@/lib/agents/conversation-runner";
 import { readConversationMeta } from "@/lib/agents/conversation-store";
 import { normalizeRuntimeOverride } from "@/lib/agents/runtime-overrides";
 import { listDaemonSessions } from "@/lib/agents/daemon-client";
@@ -35,6 +39,7 @@ interface ContinueBody {
    */
   mentionedSkills?: string[];
   attachmentPaths?: string[];
+  browserContext?: BrowserContextPromptInput;
   cabinetPath?: string;
   providerId?: string;
   adapterType?: string;
@@ -127,8 +132,13 @@ export async function POST(
   // continueConversationRun takes model/effort as separate overrides (it
   // merges them into the per-turn adapterConfig). In terminal mode the
   // normalizer strips both — pass undefined so the PTY adapter uses defaults.
+  const browserFence =
+    body.browserContext && typeof body.browserContext.url === "string"
+      ? formatBrowserContextBlock(body.browserContext)
+      : "";
+
   void continueConversationRun(id, {
-    userMessage,
+    userMessage: browserFence ? `${userMessage}${browserFence}` : userMessage,
     mentionedPaths,
     mentionedSkills,
     attachmentPaths,

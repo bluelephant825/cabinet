@@ -70,6 +70,10 @@ pub struct ConversationSummary {
     pub created_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub done_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<String>,
     pub turn_count: usize,
 }
 
@@ -115,6 +119,14 @@ pub struct ConversationDetail {
     pub updated_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub done_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_hint: Option<String>,
     pub turn_count: usize,
     pub prompt: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -162,7 +174,7 @@ pub struct AppendTurnRequest {
     pub summary: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateConversationRequest {
     #[serde(default)]
@@ -180,7 +192,17 @@ pub struct UpdateConversationRequest {
     #[serde(default)]
     pub error_hint: Option<String>,
     #[serde(default)]
+    pub clear_error: bool,
+    #[serde(default)]
     pub completed_at: Option<String>,
+    #[serde(default)]
+    pub done_at: Option<String>,
+    #[serde(default)]
+    pub clear_done_at: bool,
+    #[serde(default)]
+    pub archived_at: Option<String>,
+    #[serde(default)]
+    pub clear_archived_at: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -410,6 +432,8 @@ pub fn list_conversations(
             cabinet: cab,
             created_at: get_s("createdAt").or_else(|| get_s("startedAt")),
             updated_at: get_s("updatedAt"),
+            done_at: get_s("doneAt"),
+            archived_at: get_s("archivedAt"),
             turn_count,
         });
     }
@@ -707,6 +731,10 @@ fn build_conversation_detail(data_dir: &Path, conv_dir: &Path) -> CoreResult<Con
         created_at,
         updated_at,
         completed_at,
+        done_at: get_s("doneAt"),
+        archived_at: get_s("archivedAt"),
+        error_kind: get_s("errorKind"),
+        error_hint: get_s("errorHint"),
         turn_count,
         prompt,
         transcript,
@@ -860,6 +888,14 @@ pub fn append_conversation_turn(
             meta_obj.insert("completedAt".into(), JsonValue::String(now));
             meta_obj.insert("awaitingInput".into(), JsonValue::Bool(false));
         }
+        if status == "running" {
+            meta_obj.remove("doneAt");
+            meta_obj.remove("errorKind");
+            meta_obj.remove("errorHint");
+        } else if status != "failed" {
+            meta_obj.remove("errorKind");
+            meta_obj.remove("errorHint");
+        }
         meta_obj.insert("status".into(), JsonValue::String(status));
     }
     if let Some(summary) = req.summary {
@@ -905,6 +941,11 @@ pub fn update_conversation_meta(
         {
             meta_obj.insert("completedAt".into(), JsonValue::String(now));
         }
+        // Clear any previous error badge when transitioning out of failed state.
+        if status != "failed" && req.error_kind.is_none() {
+            meta_obj.remove("errorKind");
+            meta_obj.remove("errorHint");
+        }
         meta_obj.insert("status".into(), JsonValue::String(status));
     }
     if let Some(summary) = req.summary {
@@ -912,6 +953,10 @@ pub fn update_conversation_meta(
     }
     if let Some(awaiting) = req.awaiting_input {
         meta_obj.insert("awaitingInput".into(), JsonValue::Bool(awaiting));
+    }
+    if req.clear_error {
+        meta_obj.remove("errorKind");
+        meta_obj.remove("errorHint");
     }
     if let Some(kind) = req.error_kind {
         meta_obj.insert("errorKind".into(), JsonValue::String(kind));
@@ -921,6 +966,16 @@ pub fn update_conversation_meta(
     }
     if let Some(completed) = req.completed_at {
         meta_obj.insert("completedAt".into(), JsonValue::String(completed));
+    }
+    if req.clear_done_at {
+        meta_obj.remove("doneAt");
+    } else if let Some(done) = req.done_at {
+        meta_obj.insert("doneAt".into(), JsonValue::String(done));
+    }
+    if req.clear_archived_at {
+        meta_obj.remove("archivedAt");
+    } else if let Some(archived) = req.archived_at {
+        meta_obj.insert("archivedAt".into(), JsonValue::String(archived));
     }
 
     let meta_json = serde_json::to_string_pretty(&JsonValue::Object(meta_obj))
@@ -1131,12 +1186,8 @@ mod tests {
             UpdateConversationRequest {
                 cabinet: None,
                 title: Some("Phase 5A Plan (Done)".into()),
-                status: None,
-                summary: None,
                 awaiting_input: Some(false),
-                error_kind: None,
-                error_hint: None,
-                completed_at: None,
+                ..Default::default()
             },
         )
         .unwrap();

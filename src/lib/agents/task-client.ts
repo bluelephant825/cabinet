@@ -5,6 +5,7 @@ import type {
   UpdateTaskInput,
 } from "@/types/tasks";
 import type {
+  BrowserTabPromptContext,
   ConversationDetail,
   ConversationMeta,
   ConversationRuntimeOverride,
@@ -64,6 +65,7 @@ export async function postTurn(
     mentionedPaths?: string[];
     mentionedSkills?: string[];
     attachmentPaths?: string[];
+    browserContext?: BrowserTabPromptContext;
     runtime?: ConversationRuntimeOverride;
   },
   cabinetPath?: string
@@ -92,6 +94,7 @@ export async function postTurn(
           mentionedPaths: input.mentionedPaths,
           mentionedSkills: input.mentionedSkills,
           attachmentPaths: input.attachmentPaths,
+          browserContext: input.browserContext,
           providerId: runtime.providerId,
           adapterType: runtime.adapterType,
           model: runtime.model,

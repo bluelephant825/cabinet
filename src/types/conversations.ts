@@ -1,7 +1,16 @@
 import type { DispatchedAction, PendingAction } from "./actions";
 
 export type ConversationTrigger = "manual" | "job" | "heartbeat" | "agent" | "telegram" | "channel";
-export type ConversationSource = "manual" | "editor";
+export type ConversationSource = "manual" | "editor" | "browser";
+
+export interface BrowserTabPromptContext {
+  tabId?: string;
+  url: string;
+  title: string;
+  text: string;
+  selection?: string;
+  metaDescription?: string;
+}
 
 export type ConversationStatus =
   | "idle"
@@ -226,6 +235,8 @@ export interface CreateConversationRequest extends ConversationRuntimeOverride {
   stagingClientUuid?: string;
   cabinetPath?: string;
   pagePath?: string;
+  /** Extracted content from the active browser tab when chatting from browse mode. */
+  browserContext?: BrowserTabPromptContext;
   /** When true, creates the conversation with status "idle" without running it. */
   draftOnly?: boolean;
   /**

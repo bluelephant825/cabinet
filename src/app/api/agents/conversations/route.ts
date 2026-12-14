@@ -124,6 +124,34 @@ export async function POST(req: NextRequest) {
       typeof body.locale === "string" && (body.locale === "en" || body.locale === "he")
         ? body.locale
         : undefined;
+    const rawBrowserCtx =
+      body.browserContext && typeof body.browserContext === "object"
+        ? (body.browserContext as Record<string, unknown>)
+        : null;
+    const browserContext =
+      rawBrowserCtx && typeof rawBrowserCtx.url === "string" && rawBrowserCtx.url.trim()
+        ? {
+            tabId: typeof rawBrowserCtx.tabId === "string" ? rawBrowserCtx.tabId : undefined,
+            url: rawBrowserCtx.url.trim().slice(0, 2048),
+            title:
+              typeof rawBrowserCtx.title === "string"
+                ? rawBrowserCtx.title.trim().slice(0, 512)
+                : "",
+            text:
+              typeof rawBrowserCtx.text === "string"
+                ? rawBrowserCtx.text.slice(0, 65536)
+                : "",
+            selection:
+              typeof rawBrowserCtx.selection === "string" && rawBrowserCtx.selection.trim()
+                ? rawBrowserCtx.selection.trim().slice(0, 8192)
+                : undefined,
+            metaDescription:
+              typeof rawBrowserCtx.metaDescription === "string" &&
+              rawBrowserCtx.metaDescription.trim()
+                ? rawBrowserCtx.metaDescription.trim().slice(0, 1024)
+                : undefined,
+          }
+        : undefined;
     if (!userMessage) {
       return NextResponse.json(
         { error: "userMessage is required" },
@@ -188,6 +216,7 @@ export async function POST(req: NextRequest) {
             mentionedSkills,
             cabinetPath,
             locale,
+            browserContext,
           });
 
     const conversationCabinetPath =

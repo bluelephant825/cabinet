@@ -6,13 +6,11 @@ import { useTreeStore } from "@/stores/tree-store";
 import {
   Settings,
   CheckCircle,
-  XCircle,
   RefreshCw,
   Asterisk,
   Blocks,
   Bell,
   Cpu,
-  Stethoscope,
   Save,
   Loader2,
   CloudDownload,
@@ -101,6 +99,7 @@ import { WikiSection } from "@/components/settings/wiki-section";
 import { InboxSection } from "@/components/settings/inbox-section";
 import { RssSection } from "@/components/settings/rss-section";
 import { DiagnosticsSection } from "@/components/settings/diagnostics-section";
+import { AiManagerSection } from "@/components/settings/ai-manager/ai-manager-section";
 import { version as pkgVersion } from "../../../package.json";
 import releaseJson from "../../../cabinet-release.json";
 import {
@@ -424,10 +423,11 @@ export function SettingsPage() {
   const [dataDirBrowsing, setDataDirBrowsing] = useState(false);
   const [dataDirSaving, setDataDirSaving] = useState(false);
   const [dataDirRestartNeeded, setDataDirRestartNeeded] = useState(false);
-  const initialTab = (() => {
-    const slug = useAppStore.getState().section.slug as Tab | undefined;
-    return slug && VALID_TABS.includes(slug) ? slug : "profile";
-  })();
+  const normalizeTabSlug = (slug?: string): Tab | undefined => {
+    if (slug === "ai-manager") return "providers";
+    return slug && VALID_TABS.includes(slug as Tab) ? (slug as Tab) : undefined;
+  };
+  const initialTab = normalizeTabSlug(useAppStore.getState().section.slug) ?? "profile";
   const [tab, setTabState] = useState<Tab>(initialTab);
   const initializedRef = useRef(false);
 
@@ -450,9 +450,9 @@ export function SettingsPage() {
     }
     const unsub = useAppStore.subscribe((state, prev) => {
       if (state.section.type === "settings" && state.section.slug !== prev.section.slug) {
-        const slug = state.section.slug as Tab | undefined;
-        if (slug && VALID_TABS.includes(slug)) {
-          setTabState(slug);
+        const normalized = normalizeTabSlug(state.section.slug);
+        if (normalized) {
+          setTabState(normalized);
         }
       }
     });
@@ -1870,155 +1870,136 @@ export function SettingsPage() {
             <p className="text-[13px] text-muted-foreground">{t("settings:updates.checking")}</p>
           )}
 
-          {/* Providers Tab */}
+          {/* AI Manager Tab (backwards-compatible `#/settings/providers` + `#/settings/ai-manager`) */}
           {tab === "providers" && (
             <>
               {/* Cloud: one-click Connect-Claude (setup-token) — inert on desktop/self-host. */}
               <ConnectClaudeCard />
-              <div>
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-[14px] font-semibold">{t("settings:providers.title")}</h3>
-                  <a
-                    href="/providers-demo"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1.5 text-[11px] font-medium text-foreground transition-colors hover:bg-muted"
-                  >
-                    <Stethoscope className="h-3 w-3" />
-                    {t("settings:providers.troubleshoot")}
-                  </a>
-                </div>
-                <p className="text-xs text-muted-foreground mb-4">
-                  {t("settings:providers.subtitle")}
-                </p>
+              <AiManagerSection
+                defaultRuntimeSlot={
+                  loading ? (
+                    <p className="text-[13px] text-muted-foreground">{t("settings:common.loading")}</p>
+                  ) : (
+                    <div className="space-y-2">
+                      <label className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                        {t("settings:providers.defaultRuntime")}
+                      </label>
+                      <RuntimeMatrixPicker
+                        providers={providers}
+                        value={{
+                          providerId: defaultProvider || null,
+                          model: defaultModel || null,
+                          effort: defaultEffort || null,
+                        }}
+                        includeUnavailable
+                        emptyText={t("settings:providers.emptyMatrix")}
+                        onChange={({ providerId, model, effort }) => {
+                          if (savingProviders) return;
+                          const disabledIds = providers
+                            .filter((p) => !p.enabled && p.id !== providerId)
+                            .map((p) => p.id);
+                          setDefaultProvider(providerId);
+                          if (typeof model === "string") setDefaultModel(model);
+                          if (typeof effort === "string") setDefaultEffort(effort);
+                          void saveProviderSettings(providerId, disabledIds, [], {
+                            defaultModel: typeof model === "string" ? model : undefined,
+                            defaultEffort: typeof effort === "string" ? effort : undefined,
+                          });
+                        }}
+                      />
+                      <p className="text-[11px] text-muted-foreground">
+                        {t("settings:providers.defaultRuntimeHint")}
+                      </p>
+                    </div>
+                  )
+                }
+                agentRuntimeSlot={
+                  !loading && agents.length > 0 ? (
+                    <div className="rounded-xl border border-border bg-card p-3 space-y-2">
+                      <label className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                        Agent Runtime
+                      </label>
+                      <div className="space-y-2">
+                        {agents.map((agent) => {
+                          const availableProviders = providers.filter((p) => p.enabled && p.available && p.authenticated);
+                          const selectedModel = agent.model || "";
+                          const selectedProviderId = agent.provider || defaultProvider;
+                          const selectedValue = selectedModel ? `${selectedProviderId}::${selectedModel}` : "";
 
-                {loading ? (
-                  <p className="text-[13px] text-muted-foreground">{t("settings:common.loading")}</p>
-                ) : (
-                  <div className="space-y-3">
-                    <div>
-                      <div className="mb-6 space-y-2">
-                        <label className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                          {t("settings:providers.defaultRuntime")}
-                        </label>
-                        <RuntimeMatrixPicker
-                          providers={providers}
-                          value={{
-                            providerId: defaultProvider || null,
-                            model: defaultModel || null,
-                            effort: defaultEffort || null,
-                          }}
-                          includeUnavailable
-                          emptyText={t("settings:providers.emptyMatrix")}
-                          onChange={({ providerId, model, effort }) => {
-                            if (savingProviders) return;
-                            const disabledIds = providers
-                              .filter((p) => !p.enabled && p.id !== providerId)
-                              .map((p) => p.id);
-                            setDefaultProvider(providerId);
-                            if (typeof model === "string") setDefaultModel(model);
-                            if (typeof effort === "string") setDefaultEffort(effort);
-                            void saveProviderSettings(providerId, disabledIds, [], {
-                              defaultModel: typeof model === "string" ? model : undefined,
-                              defaultEffort: typeof effort === "string" ? effort : undefined,
-                            });
-                          }}
-                        />
-                        <p className="text-[11px] text-muted-foreground">
-                          {t("settings:providers.defaultRuntimeHint")}
-                        </p>
+                          return (
+                            <div key={agent.slug} className="flex items-center justify-between gap-3 bg-muted/30 border border-border/50 rounded-md p-2">
+                              <div className="flex items-center gap-2">
+                                <span className="text-base">{agent.emoji}</span>
+                                <span className="text-[12px] font-medium">{agent.name}</span>
+                              </div>
+                              <select
+                                className="bg-background border border-border rounded text-[11px] px-2 py-1 outline-none focus:border-primary/50 max-w-50 truncate"
+                                value={selectedValue}
+                                onChange={async (e) => {
+                                  const val = e.target.value;
+                                  let newProviderId = defaultProvider || agent.provider;
+                                  let newModelId = "";
+
+                                  if (val) {
+                                    const [pId, ...mParts] = val.split("::");
+                                    newProviderId = pId;
+                                    newModelId = mParts.join("::");
+                                  }
+
+                                  setAgents((prev) => prev.map((a) => a.slug === agent.slug ? { ...a, provider: newProviderId, model: newModelId } : a));
+                                  try {
+                                    await fetch("/api/agents/personas", {
+                                      method: "POST",
+                                      headers: { "Content-Type": "application/json" },
+                                      body: JSON.stringify({
+                                        slug: agent.slug,
+                                        provider: newProviderId,
+                                        model: newModelId,
+                                        ...(val ? {} : { effort: "" }),
+                                      }),
+                                    });
+                                  } catch {
+                                    // Ignore
+                                  }
+                                }}
+                              >
+                                <option value="">Default</option>
+                                {availableProviders.map((p) => {
+                                  const displayModels = p.dynamicModels && dynamicModelsMap[p.id] ? dynamicModelsMap[p.id] : (p.models || []);
+                                  if (displayModels.length === 0) return null;
+
+                                  return (
+                                    <optgroup key={p.id} label={p.name}>
+                                      {displayModels.map((m) => (
+                                        <option key={`${p.id}::${m.id}`} value={`${p.id}::${m.id}`}>
+                                          {m.name || m.id}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  );
+                                })}
+                                {selectedValue && !availableProviders.some(p => {
+                                  const checkModels = p.dynamicModels && dynamicModelsMap[p.id] ? dynamicModelsMap[p.id] : (p.models || []);
+                                  return p.id === selectedProviderId && checkModels.some(m => m.id === selectedModel);
+                                }) && (
+                                  <option value={selectedValue}>{selectedProviderId} - {selectedModel}</option>
+                                )}
+                              </select>
+                            </div>
+                          );
+                        })}
                       </div>
-
-                      {agents.length > 0 && (
-                        <div className="mb-3 rounded-lg border border-border bg-card p-3 space-y-2">
-                          <label className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                            Agent Runtime
-                          </label>
-                          <div className="space-y-2">
-                            {agents.map((agent) => {
-                              const availableProviders = providers.filter((p) => p.enabled && p.available && p.authenticated);
-                              const selectedModel = agent.model || "";
-                              const selectedProviderId = agent.provider || defaultProvider;
-                              const selectedValue = selectedModel ? `${selectedProviderId}::${selectedModel}` : "";
-                              
-                              return (
-                                <div key={agent.slug} className="flex items-center justify-between gap-3 bg-muted/30 border border-border/50 rounded-md p-2">
-                                  <div className="flex items-center gap-2">
-                                    <span className="text-base">{agent.emoji}</span>
-                                    <span className="text-[12px] font-medium">{agent.name}</span>
-                                  </div>
-                                  <select
-                                    className="bg-background border border-border rounded text-[11px] px-2 py-1 outline-none focus:border-primary/50 max-w-50 truncate"
-                                    value={selectedValue}
-                                    onChange={async (e) => {
-                                      const val = e.target.value;
-                                      // "Default" aligns the agent with the global default
-                                      // runtime: provider follows the default provider and
-                                      // model/effort are cleared so they resolve to the
-                                      // default runtime model at use time.
-                                      let newProviderId = defaultProvider || agent.provider;
-                                      let newModelId = "";
-                                      
-                                      if (val) {
-                                        const [pId, ...mParts] = val.split("::");
-                                        newProviderId = pId;
-                                        newModelId = mParts.join("::");
-                                      }
-                                      
-                                      setAgents((prev) => prev.map((a) => a.slug === agent.slug ? { ...a, provider: newProviderId, model: newModelId } : a));
-                                      try {
-                                        await fetch("/api/agents/personas", {
-                                          method: "POST",
-                                          headers: { "Content-Type": "application/json" },
-                                          // Send "" (not undefined — JSON.stringify drops
-                                          // undefined keys, leaving the server's partial
-                                          // merge to keep the stale model). "Default" also
-                                          // clears effort.
-                                          body: JSON.stringify({
-                                            slug: agent.slug,
-                                            provider: newProviderId,
-                                            model: newModelId,
-                                            ...(val ? {} : { effort: "" }),
-                                          }),
-                                        });
-                                      } catch {
-                                        // Ignore
-                                      }
-                                    }}
-                                  >
-                                    <option value="">Default</option>
-                                    {availableProviders.map((p) => {
-                                      const displayModels = p.dynamicModels && dynamicModelsMap[p.id] ? dynamicModelsMap[p.id] : (p.models || []);
-                                      if (displayModels.length === 0) return null;
-                                      
-                                      return (
-                                        <optgroup key={p.id} label={p.name}>
-                                          {displayModels.map((m) => (
-                                            <option key={`${p.id}::${m.id}`} value={`${p.id}::${m.id}`}>
-                                              {m.name || m.id}
-                                            </option>
-                                          ))}
-                                        </optgroup>
-                                      );
-                                    })}
-                                    {/* Keep selected model even if not in list (for dynamic models before hydration) */}
-                                    {selectedValue && !availableProviders.some(p => {
-                                      const checkModels = p.dynamicModels && dynamicModelsMap[p.id] ? dynamicModelsMap[p.id] : (p.models || []);
-                                      return p.id === selectedProviderId && checkModels.some(m => m.id === selectedModel);
-                                    }) && (
-                                      <option value={selectedValue}>{selectedProviderId} - {selectedModel}</option>
-                                    )}
-                                  </select>
-                                </div>
-                              );
-                            })}
-                          </div>
-                          <p className="text-[11px] text-muted-foreground">
-                            Configure specific models for each agent. &ldquo;Default&rdquo; uses the global default runtime.
-                          </p>
-                        </div>
-                      )}
-
+                      <p className="text-[11px] text-muted-foreground">
+                        Configure specific models for each agent. &ldquo;Default&rdquo; uses the global default runtime.
+                      </p>
+                    </div>
+                  ) : null
+                }
+                cliAgentsSlot={
+                  loading ? (
+                    <p className="text-[13px] text-muted-foreground">{t("settings:common.loading")}</p>
+                  ) : (
+                    <div>
                       <h4 className="text-xs font-medium text-muted-foreground mb-2 uppercase tracking-wide">
                         {t("settings:providers.cliAgents")}
                       </h4>
@@ -2039,13 +2020,10 @@ export function SettingsPage() {
                             return (
                               <div
                                 key={provider.id}
-                                className="bg-card rounded-xl p-3 space-y-2"
+                                className="bg-card border border-border rounded-xl p-3 space-y-2"
                               >
                                 <div className="flex items-center justify-between">
                                   <div className="flex items-center gap-3">
-                                    {/* Plain logo on light themes; on dark themes a
-                                        borderless light tile so monochrome marks stay
-                                        legible. + status dot. */}
                                     <div className="relative shrink-0">
                                       <div className="flex items-center justify-center rounded-lg dark:bg-white dark:p-1.5">
                                         <ProviderGlyph icon={provider.icon} asset={provider.iconAsset} className="h-7 w-7" />
@@ -2068,11 +2046,6 @@ export function SettingsPage() {
                                     </div>
                                   </div>
                                   <div className="flex items-center gap-2">
-                                    {/* Seamless in-app setup (install / log in / verify) —
-                                        the guided popup. Always available so a "ready"
-                                        provider that's actually misbehaving can be
-                                        re-run; prominent when not ready, quiet when it is.
-                                        Guide stays as the manual copy-paste fallback. */}
                                     <button
                                       onClick={() => useAppStore.getState().openProviderSetup(provider.id)}
                                       className={cn(
@@ -2161,7 +2134,6 @@ export function SettingsPage() {
                                   </div>
                                 </div>
 
-                                {/* Expandable setup guide */}
                                 {setupSteps.length > 0 && (() => {
                                   const state = verifyState[provider.id] || { phase: "idle" };
                                   const result = state.phase === "done" ? state.result : null;
@@ -2269,7 +2241,6 @@ export function SettingsPage() {
                           })}
                       </div>
 
-                      {/* Re-check button */}
                       <button
                         onClick={() => void refresh()}
                         disabled={loading}
@@ -2279,36 +2250,9 @@ export function SettingsPage() {
                         Re-check providers
                       </button>
                     </div>
-
-                    <div>
-                      <h4 className="text-xs font-medium text-muted-foreground mb-2 uppercase tracking-wide">
-                        API Agents
-                      </h4>
-                      <div className="space-y-2">
-                        {[
-                          { name: "Anthropic API", env: "ANTHROPIC_API_KEY", status: "Coming soon" },
-                          { name: "OpenAI API", env: "OPENAI_API_KEY", status: "Coming soon" },
-                          { name: "Google AI API", env: "GOOGLE_AI_API_KEY", status: "Coming soon" },
-                        ].map((p) => (
-                          <div
-                            key={p.name}
-                            className="flex items-center justify-between bg-card rounded-xl p-3 opacity-50"
-                          >
-                            <div className="flex items-center gap-3">
-                              <XCircle className="h-4 w-4 text-muted-foreground" />
-                              <div>
-                                <p className="text-[13px] font-medium">{p.name}</p>
-                                <p className="text-[11px] text-muted-foreground">{p.status}</p>
-                              </div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-
+                  )
+                }
+              />
             </>
           )}
 

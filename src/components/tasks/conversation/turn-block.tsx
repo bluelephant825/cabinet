@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { ChevronRight, Pause, Asterisk, User } from "lucide-react";
+import { ChevronDown, ChevronRight, Globe, Pause, Asterisk, User } from "lucide-react";
 import {
   resolveArtifactTreePath,
   isExternalArtifactPath,
@@ -199,6 +199,105 @@ function collectArtifactPaths(turn: Turn): string[] {
   return [...seen];
 }
 
+interface ActiveBrowserTabBlock {
+  url: string;
+  title: string;
+  body: string;
+}
+
+const ACTIVE_BROWSER_TAB_RE =
+  /<active_browser_tab\b([^>]*)>([\s\S]*?)<\/active_browser_tab>/gi;
+
+function extractXmlAttr(attrs: string, name: string): string {
+  const re = new RegExp(`\\b${name}="([^"]*)"`, "i");
+  const match = attrs.match(re);
+  return match ? match[1] : "";
+}
+
+function splitActiveBrowserTabContext(content: string): {
+  prompt: string;
+  tabs: ActiveBrowserTabBlock[];
+} {
+  const tabs: ActiveBrowserTabBlock[] = [];
+  const prompt = content
+    .replace(ACTIVE_BROWSER_TAB_RE, (_full, attrs: string, body: string) => {
+      tabs.push({
+        url: extractXmlAttr(attrs, "url"),
+        title: extractXmlAttr(attrs, "title"),
+        body: body.trim(),
+      });
+      return "";
+    })
+    .trim();
+  return { prompt, tabs };
+}
+
+function ActiveBrowserTabContextPill({ tab }: { tab: ActiveBrowserTabBlock }) {
+  const [expanded, setExpanded] = useState(false);
+  let fallbackHost = tab.url;
+  try {
+    if (tab.url) fallbackHost = new URL(tab.url).hostname;
+  } catch {
+    // keep raw url
+  }
+  const label = tab.title.trim() || fallbackHost || "Active browser tab";
+
+  return (
+    <div className="mt-2 rounded-lg border border-border/70 bg-muted/35 text-xs text-muted-foreground">
+      <button
+        type="button"
+        onClick={() => setExpanded((prev) => !prev)}
+        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left transition-colors hover:text-foreground"
+        title={tab.url || label}
+      >
+        <Globe className="size-3.5 shrink-0 text-muted-foreground/80" />
+        <span className="min-w-0 flex-1 truncate font-medium text-foreground/80">
+          {label}
+        </span>
+        <span className="shrink-0 text-[11px] text-muted-foreground">
+          {expanded ? "Hide context" : "Page context"}
+        </span>
+        {expanded ? (
+          <ChevronDown className="size-3.5 shrink-0" />
+        ) : (
+          <ChevronRight className="size-3.5 shrink-0" />
+        )}
+      </button>
+      {expanded ? (
+        <div className="border-t border-border/60 px-2.5 py-2 space-y-1.5">
+          {tab.url ? (
+            <div className="truncate font-mono text-[11px] text-muted-foreground/90">
+              {tab.url}
+            </div>
+          ) : null}
+          {tab.body ? (
+            <pre className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words font-sans text-[12px] leading-relaxed text-foreground/80">
+              {tab.body}
+            </pre>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function UserTurnContent({ content }: { content: string }) {
+  const { prompt, tabs } = splitActiveBrowserTabContext(content);
+  return (
+    <>
+      {prompt ? (
+        <Markdown
+          content={prompt}
+          className="text-[14.5px] leading-[1.65] tracking-[-0.005em] text-foreground/95"
+        />
+      ) : null}
+      {tabs.map((tab, idx) => (
+        <ActiveBrowserTabContextPill key={`${tab.url}-${idx}`} tab={tab} />
+      ))}
+    </>
+  );
+}
+
 export function TurnBlock({
   turn,
   agent,
@@ -274,10 +373,7 @@ export function TurnBlock({
       </div>
 
       {isUser ? (
-        <Markdown
-          content={turn.content}
-          className="text-[14.5px] leading-[1.65] tracking-[-0.005em] text-foreground/95"
-        />
+        <UserTurnContent content={turn.content} />
       ) : turn.content.trim() ? (
         <ConversationContentViewer text={turn.content} />
       ) : null}

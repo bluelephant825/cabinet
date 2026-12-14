@@ -11,20 +11,19 @@ import {
 // not signed in). Captured from `agy models` on 1.2.2. Effort is baked into
 // the slug (-high/-medium/-low), so no separate effortLevels list.
 const ANTIGRAVITY_FALLBACK_MODELS = [
-  { id: "gemini-3.8-flash-high", name: "Gemini 3.8 Flash (High)" },
-  { id: "gemini-3.8-flash-medium", name: "Gemini 3.8 Flash (Medium)" },
-  { id: "gemini-3.8-flash-low", name: "Gemini 3.8 Flash (Low)" },
-  { id: "gemini-3.7-flash-high", name: "Gemini 3.7 Flash (High)" },
-  { id: "gemini-3.7-flash-medium", name: "Gemini 3.7 Flash (Medium)" },
-  { id: "gemini-3.7-flash-low", name: "Gemini 3.7 Flash (Low)" },
-  { id: "gemini-3.6-flash-high", name: "Gemini 3.6 Flash (High)" },
-  { id: "gemini-3.6-flash-medium", name: "Gemini 3.6 Flash (Medium)" },
-  { id: "gemini-3.6-flash-low", name: "Gemini 3.6 Flash (Low)" },
-  { id: "gemini-3.1-pro-high", name: "Gemini 3.1 Pro (High)" },
-  { id: "gemini-3.1-pro-low", name: "Gemini 3.1 Pro (Low)" },
-  { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6 (Thinking)" },
-  { id: "claude-opus-4-6-thinking", name: "Claude Opus 4.6 (Thinking)" },
-  { id: "gpt-oss-120b-medium", name: "GPT-OSS 120B (Medium)" },
+  { id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+  { id: "gemini-4-neon-xhigh", name: "Gemini 4 Neon (XHigh)" },
+  { id: "gemini-4-neon-medium", name: "Gemini 4 Neon (Medium)" },
+  { id: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)" },
+  { id: "gemini-4-carbon-high", name: "Gemini 4 Carbon (High)" },
+  { id: "gemini-4-carbon-medium", name: "Gemini 4 Carbon (Medium)" },
+  { id: "gemini-4-carbon-low", name: "Gemini 4 Carbon (Low)" },
+  { id: "gemini-4-hydrogen-high", name: "Gemini 4 Hydrogen (High)" },
+  { id: "gemini-4-hydrogen-medium", name: "Gemini 4 Hydrogen (Medium)" },
+  { id: "claude-sonnet-5-5-high", name: "Claude Sonnet 5.5 (High)" },
+  { id: "claude-sonnet-5-5-medium", name: "Claude Sonnet 5.5 (Medium)" },
+  { id: "claude-opus-5-5-high", name: "Claude Opus 5.5 (High)" },
+  { id: "claude-opus-5-5-medium", name: "Claude Opus 5.5 (Medium)" },
 ] as const;
 
 function fileExists(filePath: string | undefined): boolean {
