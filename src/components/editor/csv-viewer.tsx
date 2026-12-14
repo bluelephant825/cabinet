@@ -1,12 +1,15 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useMemo } from "react";
 import { Code2, Save, Download, Sparkles } from "lucide-react";
 import { ViewerToolbar } from "@/components/layout/viewer-toolbar";
 import { ViewerLayout } from "@/components/layout/viewer-layout";
 import { ToolbarButton } from "@/components/layout/toolbar-button";
 import { useLocale } from "@/i18n/use-locale";
-import { parseCsv, rowsToCsv } from "@/lib/csv/parse";
+import { useStore } from "zustand";
+import { csvAssetUrl } from "@/lib/csv/document";
+import { getCsvDocument } from "@/stores/csv-documents";
+import { useCabinetsStore } from "@/stores/cabinets-store";
 import { useAnalysisStore } from "@/stores/analysis-store";
 
 interface CsvViewerProps {
@@ -17,87 +20,26 @@ interface CsvViewerProps {
 export function CsvViewer({ path }: CsvViewerProps) {
   const { t } = useLocale();
   const openWithDataset = useAnalysisStore((s) => s.openWithDataset);
-  const [rows, setRows] = useState<string[][]>([]);
-  const [rawText, setRawText] = useState("");
-  const [sourceMode, setSourceMode] = useState(false);
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const cabinet = useCabinetsStore((state) => state.activeCabinet);
+  const cabinetLoaded = useCabinetsStore((state) => state.loaded);
+  const document = useMemo(() => getCsvDocument(path, cabinet), [path, cabinet]);
+  const { rows, rawText, sourceMode, dirty, saveStatus, loadStatus,
+    updateCell, updateSource, addRow, addColumn, deleteRow, toggleSource, save: handleSave } = useStore(document);
   const [editCell, setEditCell] = useState<{ r: number; c: number } | null>(null);
-
-  const csvUrl = `/api/assets/${path}`;
+  const saving = saveStatus === "saving";
+  const ready = cabinetLoaded && loadStatus === "ready";
+  const csvUrl = csvAssetUrl(path);
 
   useEffect(() => {
-    fetch(csvUrl)
-      .then((r) => r.text())
-      .then((text) => {
-        setRawText(text);
-        setRows(parseCsv(text));
-        setDirty(false);
+    if (!cabinetLoaded) {
+      void useCabinetsStore.getState().load().then(() => {
+        if (!useCabinetsStore.getState().loaded) document.setState({ loadStatus: "error" });
       });
-  }, [csvUrl]);
-
-  const updateCell = useCallback(
-    (r: number, c: number, value: string) => {
-      setRows((prev) => {
-        const next = prev.map((row) => [...row]);
-        // Ensure row and column exist
-        while (next.length <= r) next.push([]);
-        while (next[r].length <= c) next[r].push("");
-        next[r][c] = value;
-        return next;
-      });
-      setDirty(true);
-    },
-    []
-  );
-
-  const addRow = () => {
-    const cols = rows[0]?.length || 1;
-    setRows((prev) => [...prev, new Array(cols).fill("")]);
-    setDirty(true);
-  };
-
-  const addColumn = () => {
-    setRows((prev) => prev.map((row) => [...row, ""]));
-    setDirty(true);
-  };
-
-  const deleteRow = (r: number) => {
-    setRows((prev) => prev.filter((_, i) => i !== r));
-    setDirty(true);
-  };
-
-  const handleSave = async () => {
-    setSaving(true);
-    const csv = sourceMode ? rawText : rowsToCsv(rows);
-    try {
-      await fetch(`/api/assets/${path}`, {
-        method: "PUT",
-        headers: { "Content-Type": "text/plain" },
-        body: csv,
-      });
-      if (!sourceMode) {
-        setRawText(csv);
-      } else {
-        setRows(parseCsv(rawText));
-      }
-      setDirty(false);
-    } catch (e) {
-      console.error("Failed to save CSV:", e);
+      return;
     }
-    setSaving(false);
-  };
-
-  const toggleSource = () => {
-    if (sourceMode) {
-      // Switching back to table — parse the raw text
-      setRows(parseCsv(rawText));
-    } else {
-      // Switching to source — serialize current table
-      setRawText(rowsToCsv(rows));
-    }
-    setSourceMode(!sourceMode);
-  };
+    void document.getState().load();
+    return () => { void document.getState().close(); };
+  }, [document, cabinetLoaded]);
 
   const headers = rows[0] || [];
   const dataRows = rows.slice(1);
@@ -107,24 +49,26 @@ export function CsvViewer({ path }: CsvViewerProps) {
       toolbar={
         <ViewerToolbar
         path={path}
-        badge={`CSV${rows.length > 0 ? ` (${rows.length - 1} rows)` : ""}`}
+        badge={`CSV${rows.length > 0 ? ` (${t("csvViewer:rowCount", { count: rows.length - 1 })})` : ""}`}
       >
         {dirty && (
           <ToolbarButton
             icon={Save}
-            label={saving ? "Saving..." : "Save"}
+            label={saving ? t("common:states.saving") : saveStatus === "error" ? t("csvViewer:retry") : t("common:actions.save")}
             disabled={saving}
             onClick={handleSave}
           />
         )}
         <ToolbarButton
           icon={Sparkles}
-          label="Analyze with AI"
+          label={t("csvViewer:analyze")}
+          disabled={!ready}
           onClick={() => openWithDataset(path)}
         />
         <ToolbarButton
           icon={Code2}
-          label={sourceMode ? "Table" : "Source"}
+          label={sourceMode ? t("csvViewer:table") : t("csvViewer:source")}
+          disabled={!ready}
           active={sourceMode}
           onClick={toggleSource}
         />
@@ -137,14 +81,20 @@ export function CsvViewer({ path }: CsvViewerProps) {
         </ViewerToolbar>
       }
     >
-      {sourceMode ? (
+      <div className="px-4 py-1 text-xs text-muted-foreground" role="status" aria-live="polite">
+        {saveStatus === "error" ? t("csvViewer:saveFailed") : saving ? t("common:states.saving") : dirty ? t("csvViewer:unsaved") : saveStatus === "saved" ? t("common:states.saved") : null}
+      </div>
+      {!ready ? (
+        <div className="p-6" role={loadStatus === "error" ? "alert" : "status"}>
+          {loadStatus === "error" ? t("csvViewer:loadFailed") : t("common:states.loading")}
+          {loadStatus === "error" && <button className="ms-3 underline focus-visible:outline" onClick={() => { if (!cabinetLoaded) void useCabinetsStore.getState().load(true); else void document.getState().load(); }}>{t("csvViewer:retry")}</button>}
+        </div>
+      ) : sourceMode ? (
         <div className="flex-1 overflow-y-auto p-4">
           <textarea
             value={rawText}
-            onChange={(e) => {
-              setRawText(e.target.value);
-              setDirty(true);
-            }}
+            aria-label={t("csvViewer:source")}
+            onChange={(e) => updateSource(e.target.value)}
             className="w-full h-full min-h-[calc(100vh-12rem)] bg-transparent font-mono text-[13px] leading-relaxed resize-none focus:outline-none"
             spellCheck={false}
           />
@@ -261,13 +211,13 @@ export function CsvViewer({ path }: CsvViewerProps) {
               onClick={addRow}
               className="text-[11px] text-muted-foreground hover:text-foreground transition-colors px-2 py-1 rounded hover:bg-accent"
             >
-              + Add row
+              {t("csvViewer:addRow")}
             </button>
             <button
               onClick={addColumn}
               className="text-[11px] text-muted-foreground hover:text-foreground transition-colors px-2 py-1 rounded hover:bg-accent"
             >
-              + Add column
+              {t("csvViewer:addColumn")}
             </button>
           </div>
         </div>

@@ -11,6 +11,7 @@ import { BrowserView } from "@/components/layout/browser-view";
 import { CanvasView } from "@/components/layout/canvas-view";
 import { WebsiteViewer } from "@/components/editor/website-viewer";
 import { PdfViewer } from "@/components/editor/pdf-viewer";
+import { flushCsvDocuments, hasUnsavedCsv } from "@/stores/csv-documents";
 import { CsvViewer } from "@/components/editor/csv-viewer";
 import { RawSourceBoundary } from "@/components/editor/raw-source-viewer";
 import { SourceViewer } from "@/components/editor/source-viewer";
@@ -362,8 +363,9 @@ export function AppShell() {
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
       const store = useEditorStore.getState();
-      if (!store.hasUnsavedChanges()) return;
+      if (!store.hasUnsavedChanges() && !hasUnsavedCsv()) return;
       void store.flushAll();
+      void flushCsvDocuments();
       event.preventDefault();
       event.returnValue = "";
     };
@@ -1245,6 +1247,7 @@ export function AppShell() {
       const csvTitle = selectedNode?.frontmatter?.title || selectedNode?.name || csvPath.split("/").pop() || "CSV";
       return (
         <CsvViewer
+          key={csvPath}
           path={csvPath}
           title={csvTitle}
         />

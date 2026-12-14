@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { getHost } from "@/lib/host";
 import { beginStaleRecovery } from "@/lib/api/stale-process-client";
+import { flushCsvDocuments } from "@/stores/csv-documents";
 import { useEditorStore } from "@/stores/editor-store";
 import { useTreeStore } from "@/stores/tree-store";
 
@@ -48,24 +49,24 @@ export const useCabinetsStore = create<CabinetsState>((set, get) => ({
     if (get().loaded && !force) return Promise.resolve();
     set({ loading: true });
     loadRequest = (async () => {
-    try {
-      const res = await fetch("/api/cabinets", { cache: "no-store" });
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        cabinets?: CabinetMetaClient[];
-        activeCabinet?: string | null;
-      };
-      set({
-        cabinets: data.cabinets ?? [],
-        activeCabinet: data.activeCabinet ?? null,
-        loaded: true,
-      });
-    } catch {
-      // ignore — a later interaction retries
-    } finally {
-      set({ loading: false });
-      loadRequest = null;
-    }
+      try {
+        const res = await fetch("/api/cabinets", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          cabinets?: CabinetMetaClient[];
+          activeCabinet?: string | null;
+        };
+        set({
+          cabinets: data.cabinets ?? [],
+          activeCabinet: data.activeCabinet ?? null,
+          loaded: true,
+        });
+      } catch {
+        // ignore — a later interaction retries
+      } finally {
+        set({ loading: false });
+        loadRequest = null;
+      }
     })();
     return loadRequest;
   },
@@ -85,7 +86,7 @@ export const useCabinetsStore = create<CabinetsState>((set, get) => ({
     }
   },
   switchTo: async (name) => {
-    if (!(await useEditorStore.getState().flushAll())) {
+    if (!(await useEditorStore.getState().flushAll()) || !(await flushCsvDocuments())) {
       throw new Error("Save failed. Retry saving before switching cabinets.");
     }
     const res = await fetch("/api/cabinets", {

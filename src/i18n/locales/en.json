@@ -847,7 +847,17 @@
   },
   "csvViewer": {
     "downloadCsv": "Download CSV",
-    "deleteRow": "Delete row"
+    "deleteRow": "Delete row",
+    "loadFailed": "Could not load this CSV.",
+    "saveFailed": "Save failed. Your edits are still available.",
+    "unsaved": "Unsaved changes",
+    "retry": "Retry",
+    "analyze": "Analyze with AI",
+    "table": "Table",
+    "source": "Source",
+    "addRow": "+ Add row",
+    "addColumn": "+ Add column",
+    "rowCount": "{{count}} rows"
   },
   "resizableImage": {
     "resizeLeft": "Resize from left",

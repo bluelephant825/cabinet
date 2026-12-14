@@ -826,7 +826,17 @@
   },
   "csvViewer": {
     "downloadCsv": "הורדת CSV",
-    "deleteRow": "מחיקת שורה"
+    "deleteRow": "מחיקת שורה",
+    "loadFailed": "לא ניתן לטעון את קובץ ה־CSV.",
+    "saveFailed": "השמירה נכשלה. השינויים שלך נשמרו בטיוטה.",
+    "unsaved": "שינויים שלא נשמרו",
+    "retry": "ניסיון חוזר",
+    "analyze": "ניתוח באמצעות בינה מלאכותית",
+    "table": "טבלה",
+    "source": "מקור",
+    "addRow": "+ הוספת שורה",
+    "addColumn": "+ הוספת עמודה",
+    "rowCount": "{{count}} שורות"
   },
   "resizableImage": {
     "resizeLeft": "שינוי גודל משמאל",

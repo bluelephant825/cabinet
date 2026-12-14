@@ -9,6 +9,7 @@ import {
   renamePageApi,
   undoRenameApi,
 } from "@/lib/api/client";
+import { mutateCsvPath } from "@/stores/csv-documents";
 import { useEditorStore } from "@/stores/editor-store";
 import { slugifyFileName } from "@/lib/markdown/wiki-links";
 
@@ -377,10 +378,10 @@ export const useTreeStore = create<TreeState>((set, get) => ({
   },
 
   deletePage: async (path: string) => {
-    await useEditorStore.getState().mutatePath(path, async () => {
+    await useEditorStore.getState().mutatePath(path, () => mutateCsvPath(path, async () => {
       await deletePageApi(path);
       return null;
-    });
+    }));
     const { selectedPath } = get();
     if (selectedPath === path) {
       set({ selectedPath: null, focusTargetPath: null });
@@ -436,7 +437,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
       return { movingPaths: next };
     });
     try {
-      const newPath = (await useEditorStore.getState().mutatePath(fromPath, () => movePageApi(fromPath, toParentPath, neighbors)))!;
+      const newPath = (await useEditorStore.getState().mutatePath(fromPath, () => mutateCsvPath(fromPath, () => movePageApi(fromPath, toParentPath, neighbors))))!;
       if (toParentPath) {
         get().expandPath(toParentPath);
       }
@@ -485,10 +486,10 @@ export const useTreeStore = create<TreeState>((set, get) => ({
   renamePage: async (pagePath: string, newName: string) => {
     const outcome: { result?: Awaited<ReturnType<typeof renamePageApi>> } = {};
     try {
-      await useEditorStore.getState().mutatePath(pagePath, async () => {
+      await useEditorStore.getState().mutatePath(pagePath, () => mutateCsvPath(pagePath, async () => {
         outcome.result = await renamePageApi(pagePath, newName);
         return outcome.result.newPath;
-      });
+      }));
     } catch {
       if (typeof window !== "undefined") {
         window.dispatchEvent(
@@ -550,11 +551,11 @@ export const useTreeStore = create<TreeState>((set, get) => ({
             ? async () => {
                 let res: Awaited<ReturnType<typeof undoRenameApi>>;
                 try {
-                  await useEditorStore.getState().mutatePath(newPath, async () => {
+                  await useEditorStore.getState().mutatePath(newPath, () => mutateCsvPath(newPath, async () => {
                     res = await undoRenameApi(undoToken);
                     if (!res.ok) throw new Error(res.reason);
                     return pagePath;
-                  });
+                  }));
                   res = { ok: true };
                 } catch (error) {
                   res = { ok: false, reason: error instanceof Error ? error.message : "failed" };

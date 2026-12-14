@@ -780,7 +780,17 @@
   },
   "csvViewer": {
     "downloadCsv": "Télécharger le CSV",
-    "deleteRow": "Supprimer la ligne"
+    "deleteRow": "Supprimer la ligne",
+    "loadFailed": "Impossible de charger ce CSV.",
+    "saveFailed": "Échec de l’enregistrement. Vos modifications sont conservées.",
+    "unsaved": "Modifications non enregistrées",
+    "retry": "Réessayer",
+    "analyze": "Analyser avec l’IA",
+    "table": "Tableau",
+    "source": "Source",
+    "addRow": "+ Ajouter une ligne",
+    "addColumn": "+ Ajouter une colonne",
+    "rowCount": "{{count}} lignes"
   },
   "resizableImage": {
     "resizeLeft": "Redimensionner depuis la gauche",
