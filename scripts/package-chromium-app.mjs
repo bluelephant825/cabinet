@@ -172,11 +172,17 @@ if (looseDylibs.length > 0) {
 }
 const plist = join(contents, "Info.plist");
 
+const pkgVersion = JSON.parse(
+  readFileSync(join(projectRoot, "package.json"), "utf8"),
+).version;
+
 console.log("==> rewriting Info.plist");
 plistSet(plist, "CFBundleExecutable", "string", "Cabinet");
 plistSet(plist, "CFBundleName", "string", "Cabinet");
 plistSet(plist, "CFBundleDisplayName", "string", "Cabinet");
 plistSet(plist, "CFBundleIdentifier", "string", BUNDLE_ID);
+plistSet(plist, "CFBundleShortVersionString", "string", pkgVersion);
+plistSet(plist, "CFBundleVersion", "string", pkgVersion);
 plistSet(plist, "CFBundleIconFile", "string", "cabinet-icon");
 // Chromium's AppIcon also lives in Assets.car, and CFBundleIconName wins
 // over CFBundleIconFile — drop it or the Dock keeps showing Chromium.
@@ -194,8 +200,17 @@ for (const key of ["KSProductID", "KSVersion", "KSChannelID", "KSUpdateURL"]) {
 }
 
 if (useRustSupervisor) {
-  console.log("==> building native Rust CabinetSupervisor + cabinetd");
-  sh("cargo", ["build", "--release", "-p", "cabinet-supervisor", "-p", "cabinetd"]);
+  console.log("==> building native Rust CabinetSupervisor + cabinetd + cabinet-analysis");
+  sh("cargo", [
+    "build",
+    "--release",
+    "--bin",
+    "cabinet-supervisor",
+    "--bin",
+    "cabinetd",
+    "--bin",
+    "cabinet-analysis",
+  ]);
   const macosDir = join(contents, "MacOS");
   cpSync(
     join(projectRoot, "target", "release", "cabinet-supervisor"),
@@ -204,6 +219,10 @@ if (useRustSupervisor) {
   cpSync(
     join(projectRoot, "target", "release", "cabinetd"),
     join(macosDir, "cabinetd"),
+  );
+  cpSync(
+    join(projectRoot, "target", "release", "cabinet-analysis"),
+    join(macosDir, "cabinet-analysis"),
   );
   if (process.platform === "darwin") {
     sh("swiftc", [

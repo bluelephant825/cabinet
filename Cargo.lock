@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "cabinet-analysis"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "bincode",
  "cabinet-core",
@@ -430,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "cabinet-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -457,7 +457,7 @@ dependencies = [
 
 [[package]]
 name = "cabinet-supervisor"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "serde",
@@ -468,7 +468,7 @@ dependencies = [
 
 [[package]]
 name = "cabinetd"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "axum",
  "cabinet-analysis",
