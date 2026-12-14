@@ -1,261 +1,293 @@
 import { create } from "zustand";
 import type { FrontMatter, SaveStatus } from "@/types";
 import { fetchPage, savePage, FetchPageError, createPageApi } from "@/lib/api/client";
+import { useCabinetsStore } from "@/stores/cabinets-store";
 
-// Load and save are independent error surfaces. The previous design folded
-// load failures (page 404, fetch error) into `saveStatus: "error"`, which
-// the bottom-bar pill rendered as "Save failed" even though no save had
-// been attempted. `loadStatus` lets the editor distinguish "this page
-// doesn't exist yet" from "your save failed" without lying to the user.
 export type LoadStatus = "idle" | "loading" | "ok" | "missing" | "error";
 
 interface EditorState {
   currentPath: string | null;
-  /**
-   * Asset-resolution base for relative refs in the page body (see
-   * PageData.assetBase). Null until the fetch lands; consumers fall back to
-   * currentPath, which is correct for directory pages.
-   */
+  cabinetId: string | null;
   assetBase: string | null;
   content: string;
   frontmatter: FrontMatter | null;
+  revision: number;
   saveStatus: SaveStatus;
   loadStatus: LoadStatus;
   isDirty: boolean;
   isLoading: boolean;
-  // Audit #018: epoch ms of the last successful save for the current page.
-  // Used by the status bar to render "Saved · 12s ago" while idle, instead
-  // of going completely silent after the 2s "Saved ✓" flash.
   lastSavedAt: number | null;
-
   loadPage: (path: string) => Promise<void>;
   createMissingPage: (title: string) => Promise<void>;
   updateContent: (content: string) => void;
   updateFrontmatter: (updates: Partial<FrontMatter>) => void;
   setFrontmatter: (frontmatter: FrontMatter) => void;
   save: () => Promise<void>;
+  flushAll: () => Promise<boolean>;
+  hasUnsavedChanges: () => boolean;
+  /** Drain old-path writes, hold edits during the operation, then remap them. */
+  mutatePath: (path: string, operation: () => Promise<string | null>) => Promise<string | null>;
   clear: () => void;
 }
 
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
-let statusTimer: ReturnType<typeof setTimeout> | null = null;
-
-const PAGE_CACHE_KEY = "kb-page-cache";
-
-interface CachedPage {
+interface Draft {
+  cabinetId: string | null;
   path: string;
+  assetBase: string;
   content: string;
-  frontmatter: FrontMatter | null;
+  frontmatter: FrontMatter;
+  revision: number;
+  savedRevision: number;
+  status: SaveStatus;
+  lastSavedAt: number | null;
+  timer?: ReturnType<typeof setTimeout>;
+  writing?: Promise<boolean>;
 }
 
-function loadCachedPage(path: string): CachedPage | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = localStorage.getItem(PAGE_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as CachedPage;
-    if (parsed.path !== path) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
+interface EditorDependencies {
+  read: typeof fetchPage;
+  write: (path: string, content: string, frontmatter: Partial<FrontMatter>, cabinetId: string | null) => Promise<void>;
+  create: typeof createPageApi;
+  cabinet: () => string | null | Promise<string | null>;
 }
 
-function saveCachedPage(page: CachedPage) {
-  if (typeof window === "undefined") return;
-  try {
-    localStorage.setItem(PAGE_CACHE_KEY, JSON.stringify(page));
-  } catch {
-    // quota errors are non-fatal; skip caching
-  }
-}
+const empty = {
+  currentPath: null, cabinetId: null, assetBase: null, content: "", frontmatter: null,
+  revision: 0, saveStatus: "idle", loadStatus: "idle", isDirty: false,
+  isLoading: false, lastSavedAt: null,
+} as const;
+const contains = (parent: string, path: string) => path === parent || path.startsWith(`${parent}/`);
+const keyOf = (cabinet: string | null, path: string) => JSON.stringify([cabinet, path]);
 
-export const useEditorStore = create<EditorState>((set, get) => ({
-  currentPath: null,
-  assetBase: null,
-  content: "",
-  frontmatter: null,
-  saveStatus: "idle",
-  loadStatus: "idle",
-  isDirty: false,
-  isLoading: false,
-  lastSavedAt: null,
+// A factory makes lifecycle tests use exactly the production store with isolated
+// requests and timers. Pending drafts belong to documents, never to a component.
+export function createEditorStore(deps: EditorDependencies) {
+  return create<EditorState>((set, get) => {
+    const drafts = new Map<string, Draft>();
+    const mutations = new Set<string>();
+    let active: Draft | undefined;
+    let generation = 0;
+    let statusTimer: ReturnType<typeof setTimeout> | undefined;
 
-  loadPage: async (path: string) => {
-    // Cancel any pending save for the previous page
-    if (saveTimer) clearTimeout(saveTimer);
-    if (statusTimer) clearTimeout(statusTimer);
-
-    // Navigating to a new path: synchronously clear the previous file's
-    // content so the editor can't render stale content while the fetch
-    // resolves. Without this, clicking an artifact briefly shows whatever
-    // page was open before. saveStatus is reset because a previous page's
-    // save error is not relevant to the new page.
-    const prevPath = get().currentPath;
-    if (prevPath !== path) {
+    const dirty = (draft: Draft) => draft.revision !== draft.savedRevision;
+    const held = (draft: Draft) => [...mutations].some((path) => contains(path, draft.path));
+    const publish = (draft: Draft) => {
+      if (active !== draft) return;
       set({
-        currentPath: path,
-        assetBase: null,
-        content: "",
-        frontmatter: null,
-        saveStatus: "idle",
-        loadStatus: "loading",
-        isDirty: false,
-        isLoading: true,
-        lastSavedAt: null,
+        currentPath: draft.path, cabinetId: draft.cabinetId, assetBase: draft.assetBase,
+        content: draft.content, frontmatter: draft.frontmatter, revision: draft.revision,
+        isDirty: dirty(draft), saveStatus: draft.status, lastSavedAt: draft.lastSavedAt,
+        loadStatus: "ok", isLoading: false,
       });
-    }
-
-    // Paint instantly from cache if available — covers refreshes of the
-    // last-opened page so the editor doesn't flash empty while the fetch
-    // resolves.
-    const cached = loadCachedPage(path);
-    if (cached) {
-      set({
-        currentPath: path,
-        content: cached.content,
-        frontmatter: cached.frontmatter,
-        saveStatus: "idle",
-        loadStatus: "loading",
-        isDirty: false,
-        isLoading: false,
-        lastSavedAt: null,
-      });
-    }
-
-    try {
-      const page = await fetchPage(path);
-      // A newer loadPage() may have superseded us — bail instead of
-      // overwriting the currently-visible page with a stale response.
-      if (get().currentPath !== path) return;
-      set({
-        currentPath: path,
-        assetBase: page.assetBase ?? path,
-        content: page.content,
-        frontmatter: page.frontmatter,
-        saveStatus: "idle",
-        loadStatus: "ok",
-        isDirty: false,
-        isLoading: false,
-        lastSavedAt: null,
-      });
-      saveCachedPage({
-        path,
-        content: page.content,
-        frontmatter: page.frontmatter,
-      });
-    } catch (err) {
-      if (get().currentPath !== path) return;
-      const status = err instanceof FetchPageError ? err.status : undefined;
-      const loadStatus: LoadStatus = status === 404 ? "missing" : "error";
-      if (!cached) {
-        set({
-          currentPath: path,
-          content: "",
-          frontmatter: null,
-          saveStatus: "idle",
-          loadStatus,
-          isDirty: false,
-          isLoading: false,
-          lastSavedAt: null,
-        });
-      } else {
-        set({ isLoading: false, loadStatus });
+    };
+    const forgetClean = (draft: Draft) => {
+      if (draft !== active && !dirty(draft) && !draft.writing) {
+        drafts.delete(keyOf(draft.cabinetId, draft.path));
       }
-    }
-  },
-
-  createMissingPage: async (title: string) => {
-    const path = get().currentPath;
-    if (!path) return;
-    set({ loadStatus: "loading" });
-    try {
-      await createPageApi(path, title);
-    } catch {
-      set({ loadStatus: "error" });
-      return;
-    }
-    // Re-fetch the newly created page so the editor pulls in the
-    // server-generated frontmatter (order, title, etc.) rather than a
-    // best-effort local guess.
-    await get().loadPage(path);
-  },
-
-  updateContent: (content: string) => {
-    set({ content, isDirty: true });
-
-    if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      get().save();
-    }, 500);
-  },
-
-  updateFrontmatter: (updates: Partial<FrontMatter>) => {
-    const { frontmatter } = get();
-    if (!frontmatter) return;
-    // Merge updates, but treat an explicit `undefined` as a key deletion so
-    // the properties panel can remove custom keys (and toggle off optional
-    // fields like `dir`) rather than leaving dangling undefined values.
-    const next: FrontMatter = { ...frontmatter, ...updates };
-    for (const key of Object.keys(updates)) {
-      if (updates[key] === undefined) delete next[key];
-    }
-    set({ frontmatter: next, isDirty: true });
-
-    if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      get().save();
-    }, 500);
-  },
-
-  setFrontmatter: (frontmatter: FrontMatter) => {
-    set({ frontmatter, isDirty: true });
-
-    if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      get().save();
-    }, 500);
-  },
-
-  save: async () => {
-    const { currentPath, content, frontmatter, isDirty, loadStatus } = get();
-    // Only persist a page that actually loaded. Without this, a stray editor
-    // update fired during navigation (empty editor, fetch still in flight) could
-    // autosave the blank loading state over a real page — wiping its content and
-    // frontmatter. A genuine "user cleared the page" still saves (loadStatus ok).
-    if (!currentPath || !isDirty || loadStatus !== "ok") return;
-
-    set({ saveStatus: "saving" });
-    try {
-      await savePage(currentPath, content, frontmatter || {});
-      set({ saveStatus: "saved", isDirty: false, lastSavedAt: Date.now() });
-      saveCachedPage({
-        path: currentPath,
-        content,
-        frontmatter: frontmatter || null,
+    };
+    const cache = (draft: Draft) => {
+      // Never reuse the old, unscoped cache across cabinet restarts. Unknown
+      // cabinet identities are intentionally memory-only.
+      if (!draft.cabinetId || typeof window === "undefined") return;
+      try {
+        localStorage.setItem("kb-page-cache-v2", JSON.stringify({
+          cabinetId: draft.cabinetId, path: draft.path, content: draft.content,
+          frontmatter: draft.frontmatter, assetBase: draft.assetBase,
+        }));
+      } catch { /* Storage is optional. */ }
+    };
+    const flush = (draft: Draft): Promise<boolean> => {
+      clearTimeout(draft.timer);
+      if (draft.writing) return draft.writing;
+      if (held(draft)) return Promise.resolve(!dirty(draft));
+      if (!dirty(draft)) return Promise.resolve(true);
+      clearTimeout(statusTimer);
+      draft.status = "saving";
+      publish(draft);
+      draft.writing = (async () => {
+        while (dirty(draft)) {
+          const snapshot = { ...draft, frontmatter: structuredClone(draft.frontmatter) };
+          try {
+            await deps.write(snapshot.path, snapshot.content, snapshot.frontmatter, snapshot.cabinetId);
+          } catch {
+            clearTimeout(draft.timer);
+            draft.status = "error";
+            publish(draft);
+            return false;
+          }
+          draft.savedRevision = snapshot.revision;
+          // A newer draft is still unsaved, even if this write succeeded.
+          if (!dirty(draft)) {
+            draft.lastSavedAt = Date.now();
+            draft.status = "saved";
+            if (active === draft) cache(draft);
+          }
+          publish(draft);
+        }
+        if (active === draft) {
+          const revision = draft.revision;
+          const loadGeneration = generation;
+          statusTimer = setTimeout(() => {
+            if (active !== draft || generation !== loadGeneration || draft.revision !== revision) return;
+            draft.status = "idle";
+            publish(draft);
+          }, 2000);
+        }
+        return true;
+      })().finally(() => {
+        draft.writing = undefined;
+        forgetClean(draft);
       });
+      return draft.writing;
+    };
+    const update = (patch: Partial<Pick<Draft, "content" | "frontmatter">>) => {
+      // Loading/error/initial-empty transactions cannot create a writable draft.
+      if (!active || get().loadStatus !== "ok") return;
+      Object.assign(active, patch);
+      active.revision++;
+      if (active.status !== "saving") active.status = "idle";
+      clearTimeout(statusTimer);
+      clearTimeout(active.timer);
+      const draft = active;
+      draft.timer = setTimeout(() => { void flush(draft); }, 500);
+      publish(draft);
+    };
 
-      if (statusTimer) clearTimeout(statusTimer);
-      statusTimer = setTimeout(() => {
-        set({ saveStatus: "idle" });
-      }, 2000);
-    } catch {
-      set({ saveStatus: "error" });
+    return {
+      ...empty,
+      loadPage: async (path) => {
+        const loadGeneration = ++generation;
+        clearTimeout(statusTimer);
+        const previous = active;
+        const revision = previous?.revision;
+        if (previous?.path !== path) {
+          if (previous) void flush(previous);
+          active = undefined;
+          if (previous) forgetClean(previous);
+          set({ ...empty, currentPath: path, loadStatus: "loading", isLoading: true });
+        }
+        const cabinetId = await deps.cabinet();
+        if (generation !== loadGeneration) return;
+        if (previous?.path === path && previous.cabinetId === cabinetId && dirty(previous)) return;
+        if (active && active.cabinetId !== cabinetId) {
+          active = undefined;
+          set({ ...empty, currentPath: path, loadStatus: "loading", isLoading: true });
+        }
+        const retained = drafts.get(keyOf(cabinetId, path));
+        if (retained && dirty(retained)) {
+          active = retained;
+          publish(retained);
+          return;
+        }
+        let cached = false;
+        if (!active && cabinetId && typeof window !== "undefined") {
+          try {
+            const value = JSON.parse(localStorage.getItem("kb-page-cache-v2") || "null");
+            if (value?.cabinetId === cabinetId && value.path === path && typeof value.content === "string") {
+              set({ content: value.content, frontmatter: value.frontmatter, assetBase: value.assetBase, isLoading: false });
+              cached = true;
+            }
+          } catch { /* A damaged cache is disposable. */ }
+        }
+        try {
+          const page = await deps.read(path);
+          if (generation !== loadGeneration || (active === previous && active && active.revision !== revision)) return;
+          const draft: Draft = {
+            cabinetId, path, assetBase: page.assetBase ?? path, content: page.content,
+            frontmatter: page.frontmatter, revision: 0, savedRevision: 0,
+            status: "idle", lastSavedAt: null,
+          };
+          active = draft;
+          drafts.set(keyOf(cabinetId, path), draft);
+          publish(draft);
+          cache(draft);
+        } catch (error) {
+          if (generation !== loadGeneration || (active === previous && active && active.revision !== revision)) return;
+          // A failed refresh leaves an already loaded page editable.
+          if (active) return;
+          set({
+            ...(cached ? {} : { content: "", frontmatter: null }), isLoading: false,
+            loadStatus: error instanceof FetchPageError && error.status === 404 ? "missing" : "error",
+          });
+        }
+      },
+      createMissingPage: async (title) => {
+        const { currentPath } = get();
+        if (!currentPath || get().loadStatus !== "missing") return;
+        const loadGeneration = generation;
+        set({ loadStatus: "loading" });
+        try {
+          await deps.create(currentPath, title);
+          if (generation === loadGeneration) await get().loadPage(currentPath);
+        } catch {
+          if (generation === loadGeneration) set({ loadStatus: "error" });
+        }
+      },
+      updateContent: (content) => {
+        if (active?.content !== content) update({ content });
+      },
+      updateFrontmatter: (updates) => {
+        if (!active) return;
+        const frontmatter = { ...active.frontmatter, ...updates };
+        for (const key of Object.keys(updates)) if (updates[key] === undefined) delete frontmatter[key];
+        update({ frontmatter });
+      },
+      setFrontmatter: (frontmatter) => update({ frontmatter: structuredClone(frontmatter) }),
+      save: async () => { if (active) await flush(active); },
+      flushAll: async () => (await Promise.all([...drafts.values()].map(flush))).every(Boolean),
+      hasUnsavedChanges: () => [...drafts.values()].some(dirty),
+      mutatePath: async (path, operation) => {
+        if ([...mutations].some((other) => contains(other, path) || contains(path, other))) {
+          throw new Error("A file operation is already in progress");
+        }
+        const affected = [...drafts.values()].filter((draft) => contains(path, draft.path));
+        if (!(await Promise.all(affected.map(flush))).every(Boolean)) {
+          throw new Error("Save failed. Retry saving before moving or deleting this page.");
+        }
+        mutations.add(path);
+        try {
+          const destination = await operation();
+          if (get().currentPath && contains(path, get().currentPath!)) generation++;
+          for (const draft of affected) {
+            clearTimeout(draft.timer);
+            drafts.delete(keyOf(draft.cabinetId, draft.path));
+            if (destination === null) {
+              if (active === draft) { active = undefined; set({ ...empty }); }
+            } else {
+              draft.path = destination + draft.path.slice(path.length);
+              if (contains(path, draft.assetBase)) draft.assetBase = destination + draft.assetBase.slice(path.length);
+              drafts.set(keyOf(draft.cabinetId, draft.path), draft);
+              publish(draft);
+            }
+          }
+          return destination;
+        } finally {
+          mutations.delete(path);
+          for (const draft of affected) if (drafts.get(keyOf(draft.cabinetId, draft.path)) === draft && dirty(draft)) void flush(draft);
+        }
+      },
+      clear: () => {
+        generation++;
+        clearTimeout(statusTimer);
+        const previous = active;
+        active = undefined;
+        set({ ...empty });
+        if (previous) { void flush(previous); forgetClean(previous); }
+      },
+    };
+  });
+}
+
+export const useEditorStore = createEditorStore({
+  read: fetchPage, create: createPageApi,
+  write: (path, content, frontmatter, cabinetId) => {
+    if (useCabinetsStore.getState().activeCabinet !== cabinetId) {
+      return Promise.reject(new Error("The active cabinet changed; the draft remains in its original cabinet."));
     }
+    return savePage(path, content, frontmatter);
   },
-
-  clear: () => {
-    if (saveTimer) clearTimeout(saveTimer);
-    if (statusTimer) clearTimeout(statusTimer);
-    set({
-      currentPath: null,
-      content: "",
-      frontmatter: null,
-      saveStatus: "idle",
-      loadStatus: "idle",
-      isDirty: false,
-      isLoading: false,
-      lastSavedAt: null,
-    });
+  cabinet: async () => {
+    await useCabinetsStore.getState().load();
+    return useCabinetsStore.getState().activeCabinet;
   },
-}));
+});

@@ -377,7 +377,10 @@ export const useTreeStore = create<TreeState>((set, get) => ({
   },
 
   deletePage: async (path: string) => {
-    await deletePageApi(path);
+    await useEditorStore.getState().mutatePath(path, async () => {
+      await deletePageApi(path);
+      return null;
+    });
     const { selectedPath } = get();
     if (selectedPath === path) {
       set({ selectedPath: null, focusTargetPath: null });
@@ -433,7 +436,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
       return { movingPaths: next };
     });
     try {
-      const newPath = await movePageApi(fromPath, toParentPath, neighbors);
+      const newPath = (await useEditorStore.getState().mutatePath(fromPath, () => movePageApi(fromPath, toParentPath, neighbors)))!;
       if (toParentPath) {
         get().expandPath(toParentPath);
       }
@@ -446,10 +449,8 @@ export const useTreeStore = create<TreeState>((set, get) => ({
       // location, leaving a real on-disk copy behind. The open page can also
       // be a descendant of a moved folder, so remap that prefix too.
       const editor = useEditorStore.getState();
-      if (editor.currentPath === fromPath) {
-        editor.loadPage(newPath);
-      } else if (editor.currentPath?.startsWith(fromPath + "/")) {
-        editor.loadPage(newPath + editor.currentPath.slice(fromPath.length));
+      if (editor.currentPath === newPath || editor.currentPath?.startsWith(newPath + "/")) {
+        void editor.loadPage(editor.currentPath);
       }
 
       if (typeof window !== "undefined") {
@@ -482,9 +483,12 @@ export const useTreeStore = create<TreeState>((set, get) => ({
   },
 
   renamePage: async (pagePath: string, newName: string) => {
-    let result;
+    const outcome: { result?: Awaited<ReturnType<typeof renamePageApi>> } = {};
     try {
-      result = await renamePageApi(pagePath, newName);
+      await useEditorStore.getState().mutatePath(pagePath, async () => {
+        outcome.result = await renamePageApi(pagePath, newName);
+        return outcome.result.newPath;
+      });
     } catch {
       if (typeof window !== "undefined") {
         window.dispatchEvent(
@@ -496,7 +500,8 @@ export const useTreeStore = create<TreeState>((set, get) => ({
       return;
     }
 
-    const { newPath, references } = result;
+    if (!outcome.result) return;
+    const { newPath, references } = outcome.result;
     await get().loadTree();
     if (get().selectedPath === pagePath) {
       set({ selectedPath: newPath, focusTargetPath: null });
@@ -506,13 +511,13 @@ export const useTreeStore = create<TreeState>((set, get) => ({
     // The rename mutated files underneath the editor. Keep what's open in
     // sync without ever clobbering unsaved edits.
     const editor = useEditorStore.getState();
-    if (editor.currentPath === pagePath) {
+    if (editor.currentPath === newPath) {
       // The renamed page itself is open → follow it to the new path.
       editor.loadPage(newPath);
-    } else if (editor.currentPath?.startsWith(pagePath + "/")) {
+    } else if (editor.currentPath?.startsWith(newPath + "/")) {
       // A folder was renamed and the open page lives inside it → remap the
       // stale prefix, otherwise a later autosave writes back to the old path.
-      editor.loadPage(newPath + editor.currentPath.slice(pagePath.length));
+      editor.loadPage(editor.currentPath);
     } else if (
       editor.currentPath &&
       references.changedPages.includes(editor.currentPath) &&
@@ -543,7 +548,17 @@ export const useTreeStore = create<TreeState>((set, get) => ({
           actionLabel: undoToken ? "Undo" : undefined,
           onAction: undoToken
             ? async () => {
-                const res = await undoRenameApi(undoToken);
+                let res: Awaited<ReturnType<typeof undoRenameApi>>;
+                try {
+                  await useEditorStore.getState().mutatePath(newPath, async () => {
+                    res = await undoRenameApi(undoToken);
+                    if (!res.ok) throw new Error(res.reason);
+                    return pagePath;
+                  });
+                  res = { ok: true };
+                } catch (error) {
+                  res = { ok: false, reason: error instanceof Error ? error.message : "failed" };
+                }
                 if (!res.ok) {
                   window.dispatchEvent(
                     new CustomEvent("cabinet:toast", {
@@ -563,8 +578,8 @@ export const useTreeStore = create<TreeState>((set, get) => ({
                   set({ selectedPath: pagePath, focusTargetPath: null });
                 }
                 const ed = useEditorStore.getState();
-                if (ed.currentPath === newPath) {
-                  ed.loadPage(pagePath);
+                if (ed.currentPath === pagePath || ed.currentPath?.startsWith(pagePath + "/")) {
+                  ed.loadPage(ed.currentPath);
                 } else if (
                   ed.currentPath &&
                   references.changedPages.includes(ed.currentPath) &&

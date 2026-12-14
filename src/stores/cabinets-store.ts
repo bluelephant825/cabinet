@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { getHost } from "@/lib/host";
 import { beginStaleRecovery } from "@/lib/api/stale-process-client";
+import { useEditorStore } from "@/stores/editor-store";
 import { useTreeStore } from "@/stores/tree-store";
 
 export interface CabinetMetaClient {
@@ -28,6 +29,8 @@ interface CabinetsState {
   switchTo: (name: string) => Promise<void>;
 }
 
+let loadRequest: Promise<void> | null = null;
+
 /**
  * Client cache + mutations for the cabinet list. A root cabinet is a folder that is
  * a direct child of the data folder; each maps to an isolated Obsidian-style
@@ -40,11 +43,11 @@ export const useCabinetsStore = create<CabinetsState>((set, get) => ({
   activeCabinet: null,
   loaded: false,
   loading: false,
-  load: async (force = false) => {
-    const { loaded, loading } = get();
-    if (loading) return;
-    if (loaded && !force) return;
+  load: (force = false) => {
+    if (loadRequest) return loadRequest;
+    if (get().loaded && !force) return Promise.resolve();
     set({ loading: true });
+    loadRequest = (async () => {
     try {
       const res = await fetch("/api/cabinets", { cache: "no-store" });
       if (!res.ok) return;
@@ -61,7 +64,10 @@ export const useCabinetsStore = create<CabinetsState>((set, get) => ({
       // ignore — a later interaction retries
     } finally {
       set({ loading: false });
+      loadRequest = null;
     }
+    })();
+    return loadRequest;
   },
   create: async (name) => {
     try {
@@ -79,6 +85,9 @@ export const useCabinetsStore = create<CabinetsState>((set, get) => ({
     }
   },
   switchTo: async (name) => {
+    if (!(await useEditorStore.getState().flushAll())) {
+      throw new Error("Save failed. Retry saving before switching cabinets.");
+    }
     const res = await fetch("/api/cabinets", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },

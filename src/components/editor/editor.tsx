@@ -263,6 +263,8 @@ export function KBEditor() {
   // loadStatus "ok", so the loadStatus guard below wouldn't catch the spurious
   // empty onUpdate the way it does on a cold app start.
   const hasPopulatedRef = useRef(false);
+  const populatedPathRef = useRef<string | null>(null);
+  const renderGenerationRef = useRef(0);
 
   const handleUpdate = useCallback(
     ({ editor }: { editor: ReturnType<typeof useEditor> }) => {
@@ -273,7 +275,7 @@ export function KBEditor() {
       if (useEditorStore.getState().loadStatus !== "ok") return;
       // Ignore updates before this editor instance has been populated once —
       // the initial empty-doc transaction must never overwrite stored content.
-      if (!hasPopulatedRef.current) return;
+      if (!hasPopulatedRef.current || populatedPathRef.current !== useEditorStore.getState().currentPath) return;
       const html = editor.getHTML();
       const store = useEditorStore.getState();
       const md = htmlToMarkdown(html, store.currentPath, store.assetBase);
@@ -570,10 +572,14 @@ export function KBEditor() {
     }
   }, [sourceMode, sourceText, editor, assetBase, currentPath]);
 
+  useEffect(() => {
+    return () => { void useEditorStore.getState().flushAll(); };
+  }, []);
+
   // Toggle editability when navigating into/out of a read-only mount.
   useEffect(() => {
-    editor?.setEditable(!isReadOnlyMount);
-  }, [editor, isReadOnlyMount]);
+    editor?.setEditable(!isReadOnlyMount && loadStatus === "ok");
+  }, [editor, isReadOnlyMount, loadStatus]);
 
   // When content updates from store (after loadPage), set it in editor
   const prevPathRef = useRef<string | null>(null);
@@ -609,12 +615,15 @@ export function KBEditor() {
     if (rendered?.key === key) return;
     prevPathRef.current = currentPath;
 
+    let cancelled = false;
+    const renderGeneration = ++renderGenerationRef.current;
     const setContent = async () => {
       isLoadingRef.current = true;
       try {
         // assetBase (parent dir for standalone .md pages) resolves relative
         // image refs; currentPath is only correct for directory pages.
         const html = await markdownToHtml(content, assetBase ?? currentPath);
+        if (cancelled || editor.isDestroyed) return;
         // Prepend the Obsidian-style properties panel, built from the store's
         // parsed frontmatter, as a node at the very top of the document. The
         // body markdown itself never carries frontmatter (gray-matter split it
@@ -625,6 +634,7 @@ export function KBEditor() {
         // This editor instance now reflects stored content, so user-driven
         // onUpdate transactions are safe to persist (see hasPopulatedRef).
         hasPopulatedRef.current = true;
+        populatedPathRef.current = currentPath;
         setRendered({ key, path: currentPath });
         // Surface a known-bad state instead of silently rendering blank: the
         // store has content but ProseMirror parsed it down to nothing —
@@ -645,21 +655,24 @@ export function KBEditor() {
         });
       } finally {
         setTimeout(() => {
-          isLoadingRef.current = false;
+          if (renderGenerationRef.current === renderGeneration) isLoadingRef.current = false;
         }, 50);
       }
     };
 
-    setContent();
+    void setContent();
+    return () => { cancelled = true; };
   }, [editor, content, currentPath, assetBase, isLoading, loadStatus, rendered]);
 
+  const sourcePathRef = useRef<string | null>(null);
   // Source mode snapshots the markdown when toggled on but doesn't follow
   // store updates — navigating to a new page with source mode open used to
   // leave the textarea showing the previous page. Re-sync whenever the store
   // content changes for this path and the user hasn't started editing.
   useEffect(() => {
     if (!sourceMode) return;
-    if (useEditorStore.getState().isDirty) return;
+    if (useEditorStore.getState().isDirty && sourcePathRef.current === currentPath) return;
+    sourcePathRef.current = currentPath;
     const next = stringifyFrontmatter(
       useEditorStore.getState().frontmatter,
       content
@@ -1026,9 +1039,13 @@ export function KBEditor() {
           {" "}find
         </span>
         <span>
-          {saveStatus === "saving" && "Saving..."}
-          {saveStatus === "saved" && "Saved"}
-          {saveStatus === "error" && "Save failed"}
+          {saveStatus === "saving" && t("status:save.savingText")}
+          {saveStatus === "saved" && t("status:save.savedText")}
+          {saveStatus === "error" && (
+            <button type="button" className="text-destructive underline focus-visible:outline" onClick={() => void useEditorStore.getState().save()}>
+              {t("status:save.saveFailedRetry")}
+            </button>
+          )}
         </span>
       </div>
       </ContentSheet>

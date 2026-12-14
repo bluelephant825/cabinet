@@ -359,6 +359,18 @@ export function AppShell() {
   // the actual editor content during loadPage).
   const editorFrontmatterTitle = useEditorStore((s) => s.frontmatter?.title);
   const editorCurrentPath = useEditorStore((s) => s.currentPath);
+  useEffect(() => {
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      const store = useEditorStore.getState();
+      if (!store.hasUnsavedChanges()) return;
+      void store.flushAll();
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", beforeUnload);
+    return () => window.removeEventListener("beforeunload", beforeUnload);
+  }, []);
+
 
   // Audit #045: when "Match system" is on, listen to OS color-scheme
   // changes and re-apply the appropriate light/dark variant from the
