@@ -644,12 +644,9 @@ async fn api_auth_login(
         )
             .into_response();
     }
-    let salt = std::env::var("CABINET_AUTH_SALT")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "cabinet-kb-auth-v1".into());
-    let iters = state.auth.status().pbkdf2_iterations;
-    let cookie_val = cabinet_core::auth::derive_kb_auth_token(&password, &salt, iters);
+    let Some(cookie_val) = state.auth.expected_token() else {
+        return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
+    };
     let mut headers = HeaderMap::new();
     let cookie_hdr = format!(
         "{KB_AUTH_COOKIE}={cookie_val}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
