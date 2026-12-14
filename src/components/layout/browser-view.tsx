@@ -1931,8 +1931,18 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
       if (pane) observer.observe(pane);
       scheduleSendBounds();
 
-      // Re-evaluate coverage on DOM changes (menus/dialogs mount via portals)
-      // and on a slow poll to catch open/enter animations.
+      // Re-evaluate coverage on overlay-relevant DOM changes (portals, menus,
+      // dialogs, popovers, moving panels) and transitions, with a conservative
+      // visible-only fallback so hidden/idle tabs avoid repeated layout reads.
+      const OVERLAY_MUTATION_SELECTOR =
+        '[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"],[data-base-ui-portal],[data-radix-portal],[data-floating-ui-portal],[data-slot="popover-content"],[data-slot="dropdown-menu-content"]';
+      const isOverlayNode = (node: Node): boolean => {
+        if (!(node instanceof HTMLElement)) return false;
+        if (pane && pane.contains(node)) return false;
+        if (node.parentElement === document.body) return true;
+        if (node.matches(OVERLAY_MUTATION_SELECTOR)) return true;
+        return Boolean(node.querySelector(OVERLAY_MUTATION_SELECTOR));
+      };
       let exclusionCheckQueued = false;
       const scheduleExclusionCheck = () => {
         if (exclusionCheckQueued) return;
@@ -1942,14 +1952,46 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
           sendBounds();
         });
       };
-      const domObserver = new MutationObserver(scheduleExclusionCheck);
+      const domObserver = new MutationObserver((records) => {
+        for (const rec of records) {
+          if (rec.target === document.body) {
+            scheduleExclusionCheck();
+            return;
+          }
+          for (const n of rec.addedNodes) {
+            if (isOverlayNode(n)) {
+              scheduleExclusionCheck();
+              return;
+            }
+          }
+          for (const n of rec.removedNodes) {
+            if (isOverlayNode(n)) {
+              scheduleExclusionCheck();
+              return;
+            }
+          }
+        }
+      });
       domObserver.observe(document.body, { childList: true, subtree: true });
-      const exclusionPoll = window.setInterval(sendBounds, 400);
+      const onTransitionOrAnimationEnd = (e: Event) => {
+        if (e.target instanceof HTMLElement && (!pane || !pane.contains(e.target))) {
+          scheduleExclusionCheck();
+        }
+      };
+      document.body.addEventListener("transitionend", onTransitionOrAnimationEnd, true);
+      document.body.addEventListener("animationend", onTransitionOrAnimationEnd, true);
+      const exclusionPoll = window.setInterval(() => {
+        if (document.visibilityState === "visible") {
+          scheduleExclusionCheck();
+        }
+      }, 1200);
 
       return () => {
         forceResendBoundsRef.current = null;
         observer.disconnect();
         domObserver.disconnect();
+        document.body.removeEventListener("transitionend", onTransitionOrAnimationEnd, true);
+        document.body.removeEventListener("animationend", onTransitionOrAnimationEnd, true);
         window.clearInterval(exclusionPoll);
         if (boundsThrottleRef.current !== null) {
           window.clearTimeout(boundsThrottleRef.current);

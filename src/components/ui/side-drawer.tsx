@@ -28,7 +28,10 @@ export function SideDrawer({ drawer, onScrimClick, children }: SideDrawerProps) 
     expanded,
     resizing,
     panelWidth,
+    minWidth,
+    maxWidth,
     startResize,
+    handleResizeKeyDown,
     resetWidth,
     onWrapperTransitionEnd,
   } = drawer;
@@ -98,15 +101,21 @@ export function SideDrawer({ drawer, onScrimClick, children }: SideDrawerProps) 
       >
         {/* Resize handle — an invisible grab strip at the sheet's inline-start
             inner edge (kept inside the rounded, clipped panel). A soft primary
-            rail appears on hover. Drag to resize, double-click to reset. */}
+            rail appears on hover or keyboard focus. Drag or use arrow keys to
+            resize; double-click or press Enter to reset. */}
         <div
           role="separator"
+          tabIndex={isOpen ? 0 : -1}
           aria-orientation="vertical"
           aria-label={t("sidebar:resizeHandle")}
+          aria-valuemin={minWidth}
+          aria-valuenow={panelWidth}
+          aria-valuemax={maxWidth}
           title={t("sidebar:resetWidth")}
           onPointerDown={startResize}
+          onKeyDown={handleResizeKeyDown}
           onDoubleClick={resetWidth}
-          className="absolute inset-y-0 inset-s-0 z-30 w-1.5 cursor-col-resize bg-transparent transition-colors hover:bg-primary/40"
+          className="absolute inset-y-0 inset-s-0 z-30 w-1.5 cursor-col-resize bg-transparent transition-colors hover:bg-primary/40 focus-visible:bg-primary/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
         />
         {children}
       </div>

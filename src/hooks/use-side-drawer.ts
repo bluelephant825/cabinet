@@ -2,6 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useIsMobile } from "@/hooks/use-is-mobile";
+import {
+  clampDrawerWidth,
+  computeKeyboardResizeWidth,
+  computePointerResizeWidth,
+  safeReadDrawerWidth,
+  safeWriteDrawerWidth,
+} from "@/lib/ui/side-drawer-math";
 
 export interface UseSideDrawerOptions {
   /** Drives the open/close animation. */
@@ -28,22 +35,37 @@ export interface UseSideDrawer {
   /** True while the user drags the resize handle (disables the tween). */
   resizing: boolean;
   panelWidth: number;
+  minWidth: number;
+  maxWidth: number;
   defaultWidth: number;
   setPanelWidth: (value: number) => void;
-  /** Reset to the default width (handle double-click). */
+  /** Reset to the default width (handle double-click or Enter). */
   resetWidth: () => void;
   /** Pointer-down on the resize handle. */
   startResize: (event: React.PointerEvent<HTMLDivElement>) => void;
+  /** Keyboard resize on the separator handle (Arrows, Home, End, Enter). */
+  handleResizeKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => void;
   /** Wire to the desktop wrapper's onTransitionEnd to defer unmount. */
   onWrapperTransitionEnd: (event: React.TransitionEvent) => void;
 }
 
+function prefersReducedMotion(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  try {
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * The bespoke side-drawer mechanics extracted from the old AIPanel: a
- * width-tween that pushes the main content (the drawer is a flex sibling),
- * deferred unmount so the close animation can play, a draggable + RTL-aware
- * resize handle, and width persistence. Mobile is handled by the consumer
- * as a fixed overlay.
+ * The bespoke side-drawer mechanics: a width-tween that pushes the main
+ * content (the drawer is a flex sibling), deferred unmount so the close
+ * animation can play, a pointer + keyboard + RTL-aware resize handle,
+ * reduced-motion and focus-return support, and storage-safe width persistence
+ * committed on drag end / keyboard activity.
  */
 export function useSideDrawer({
   isOpen,
@@ -56,24 +78,50 @@ export function useSideDrawer({
   const isMobile = useIsMobile();
 
   const clamp = useCallback(
-    (value: number) => Math.min(maxWidth, Math.max(minWidth, value)),
+    (value: number) => clampDrawerWidth(value, minWidth, maxWidth),
     [minWidth, maxWidth]
   );
 
-  const [panelWidth, setPanelWidth] = useState(() => {
-    if (typeof window === "undefined") return defaultWidth;
-    const stored = window.localStorage.getItem(storageKey);
-    const parsed = stored ? Number(stored) : NaN;
-    return Number.isFinite(parsed)
-      ? Math.min(maxWidth, Math.max(minWidth, parsed))
-      : defaultWidth;
-  });
+  const [panelWidth, setPanelWidthState] = useState(() =>
+    safeReadDrawerWidth(
+      typeof window !== "undefined" ? window.localStorage : null,
+      storageKey,
+      { minWidth, maxWidth, defaultWidth }
+    )
+  );
+  const latestWidthRef = useRef(panelWidth);
+  useEffect(() => {
+    latestWidthRef.current = panelWidth;
+  }, [panelWidth]);
+
+  const persistWidth = useCallback(
+    (width: number) => {
+      safeWriteDrawerWidth(
+        typeof window !== "undefined" ? window.localStorage : null,
+        storageKey,
+        clamp(width)
+      );
+    },
+    [storageKey, clamp]
+  );
+
+  const setPanelWidth = useCallback(
+    (value: number) => {
+      const next = clamp(value);
+      latestWidthRef.current = next;
+      setPanelWidthState(next);
+      persistWidth(next);
+    },
+    [clamp, persistWidth]
+  );
 
   const resizeStateRef = useRef<{
     startX: number;
     startWidth: number;
     rtl: boolean;
   } | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(isOpen);
 
   // Push/release: keep the panel mounted through the close so its width
   // can animate back to 0. `present` gates mount; `expanded` drives the
@@ -82,14 +130,30 @@ export function useSideDrawer({
   const [expanded, setExpanded] = useState(false);
   const [resizing, setResizing] = useState(false);
 
-  // Adjust during render (react.dev/learn/you-might-not-need-an-effect)
-  // instead of syncing via effects (react-hooks/set-state-in-effect):
-  // opening mounts the panel in the same pass — still at width 0, the
-  // expand only happens in the rAF below — and closing drops the width
-  // target so the collapse tween starts immediately. The exit unmount
-  // stays deferred to onWrapperTransitionEnd.
   if (isOpen && !present) setPresent(true);
   if (!isOpen && expanded) setExpanded(false);
+
+  // Track focus return on open/close and honor reduced motion when closing.
+  useEffect(() => {
+    if (isOpen && !wasOpenRef.current) {
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      returnFocusRef.current = active instanceof HTMLElement ? active : null;
+    } else if (!isOpen && wasOpenRef.current) {
+      const target = returnFocusRef.current;
+      returnFocusRef.current = null;
+      if (target && target.isConnected) {
+        requestAnimationFrame(() => {
+          if (target.isConnected) target.focus({ preventScroll: true });
+        });
+      }
+      if (!keepMounted && prefersReducedMotion()) {
+        const raf = requestAnimationFrame(() => setPresent(false));
+        wasOpenRef.current = isOpen;
+        return () => cancelAnimationFrame(raf);
+      }
+    }
+    wasOpenRef.current = isOpen;
+  }, [isOpen, keepMounted]);
 
   useEffect(() => {
     if (!present || !isOpen) return;
@@ -100,34 +164,38 @@ export function useSideDrawer({
   }, [present, isOpen]);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    window.localStorage.setItem(storageKey, String(panelWidth));
-  }, [storageKey, panelWidth]);
-
-  useEffect(() => {
     function handlePointerMove(event: PointerEvent) {
       const drag = resizeStateRef.current;
       if (!drag) return;
-      // Panel is docked to the inline-end; dragging its inline-start edge
-      // toward the page center widens it. RTL flips the screen-space sign.
-      const delta = drag.startX - event.clientX;
-      const next = drag.startWidth + (drag.rtl ? -delta : delta);
-      setPanelWidth(clamp(next));
+      const next = computePointerResizeWidth(
+        drag.startWidth,
+        drag.startX,
+        event.clientX,
+        drag.rtl,
+        minWidth,
+        maxWidth
+      );
+      latestWidthRef.current = next;
+      setPanelWidthState(next);
     }
-    function handlePointerUp() {
+    function handlePointerEnd() {
       if (!resizeStateRef.current) return;
       resizeStateRef.current = null;
       setResizing(false);
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
+      // Commit width once at drag end instead of on every pointermove frame.
+      persistWidth(latestWidthRef.current);
     }
     window.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointerup", handlePointerEnd);
+    window.addEventListener("pointercancel", handlePointerEnd);
     return () => {
       window.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointerup", handlePointerEnd);
+      window.removeEventListener("pointercancel", handlePointerEnd);
     };
-  }, [clamp]);
+  }, [minWidth, maxWidth, persistWidth]);
 
   const startResize = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
@@ -135,7 +203,7 @@ export function useSideDrawer({
       setResizing(true);
       resizeStateRef.current = {
         startX: event.clientX,
-        startWidth: panelWidth,
+        startWidth: latestWidthRef.current,
         rtl:
           typeof document !== "undefined" &&
           document.documentElement.dir === "rtl",
@@ -143,12 +211,35 @@ export function useSideDrawer({
       document.body.style.cursor = "col-resize";
       document.body.style.userSelect = "none";
     },
-    [panelWidth]
+    []
   );
 
-  const resetWidth = useCallback(
-    () => setPanelWidth(defaultWidth),
-    [defaultWidth]
+  const resetWidth = useCallback(() => {
+    const next = clamp(defaultWidth);
+    latestWidthRef.current = next;
+    setPanelWidthState(next);
+    persistWidth(next);
+  }, [clamp, defaultWidth, persistWidth]);
+
+  const handleResizeKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      const rtl =
+        typeof document !== "undefined" &&
+        document.documentElement.dir === "rtl";
+      const next = computeKeyboardResizeWidth(
+        latestWidthRef.current,
+        event.key,
+        event.shiftKey,
+        rtl,
+        { minWidth, maxWidth, defaultWidth }
+      );
+      if (next === null) return;
+      event.preventDefault();
+      latestWidthRef.current = next;
+      setPanelWidthState(next);
+      persistWidth(next);
+    },
+    [minWidth, maxWidth, defaultWidth, persistWidth]
   );
 
   const onWrapperTransitionEnd = useCallback(
@@ -168,14 +259,17 @@ export function useSideDrawer({
   return {
     isMobile,
     isOpen,
-    shouldRender: isMobile && !keepMounted ? isOpen : present,
+    shouldRender: keepMounted || (isMobile ? isOpen : present),
     expanded,
     resizing,
     panelWidth,
+    minWidth,
+    maxWidth,
     defaultWidth,
     setPanelWidth,
     resetWidth,
     startResize,
+    handleResizeKeyDown,
     onWrapperTransitionEnd,
   };
 }

@@ -693,8 +693,9 @@ function TreeNodeImpl({
   const isExpanded = useTreeStore(
     (s) => hasChildren && s.expandedPaths.has(node.path)
   );
-  const focusTick = useTreeStore((s) => s.focusTick);
-  const focusTargetPath = useTreeStore((s) => s.focusTargetPath);
+  const focusTick = useTreeStore((s) =>
+    s.focusTargetPath === node.path ? s.focusTick : 0
+  );
   const isChanged = useTreeStore((s) => s.recentlyChanged.has(node.path));
   const toggleExpand = useTreeStore((s) => s.toggleExpand);
   const expandPath = useTreeStore((s) => s.expandPath);
@@ -855,7 +856,7 @@ function TreeNodeImpl({
   );
 
   useEffect(() => {
-    if (!isSelected || focusTargetPath !== node.path || focusTick === 0) return;
+    if (!isSelected || focusTick === 0) return;
     const el = rowRef.current;
     if (!el) return;
     const viewport = el.closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
@@ -876,7 +877,7 @@ function TreeNodeImpl({
     setBlink(true);
     const t = setTimeout(() => setBlink(false), 1400);
     return () => clearTimeout(t);
-  }, [isSelected, focusTick, focusTargetPath, node.path]);
+  }, [isSelected, focusTick, node.path]);
 
   // File-explorer keys for the selected row: F2 → rename, Cmd+Backspace
   // (macOS) / Del → delete. Gated on isSelected so exactly one row's
