@@ -469,6 +469,28 @@ fn is_internal_target_type_and_url(target_type: &str, url: &str) -> bool {
     url.starts_with("chrome://") || url.starts_with("devtools://")
 }
 
+const SHIFT_CLICK_SAME_TAB_SCRIPT: &str = r#"(() => {
+  if (window.__cabinetShiftClickInstalled || window.cabinetHost) return;
+  window.__cabinetShiftClickInstalled = true;
+  document.addEventListener("click", (e) => {
+    if (e.defaultPrevented || e.button !== 0 || !e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return;
+    const path = typeof e.composedPath === "function" ? e.composedPath() : [e.target];
+    let anchor = null;
+    for (const node of path) {
+      if (node && node.tagName && String(node.tagName).toLowerCase() === "a" && node.href) {
+        anchor = node;
+        break;
+      }
+    }
+    if (!anchor || anchor.hasAttribute("download")) return;
+    const href = anchor.href;
+    if (!href || /^javascript:/i.test(href)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    window.location.assign(href);
+  }, true);
+})();"#;
+
 struct CdpSessionState {
     targets: HashMap<String, TrackedTarget>,
     sessions: HashMap<String, String>, // targetId -> sessionId
@@ -587,14 +609,22 @@ impl CdpPipeHandle {
                                                 .to_string();
                                             let prev_url = {
                                                 let mut st = state_bg.lock().unwrap();
-                                                let prev = st.targets.get(tid).map(|t| t.url.clone());
+                                                let prev = st.targets.get(tid).cloned();
+                                                let prev_url = prev.as_ref().map(|t| t.url.clone());
+                                                let merged_title = if !title.is_empty() {
+                                                    title.clone()
+                                                } else if prev_url.as_deref() == Some(url.as_str()) {
+                                                    prev.map(|t| t.title).unwrap_or_default()
+                                                } else {
+                                                    String::new()
+                                                };
                                                 st.targets.insert(
                                                     tid.to_string(),
                                                     TrackedTarget {
                                                         target_id: tid.to_string(),
                                                         target_type: ttype.to_string(),
                                                         url: url.clone(),
-                                                        title: title.clone(),
+                                                        title: merged_title,
                                                     },
                                                 );
                                                 if st.active_target_id.is_none()
@@ -602,7 +632,7 @@ impl CdpPipeHandle {
                                                 {
                                                     st.active_target_id = Some(tid.to_string());
                                                 }
-                                                prev
+                                                prev_url
                                             };
                                             if let Some(ref db) = history_db {
                                                 if url.starts_with("http://") || url.starts_with("https://") {
@@ -633,6 +663,10 @@ impl CdpPipeHandle {
                                             }
                                             // Enable Page domain so in-page link clicks and SPA
                                             // navigations immediately emit frameNavigated / navigatedWithinDocument.
+                                            let target_url = info
+                                                .get("url")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("");
                                             let req_id = next_id_bg.fetch_add(1, Ordering::Relaxed);
                                             let enable_msg = json!({
                                                 "id": req_id,
@@ -640,9 +674,27 @@ impl CdpPipeHandle {
                                                 "params": {},
                                                 "sessionId": sid,
                                             });
-                                            let encoded = encode_cdp_message(&enable_msg);
+                                            let mut batch = encode_cdp_message(&enable_msg);
+                                            if !is_internal_target_type_and_url(ttype, target_url) {
+                                                let script_id = next_id_bg.fetch_add(1, Ordering::Relaxed);
+                                                let add_script_msg = json!({
+                                                    "id": script_id,
+                                                    "method": "Page.addScriptToEvaluateOnNewDocument",
+                                                    "params": { "source": SHIFT_CLICK_SAME_TAB_SCRIPT },
+                                                    "sessionId": sid,
+                                                });
+                                                batch.extend_from_slice(&encode_cdp_message(&add_script_msg));
+                                                let eval_id = next_id_bg.fetch_add(1, Ordering::Relaxed);
+                                                let eval_msg = json!({
+                                                    "id": eval_id,
+                                                    "method": "Runtime.evaluate",
+                                                    "params": { "expression": SHIFT_CLICK_SAME_TAB_SCRIPT },
+                                                    "sessionId": sid,
+                                                });
+                                                batch.extend_from_slice(&encode_cdp_message(&eval_msg));
+                                            }
                                             if let Ok(mut w) = writer_bg.lock() {
-                                                let _ = w.write_all(&encoded);
+                                                let _ = w.write_all(&batch);
                                                 let _ = w.flush();
                                             }
                                         }
@@ -736,6 +788,22 @@ impl CdpPipeHandle {
                                             if let Some(ref db) = history_db {
                                                 let _ = db.record_browser_history(url, "", None);
                                             }
+                                            emit_tab = true;
+                                        }
+                                    }
+                                }
+                                "Page.domContentEventFired" | "Page.loadEventFired" => {
+                                    if let Some(sid) = session_id {
+                                        let is_web_tab = {
+                                            let st = state_bg.lock().unwrap();
+                                            st.sessions
+                                                .iter()
+                                                .find(|(_, v)| v.as_str() == sid)
+                                                .and_then(|(tid, _)| st.targets.get(tid))
+                                                .map(|t| !is_internal_target_type_and_url(&t.target_type, &t.url))
+                                                .unwrap_or(false)
+                                        };
+                                        if is_web_tab {
                                             emit_tab = true;
                                         }
                                     }
@@ -912,6 +980,29 @@ impl CdpPipeHandle {
             .sessions
             .insert(target_id.to_string(), sid.clone());
         let _ = self.send("Page.enable", Some(json!({})), Some(&sid)).await;
+        let is_web_tab = {
+            let st = self.state.lock().unwrap();
+            st.targets
+                .get(target_id)
+                .map(|t| !is_internal_target_type_and_url(&t.target_type, &t.url))
+                .unwrap_or(true)
+        };
+        if is_web_tab {
+            let _ = self
+                .send(
+                    "Page.addScriptToEvaluateOnNewDocument",
+                    Some(json!({ "source": SHIFT_CLICK_SAME_TAB_SCRIPT })),
+                    Some(&sid),
+                )
+                .await;
+            let _ = self
+                .send(
+                    "Runtime.evaluate",
+                    Some(json!({ "expression": SHIFT_CLICK_SAME_TAB_SCRIPT })),
+                    Some(&sid),
+                )
+                .await;
+        }
         Ok(sid)
     }
 
@@ -979,35 +1070,42 @@ impl CdpPipeHandle {
         if candidate_ids.is_empty() {
             return;
         }
-        if candidate_ids.len() == 1 {
-            self.state.lock().unwrap().active_target_id = Some(candidate_ids[0].clone());
-            return;
-        }
-
-        let mut visible_id: Option<String> = None;
-        for tid in &candidate_ids {
-            if let Ok(sid) = self.session_for(tid).await {
-                if let Ok(res) = self
-                    .send(
-                        "Runtime.evaluate",
-                        Some(json!({
-                            "expression": "document.visibilityState",
-                            "returnByValue": true,
-                        })),
-                        Some(&sid),
-                    )
-                    .await
-                {
-                    if res.pointer("/result/value").and_then(Value::as_str) == Some("visible") {
-                        visible_id = Some(tid.clone());
-                        break;
+        let chosen = if candidate_ids.len() == 1 {
+            Some(candidate_ids[0].clone())
+        } else {
+            let mut visible_id: Option<String> = None;
+            for tid in &candidate_ids {
+                if let Ok(sid) = self.session_for(tid).await {
+                    if let Ok(res) = self
+                        .send(
+                            "Runtime.evaluate",
+                            Some(json!({
+                                "expression": "document.visibilityState",
+                                "returnByValue": true,
+                            })),
+                            Some(&sid),
+                        )
+                        .await
+                    {
+                        if res.pointer("/result/value").and_then(Value::as_str) == Some("visible") {
+                            visible_id = Some(tid.clone());
+                            break;
+                        }
                     }
                 }
             }
-        }
+            visible_id.or_else(|| candidate_ids.into_iter().next())
+        };
 
-        let chosen = visible_id.or_else(|| candidate_ids.into_iter().next());
         if let Some(id) = chosen {
+            let _ = self
+                .send("Target.activateTarget", Some(json!({ "targetId": id })), None)
+                .await;
+            if let Ok(sid) = self.session_for(&id).await {
+                let _ = self
+                    .send("Page.bringToFront", Some(json!({})), Some(&sid))
+                    .await;
+            }
             self.state.lock().unwrap().active_target_id = Some(id);
         }
     }
@@ -1095,6 +1193,13 @@ impl ChromiumHostManager {
 
     pub fn set_history_db(&self, db: CabinetDb) {
         self.inner.lock().unwrap().history_db = Some(db);
+    }
+
+    fn emit_browser_event(&self, event_type: &str) {
+        let cb = self.inner.lock().unwrap().on_browser_event.clone();
+        if let Some(cb) = cb {
+            cb(event_type);
+        }
     }
 
     fn cdp_handle(&self) -> CoreResult<Arc<CdpPipeHandle>> {
@@ -1287,12 +1392,15 @@ impl ChromiumHostManager {
                         .await;
                 }
             }
-            let mut st = cdp.state.lock().unwrap();
-            if let Some(t) = st.targets.get_mut(id) {
-                t.url = "about:blank".into();
-                t.title.clear();
+            {
+                let mut st = cdp.state.lock().unwrap();
+                if let Some(t) = st.targets.get_mut(id) {
+                    t.url = "about:blank".into();
+                    t.title.clear();
+                }
+                st.active_target_id = Some(id.to_string());
             }
-            st.active_target_id = Some(id.to_string());
+            self.emit_browser_event("browser:tab");
             return Ok(());
         }
 
@@ -1307,6 +1415,7 @@ impl ChromiumHostManager {
             }
         }
         cdp.ensure_active_target().await;
+        self.emit_browser_event("browser:tab");
         Ok(())
     }
 

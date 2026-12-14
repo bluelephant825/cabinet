@@ -95,6 +95,7 @@ test("navigation completion refreshes metadata even when the title event arrived
   let displayed = [tab], refreshes = 0;
   const effect = vm.runInNewContext(navigationScript, {
     activeEngine: "sidecar", navigationRequest: request,
+    activeRoom: ".",
     restoreSidecarSessionRef: { current: false }, sidecarNavigationRef: { current: null },
     sidecarStatusRef: { current: { status: "running" } }, sidecarTabsLoadedRef: { current: true },
     sidecarTabsRef, pendingSidecarOpenRef: { current: null },
@@ -102,6 +103,9 @@ test("navigation completion refreshes metadata even when the title event arrived
     loadSidecarTabs: async () => sidecarTabsRef.current,
     navigateSidecarTab: async () => ({ tab: { ...tab, url: request.url } }),
     setSidecarTabs: (tabs: typeof displayed) => { displayed = tabs; },
+    storeSyncTabs: () => {},
+    refreshActiveTabHistoryNow: () => Promise.resolve(),
+    window: { setTimeout: () => 0 },
     completeBrowseNavigation: () => { pending = null; }, syncBrowseUrl: () => {},
     refreshSidecarTabs: () => { assert.equal(pending, null); refreshes++; displayed = [{ ...tab, url: request.url, title: "Offrun" }]; },
     setSidecarFailedUrl: () => assert.fail("navigation should succeed"),
@@ -124,6 +128,9 @@ test("tab events received during hydration trigger a fresh follow-up instead of 
     useAppStore: { getState: () => ({ browseNavigationRequest: null }) },
     listSidecarTabs: () => new Promise<typeof displayed>((resolve) => resolves.push(resolve)),
     setSidecarTabs: (tabs: typeof displayed) => { displayed = tabs; },
+    storeSyncTabs: () => {},
+    setAddressValue: () => {},
+    syncBrowseUrl: () => {},
     syncActiveSidecarTabRef: { current: () => {} },
     loadSidecarTabs: async () => [] as typeof displayed,
   };
@@ -152,6 +159,7 @@ test("a tab snapshot fetched before a newer navigation is discarded and rehydrat
     useAppStore: { getState: () => ({ browseNavigationVersion: version }) },
     listSidecarTabs: () => new Promise<typeof displayed>((resolve) => resolves.push(resolve)),
     setSidecarTabs: (tabs: typeof displayed) => { displayed = tabs; },
+    storeSyncTabs: () => {},
   };
   const load = vm.runInNewContext(loadTabsScript, context) as () => Promise<typeof displayed>;
   const pending = load();
@@ -165,27 +173,34 @@ test("a tab snapshot fetched before a newer navigation is discarded and rehydrat
   assert.equal(displayed[0].title, "Offrun");
 });
 
-test("browser Back from RSS restores the reader without going back in an existing web tab", () => {
-  let returned = 0, browserBacks = 0;
+test("browser Back only uses the active web tab's history in sidecar mode", () => {
+  let browserBacks = 0;
   const back = vm.runInNewContext(backScript, {
-    onReturnToSource: () => { returned++; },
     activeEngine: "sidecar",
     sidecarTabsRef: { current: [{ id: "existing", active: true }] },
     backSidecarTab: () => { browserBacks++; return Promise.resolve({ ok: true }); },
-    iframeNavActionRef: { current: null },
-  }) as () => void;
-  back();
-  assert.equal(returned, 1);
-  assert.equal(browserBacks, 0);
-});
-
-test("browser Back without an RSS source still uses the web page's history", () => {
-  let browserBacks = 0;
-  const back = vm.runInNewContext(backScript, {
-    onReturnToSource: undefined,
-    activeEngine: "native",
-    iframeRef: { current: { contentWindow: { history: { back: () => { browserBacks++; } } } } },
+    applySidecarHistoryResult: () => {},
+    refreshActiveTabHistoryNow: () => Promise.resolve(),
+    refreshSidecarTabs: () => {},
   }) as () => void;
   back();
   assert.equal(browserBacks, 1);
+});
+
+test("browser Back navigates iframe web history in native mode", () => {
+  const navigated: string[] = [];
+  const iframeHistoryRef = { current: ["https://a.example", "https://b.example"] };
+  const iframeHistoryIndexRef = { current: 1 };
+  const iframeNavActionRef = { current: null as string | null };
+  const back = vm.runInNewContext(backScript, {
+    activeEngine: "native",
+    iframeHistoryRef,
+    iframeHistoryIndexRef,
+    iframeNavActionRef,
+    setAppMode: (_mode: string, url: string) => { navigated.push(url); },
+  }) as () => void;
+  back();
+  assert.deepEqual(navigated, ["https://a.example"]);
+  assert.equal(iframeHistoryIndexRef.current, 0);
+  assert.equal(iframeNavActionRef.current, "back");
 });

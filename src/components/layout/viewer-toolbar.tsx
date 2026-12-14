@@ -73,6 +73,7 @@ export function ViewerModeButtons({ path }: { path?: string }) {
   const { t } = useLocale();
   const appMode = useAppStore((s) => s.appMode);
   const setAppMode = useAppStore((s) => s.setAppMode);
+  const setSidebarDrawer = useAppStore((s) => s.setSidebarDrawer);
 
   const nodes = useTreeStore((s) => s.nodes);
   const selectedPath = useTreeStore((s) => s.selectedPath);
@@ -82,9 +83,12 @@ export function ViewerModeButtons({ path }: { path?: string }) {
     [nodes, sourcePath]
   );
 
-  // Map the current file to an in-app browser URL: websites/apps open their
-  // index.html, directories/cabinets their index.md, markdown its <name>.md,
-  // everything else the raw asset.
+  // Only pass a file-derived URL into Browser view for content that is
+  // actually hosted/previewed as a web page or browser editor (websites, apps,
+  // standalone HTML, draw.io/Excalidraw, 3D models, media player). Native files
+  // such as Markdown, CSV, PDF, Office docs, and Mermaid diagrams stay in their
+  // dedicated viewers so switching to Browse mode preserves the user's open web
+  // tabs instead of loading or downloading raw assets.
   const browseModeUrl = useMemo(() => {
     if (!sourcePath) return null;
     const lower = sourcePath.toLowerCase();
@@ -107,20 +111,28 @@ export function ViewerModeButtons({ path }: { path?: string }) {
     if (sourceNode?.type === "excalidraw") {
       return `${window.location.origin}/excalidraw/editor?path=${sourcePath}`;
     }
-    // Check the markdown file case before directory/cabinet: a `<name>.md` page
-    // can carry sub-pages and so be typed "directory", but its content still
-    // lives at `<name>.md`, not an `index.md` inside the folder.
-    if (lower.endsWith(".md")) {
+    if (lower.endsWith(".html") || lower.endsWith(".htm")) {
       return assetUrl;
     }
-    if (sourceNode?.type === "directory" || sourceNode?.type === "cabinet") {
-      return `${assetUrl}/index.md`;
-    }
-    return assetUrl;
+    return null;
   }, [sourcePath, sourceNode?.type]);
 
+  const openEditMode = () => {
+    setSidebarDrawer("data");
+    setAppMode("edit");
+  };
+
+  const openCanvasMode = () => {
+    setSidebarDrawer("data");
+    setAppMode("canvas");
+  };
+
   const openBrowseMode = () => {
-    setAppMode("browse", useAppStore.getState().section.type === "page" ? browseModeUrl ?? undefined : undefined);
+    setSidebarDrawer("tabs");
+    setAppMode(
+      "browse",
+      useAppStore.getState().section.type === "page" ? browseModeUrl ?? undefined : undefined,
+    );
   };
 
   return (
@@ -138,7 +150,7 @@ export function ViewerModeButtons({ path }: { path?: string }) {
           <button
             aria-label={t("editor:header.canvasMode")}
             title={t("editor:header.canvasMode")}
-            onClick={() => setAppMode("canvas")}
+            onClick={openCanvasMode}
             className="inline-flex items-center justify-center rounded-md h-7 w-7 hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
           >
             <Layout className="h-4 w-4" />
@@ -150,7 +162,7 @@ export function ViewerModeButtons({ path }: { path?: string }) {
           <button
             aria-label={t("editor:header.editMode")}
             title={t("editor:header.editMode")}
-            onClick={() => setAppMode("edit")}
+            onClick={openEditMode}
             className="inline-flex items-center justify-center rounded-md h-7 w-7 hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
           >
             <Archive className="h-4 w-4" />
@@ -158,7 +170,7 @@ export function ViewerModeButtons({ path }: { path?: string }) {
           <button
             aria-label={t("editor:header.canvasMode")}
             title={t("editor:header.canvasMode")}
-            onClick={() => setAppMode("canvas")}
+            onClick={openCanvasMode}
             className="inline-flex items-center justify-center rounded-md h-7 w-7 hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
           >
             <Layout className="h-4 w-4" />
@@ -170,7 +182,7 @@ export function ViewerModeButtons({ path }: { path?: string }) {
           <button
             aria-label={t("editor:header.editMode")}
             title={t("editor:header.editMode")}
-            onClick={() => setAppMode("edit")}
+            onClick={openEditMode}
             className="inline-flex items-center justify-center rounded-md h-7 w-7 hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
           >
             <Archive className="h-4 w-4" />

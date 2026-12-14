@@ -488,7 +488,7 @@ export function useRoute() {
       if (window.location.pathname !== canonical) {
         window.history.replaceState(null, "", canonical);
       }
-      useAppStore.getState().recordNav(canonical);
+      useAppStore.getState().recordNav(canonical, useAppStore.getState().appMode);
       requestAnimationFrame(() => {
         suppress.current = false;
       });
@@ -498,11 +498,11 @@ export function useRoute() {
   // Reflect store changes into the URL (replaceState, matching the prior
   // behavior; the app's own back/forward uses the nav history below).
   useEffect(() => {
-    const writeUrl = (path: string) => {
+    const writeUrl = (path: string, mode = useAppStore.getState().appMode) => {
       if (window.location.pathname !== path) {
         window.history.replaceState(null, "", path);
-        useAppStore.getState().recordNav(path);
       }
+      useAppStore.getState().recordNav(path, mode);
     };
     const unsubApp = useAppStore.subscribe((state, prev) => {
       if (suppress.current) return;
@@ -511,15 +511,21 @@ export function useRoute() {
         state.section.slug !== prev.section.slug ||
         state.section.cabinetPath !== prev.section.cabinetPath ||
         state.section.agentsTab !== prev.section.agentsTab ||
-        state.section.taskId !== prev.section.taskId
+        state.section.taskId !== prev.section.taskId ||
+        state.section.libraryTab !== prev.section.libraryTab ||
+        state.appMode !== prev.appMode
       ) {
-        writeUrl(buildPath(state.section, useTreeStore.getState().selectedPath));
+        writeUrl(
+          buildPath(state.section, useTreeStore.getState().selectedPath),
+          state.appMode,
+        );
       }
     });
     const unsubTree = useTreeStore.subscribe((state, prev) => {
       if (suppress.current) return;
       if (state.selectedPath !== prev.selectedPath && state.selectedPath) {
-        writeUrl(buildPath(useAppStore.getState().section, state.selectedPath));
+        const app = useAppStore.getState();
+        writeUrl(buildPath(app.section, state.selectedPath), app.appMode);
       }
     });
     return () => {
@@ -535,7 +541,10 @@ export function useRoute() {
       const route = parsePath(window.location.pathname);
       suppress.current = true;
       void applyCleanRoute(route).finally(() => {
-        useAppStore.getState().recordNav(window.location.pathname);
+        useAppStore.getState().recordNav(
+          window.location.pathname,
+          useAppStore.getState().appMode,
+        );
         requestAnimationFrame(() => {
           suppress.current = false;
         });

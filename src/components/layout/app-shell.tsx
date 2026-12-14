@@ -1090,12 +1090,13 @@ export function AppShell() {
 
   // Determine what to render in the main area
   const renderContent = () => {
-    // Keep RssReader mounted while browsing an RSS link so returning preserves scroll.
+    // Keep RssReader mounted while browsing an RSS link so returning via the
+    // top-bar app navigation arrows preserves scroll.
     if (section.type === "rss") {
       return (
         <div className="flex flex-1 min-h-0 flex-col">
           <div className={appMode === "browse" ? "hidden" : "contents"}><RssReader /></div>
-          {appMode === "browse" && <BrowserView onReturnToSource={() => setAppMode("edit")} />}
+          {appMode === "browse" && <BrowserView />}
         </div>
       );
     }
@@ -1103,7 +1104,7 @@ export function AppShell() {
       return (
         <div className="flex flex-1 min-h-0 flex-col">
           <div className={appMode === "browse" ? "hidden" : "contents"}><LibraryView /></div>
-          {appMode === "browse" && <BrowserView onReturnToSource={() => setAppMode("edit")} />}
+          {appMode === "browse" && <BrowserView />}
         </div>
       );
     }
@@ -1306,7 +1307,7 @@ export function AppShell() {
     if (isMermaid && (selectedNode || selectedPath)) {
       const mmdPath = selectedNode?.path || selectedPath!;
       const mmdTitle = selectedNode?.frontmatter?.title || selectedNode?.name || mmdPath.split("/").pop() || "Diagram";
-      return <MermaidViewer path={mmdPath} title={mmdTitle} />;
+      return <MermaidViewer key={mmdPath} path={mmdPath} title={mmdTitle} />;
     }
 
     if ((isDrawio || isExcalidraw) && (selectedNode || selectedPath)) {

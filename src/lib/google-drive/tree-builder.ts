@@ -126,6 +126,8 @@ async function buildDriveNodes(
       ".pptx": "pptx",
       ".csv": "csv",
       ".ipynb": "notebook",
+      ".mermaid": "mermaid",
+      ".mmd": "mermaid",
     };
 
     const fileType = typeMap[ext];

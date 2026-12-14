@@ -73,7 +73,9 @@ pub fn mime_type_for_path(path: &Path) -> &'static str {
         "css" => "text/css; charset=utf-8",
         "js" | "mjs" | "cjs" => "application/javascript; charset=utf-8",
         "html" | "htm" => "text/html; charset=utf-8",
-        "csv" | "typ" | "txt" | "md" | "markdown" => "text/plain; charset=utf-8",
+        "csv" | "typ" | "txt" | "md" | "markdown" | "mermaid" | "mmd" => {
+            "text/plain; charset=utf-8"
+        }
         "json" | "ipynb" => "application/json; charset=utf-8",
         "xml" | "drawio" | "dio" => "application/xml; charset=utf-8",
         "yaml" | "yml" => "text/yaml; charset=utf-8",
@@ -118,6 +120,8 @@ fn is_no_cache_ext(ext: &str) -> bool {
             | "yml"
             | "ipynb"
             | "typ"
+            | "mermaid"
+            | "mmd"
             | "svg"
             | "drawio"
             | "dio"
@@ -346,5 +350,16 @@ mod tests {
 
         delete_asset(tmp.path(), "work/data.csv").unwrap();
         assert!(stat_asset(tmp.path(), "work/data.csv").is_err());
+    }
+
+    #[test]
+    fn serves_mermaid_diagrams_as_inline_text_not_octet_stream() {
+        let tmp = TempDir::new().unwrap();
+        for rel in ["diagrams/venn.mermaid", "diagrams/flow.mmd"] {
+            write_asset_atomic(tmp.path(), rel, b"graph TD\n  A --> B\n").unwrap();
+            let (_, meta) = stat_asset(tmp.path(), rel).unwrap();
+            assert_eq!(meta.content_type, "text/plain; charset=utf-8");
+            assert_eq!(meta.cache_control, "private, no-cache, must-revalidate");
+        }
     }
 }

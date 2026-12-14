@@ -53,6 +53,8 @@ const MIME_TYPES: Record<string, string> = {
   ".yml": "text/yaml",
   ".tex": "text/x-tex",
   ".typ": "text/plain",
+  ".mermaid": "text/plain; charset=utf-8",
+  ".mmd": "text/plain; charset=utf-8",
   ".txt": "text/plain",
   ".md": "text/plain",
   ".markdown": "text/plain",
@@ -72,6 +74,7 @@ const MIME_TYPES: Record<string, string> = {
 const NO_CACHE_EXTS = new Set([
   ".html", ".tex", ".csv", ".md", ".markdown", ".txt",
   ".json", ".xml", ".yaml", ".yml", ".ipynb", ".typ",
+  ".mermaid", ".mmd",
   ".svg", ".drawio", ".dio",
 ]);
 

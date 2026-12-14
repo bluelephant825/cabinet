@@ -76,7 +76,7 @@ export function MermaidViewer({ path, title }: MermaidViewerProps) {
     setIsPanning(false);
   }, []);
 
-  const assetUrl = `/api/assets/${path}`;
+  const assetUrl = `/api/assets/${path.split("/").map(encodeURIComponent).join("/")}`;
 
   const fetchAndRender = useCallback(async () => {
     setLoading(true);

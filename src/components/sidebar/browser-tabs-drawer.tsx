@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   DndContext,
   DragOverlay,
+  MeasuringStrategy,
   PointerSensor,
   closestCenter,
   pointerWithin,
@@ -18,6 +19,7 @@ import {
 import {
   SortableContext,
   arrayMove,
+  rectSortingStrategy,
   useSortable,
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
@@ -66,6 +68,7 @@ import { normalizeRoomKey, useBrowserStore } from "@/stores/browser-store";
 import {
   displayDomainFor,
   reloadTab,
+  type BrowserFavoriteItem,
   type BrowserFolderTabItem,
   type BrowserTabFolder,
   type SidecarTab,
@@ -99,6 +102,97 @@ type VerticalTabItem = {
   active: boolean;
   liveTab?: SidecarTab;
 };
+
+function SortableFavoriteTile({
+  fav,
+  live,
+  onOpen,
+  onCloseLive,
+  onUnpin,
+}: {
+  fav: BrowserFavoriteItem;
+  live?: SidecarTab;
+  onOpen: () => void;
+  onCloseLive: (tabId: string) => void;
+  onUnpin: () => void;
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: `fav:${fav.id}`,
+    data: { kind: "favorite", favorite: fav },
+  });
+
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+  };
+
+  const isActive = Boolean(live?.active);
+  const label = live?.title?.trim() || fav.title || displayDomainFor(fav.url);
+
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger className="inline-flex">
+        <button
+          ref={setNodeRef}
+          style={style}
+          {...attributes}
+          {...listeners}
+          type="button"
+          onClick={() => {
+            if (!isDragging) onOpen();
+          }}
+          title={`${label}\n${fav.url}`}
+          aria-label={label}
+          className={cn(
+            "relative flex h-10 w-10 aspect-square items-center justify-center rounded-lg border p-2 transition-all cursor-pointer touch-none select-none",
+            isActive
+              ? "border-amber-700/45 bg-[#E4D1B7] shadow-xs ring-1 ring-border/70"
+              : "border-border/60 bg-background/80 hover:bg-accent/80 hover:border-border",
+            isDragging && "opacity-40",
+          )}
+        >
+          <SiteFavicon url={fav.url} faviconUrl={fav.faviconUrl} size="md" />
+          {live && (
+            <span
+              className={cn(
+                "absolute bottom-1 h-1 w-1 rounded-full",
+                isActive ? "bg-amber-700 dark:bg-amber-300" : "bg-foreground/35",
+              )}
+            />
+          )}
+        </button>
+      </ContextMenuTrigger>
+      <ContextMenuContent className="w-44">
+        <ContextMenuItem onClick={onOpen}>
+          Open
+        </ContextMenuItem>
+        {live && (
+          <ContextMenuItem onClick={() => void reloadTab(live.id).catch(() => {})}>
+            <RefreshCw className="h-3.5 w-3.5 me-2" />
+            Reload
+          </ContextMenuItem>
+        )}
+        <ContextMenuItem
+          onClick={() => void navigator.clipboard?.writeText(fav.url).catch(() => {})}
+        >
+          <Copy className="h-3.5 w-3.5 me-2" />
+          Copy URL
+        </ContextMenuItem>
+        {live && (
+          <ContextMenuItem onClick={() => onCloseLive(live.id)}>
+            <X className="h-3.5 w-3.5 me-2" />
+            Close Tab
+          </ContextMenuItem>
+        )}
+        <ContextMenuSeparator />
+        <ContextMenuItem onClick={onUnpin}>
+          <PinOff className="h-3.5 w-3.5 me-2" />
+          Unpin Favorite
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
+  );
+}
 
 function SortableTabRow({
   item,
@@ -149,10 +243,12 @@ function SortableTabRow({
           style={style}
           {...attributes}
           {...listeners}
-          onClick={onSelect}
+          onClick={() => {
+            if (!isDragging) onSelect();
+          }}
           title={`${label}\n${item.url}`}
           className={cn(
-            "group flex items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors cursor-pointer select-none",
+            "group flex items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors cursor-pointer touch-none select-none",
             item.active
               ? "bg-[#E4D1B7]/85 text-foreground font-medium shadow-2xs ring-1 ring-border/60"
               : item.liveTab
@@ -176,7 +272,7 @@ function SortableTabRow({
               e.stopPropagation();
               onClose();
             }}
-            className="hidden h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground group-hover:inline-flex"
+            className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground transition-opacity"
             aria-label="Close tab"
             title="Close tab"
           >
@@ -434,6 +530,7 @@ export function BrowserTabsDrawer() {
   const pinFavorite = useBrowserStore((s) => s.pinFavorite);
   const updateFavoriteTabId = useBrowserStore((s) => s.updateFavoriteTabId);
   const unpinFavorite = useBrowserStore((s) => s.unpinFavorite);
+  const reorderFavorites = useBrowserStore((s) => s.reorderFavorites);
   const createTabFolder = useBrowserStore((s) => s.createTabFolder);
   const renameTabFolder = useBrowserStore((s) => s.renameTabFolder);
   const toggleTabFolderCollapsed = useBrowserStore((s) => s.toggleTabFolderCollapsed);
@@ -453,6 +550,7 @@ export function BrowserTabsDrawer() {
   >(null);
   const [folderNameInput, setFolderNameInput] = useState("");
   const [draggingTab, setDraggingTab] = useState<VerticalTabItem | null>(null);
+  const [draggingFavorite, setDraggingFavorite] = useState<BrowserFavoriteItem | null>(null);
 
   useEffect(() => {
     void loadWorkspace(activeRoom);
@@ -462,6 +560,7 @@ export function BrowserTabsDrawer() {
     const onNewTab = () => {
       setAppMode("browse");
       void openTabInRoom("about:blank", activeRoom).then(() => {
+        window.dispatchEvent(new CustomEvent("cabinet:browser-tabs-changed"));
         window.dispatchEvent(new CustomEvent("cabinet:focus-browser-address"));
       });
     };
@@ -495,10 +594,18 @@ export function BrowserTabsDrawer() {
     });
   }, [tabs, tabRoomMap, activeRoom, workspace?.openTabs]);
 
-  // Exclude tabs that are already represented as pinned favorites or folder items
+  // Exclude tabs that are already represented as pinned favorites (by tabId or URL) or folder items
   const pinnedUrlSet = useMemo(() => {
     const set = new Set<string>();
     for (const fav of favorites) set.add(normalizeUrlKey(fav.url));
+    return set;
+  }, [favorites]);
+
+  const pinnedTabIdSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const fav of favorites) {
+      if (fav.tabId) set.add(fav.tabId);
+    }
     return set;
   }, [favorites]);
 
@@ -521,6 +628,7 @@ export function BrowserTabsDrawer() {
 
     const liveUngrouped = roomTabs.filter(
       (t) =>
+        !pinnedTabIdSet.has(t.id) &&
         !pinnedUrlSet.has(normalizeUrlKey(t.url)) &&
         !folderTabIdSet.ids.has(t.id) &&
         !folderTabIdSet.urls.has(normalizeUrlKey(t.url)),
@@ -530,6 +638,7 @@ export function BrowserTabsDrawer() {
       if (!saved.url || saved.url === "about:blank") continue;
       const urlKey = normalizeUrlKey(saved.url);
       if (
+        (saved.tabId && pinnedTabIdSet.has(saved.tabId)) ||
         pinnedUrlSet.has(urlKey) ||
         (saved.tabId && folderTabIdSet.ids.has(saved.tabId)) ||
         folderTabIdSet.urls.has(urlKey)
@@ -586,7 +695,7 @@ export function BrowserTabsDrawer() {
     }
 
     return items;
-  }, [tabs.length, roomTabs, workspace?.openTabs, pinnedUrlSet, folderTabIdSet]);
+  }, [tabs.length, roomTabs, workspace?.openTabs, pinnedTabIdSet, pinnedUrlSet, folderTabIdSet]);
 
   const activeTab = useMemo(
     () => roomTabs.find((t) => t.active) ?? tabs.find((t) => t.active) ?? null,
@@ -594,31 +703,49 @@ export function BrowserTabsDrawer() {
   );
 
   const { setNodeRef: setFavDropRef, isOver: isFavOver } = useDroppable({ id: "drop:favorites" });
+  const { setNodeRef: setOpenTabsDropRef, isOver: isOpenTabsOver } = useDroppable({ id: "drop:open-tabs" });
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
   );
 
-  // Prefer direct pointer hits on the pinned favorites area and folder drop zones
-  // so dragging a tab onto the pinned grid always resolves to `drop:favorites`
-  // instead of snapping back to the nearest vertical tab row.
+  // Resolve drop targets intentionally based on what is being dragged:
+  // - Dragging a tab onto the pinned favorites grid (or onto an existing favorite tile) pins it.
+  // - Dragging a pinned favorite onto the open-tabs region (or onto a tab row) unpins it.
   const collisionDetection = useCallback<CollisionDetection>((args) => {
-    const pointerHits = pointerWithin(args);
-    if (pointerHits.length > 0) {
-      const favHit = pointerHits.find((c) => c.id === "drop:favorites");
-      if (favHit) return [favHit];
-      const folderHit = pointerHits.find((c) => String(c.id).startsWith("folder:"));
-      if (folderHit) return [folderHit];
-      return pointerHits;
-    }
-    const rectHits = rectIntersection(args);
-    if (rectHits.length > 0) {
-      const favHit = rectHits.find((c) => c.id === "drop:favorites");
-      if (favHit) return [favHit];
-      const folderHit = rectHits.find((c) => String(c.id).startsWith("folder:"));
-      if (folderHit) return [folderHit];
-      return rectHits;
-    }
+    const activeId = String(args.active.id);
+    const isDraggingTabItem = activeId.startsWith("tab:");
+    const isDraggingFavItem = activeId.startsWith("fav:");
+
+    const pickPreferred = (hits: ReturnType<CollisionDetection>) => {
+      if (hits.length === 0) return null;
+      if (isDraggingTabItem) {
+        const favHit = hits.find((c) => c.id === "drop:favorites" || String(c.id).startsWith("fav:"));
+        if (favHit) return [favHit];
+        const folderHit = hits.find((c) => String(c.id).startsWith("folder:"));
+        if (folderHit) return [folderHit];
+        const tabHit = hits.find((c) => String(c.id).startsWith("tab:"));
+        if (tabHit) return [tabHit];
+        return hits;
+      }
+      if (isDraggingFavItem) {
+        const openHit = hits.find(
+          (c) => c.id === "drop:open-tabs" || String(c.id).startsWith("tab:"),
+        );
+        if (openHit) return [openHit];
+        const folderHit = hits.find((c) => String(c.id).startsWith("folder:"));
+        if (folderHit) return [folderHit];
+        const favHit = hits.find((c) => String(c.id).startsWith("fav:") && String(c.id) !== activeId);
+        if (favHit) return [favHit];
+        return hits;
+      }
+      return hits;
+    };
+
+    const pointerPick = pickPreferred(pointerWithin(args));
+    if (pointerPick) return pointerPick;
+    const rectPick = pickPreferred(rectIntersection(args));
+    if (rectPick) return rectPick;
     return closestCenter(args);
   }, []);
 
@@ -639,6 +766,12 @@ export function BrowserTabsDrawer() {
   };
 
   const findFavoriteLiveTab = (fav: { url: string; tabId?: string }): SidecarTab | undefined => {
+    if (fav.tabId) {
+      const byExactId =
+        roomTabs.find((t) => t.id === fav.tabId) ??
+        tabs.find((t) => t.id === fav.tabId);
+      if (byExactId) return byExactId;
+    }
     const key = normalizeUrlKey(fav.url);
     const byUrl =
       roomTabs.find((t) => normalizeUrlKey(t.url) === key) ??
@@ -688,23 +821,67 @@ export function BrowserTabsDrawer() {
     const activeId = String(event.active.id);
     if (activeId.startsWith("tab:")) {
       const key = activeId.slice(4);
+      setDraggingFavorite(null);
       setDraggingTab(verticalTabs.find((t) => t.key === key) ?? null);
+    } else if (activeId.startsWith("fav:")) {
+      const favId = activeId.slice(4);
+      setDraggingTab(null);
+      setDraggingFavorite(favorites.find((f) => f.id === favId) ?? null);
     }
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
     setDraggingTab(null);
+    setDraggingFavorite(null);
     const { active, over } = event;
     if (!over) return;
     const activeId = String(active.id);
     const overId = String(over.id);
+
+    if (activeId.startsWith("fav:")) {
+      const favId = activeId.slice(4);
+      const draggedFav = favorites.find((f) => f.id === favId);
+      if (!draggedFav) return;
+
+      if (overId === "drop:open-tabs" || overId.startsWith("tab:")) {
+        unpinFavorite(favId, activeRoom);
+        return;
+      }
+
+      if (overId.startsWith("folder:")) {
+        const folderId = overId.slice(7);
+        const live = findFavoriteLiveTab(draggedFav);
+        addTabToFolder(
+          folderId,
+          {
+            url: live?.url || draggedFav.url,
+            title: live?.title?.trim() || draggedFav.title,
+            tabId: live?.id ?? draggedFav.tabId,
+            faviconUrl: draggedFav.faviconUrl,
+          },
+          activeRoom,
+        );
+        unpinFavorite(favId, activeRoom);
+        return;
+      }
+
+      if (overId.startsWith("fav:") && activeId !== overId) {
+        const oldIdx = favorites.findIndex((f) => `fav:${f.id}` === activeId);
+        const newIdx = favorites.findIndex((f) => `fav:${f.id}` === overId);
+        if (oldIdx >= 0 && newIdx >= 0) {
+          const next = arrayMove(favorites, oldIdx, newIdx);
+          reorderFavorites(next.map((f) => f.id), activeRoom);
+        }
+      }
+      return;
+    }
 
     if (activeId.startsWith("tab:")) {
       const key = activeId.slice(4);
       const dragged = verticalTabs.find((t) => t.key === key);
       if (!dragged) return;
 
-      if (overId === "drop:favorites") {
+      if (overId === "drop:favorites" || overId.startsWith("fav:")) {
         if (dragged.url && dragged.url !== "about:blank") {
           pinFavorite(
             {
@@ -760,8 +937,12 @@ export function BrowserTabsDrawer() {
       <DndContext
         sensors={sensors}
         collisionDetection={collisionDetection}
+        measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
         onDragStart={handleDragStart}
-        onDragCancel={() => setDraggingTab(null)}
+        onDragCancel={() => {
+          setDraggingTab(null);
+          setDraggingFavorite(null);
+        }}
         onDragEnd={handleDragEnd}
       >
         {/* Pinned Favorites Tile Grid (Arc / Ardia style) */}
@@ -769,7 +950,7 @@ export function BrowserTabsDrawer() {
           ref={setFavDropRef}
           className={cn(
             "rounded-xl p-1.5 transition-all",
-            isFavOver
+            isFavOver && draggingTab
               ? "bg-primary/12 ring-2 ring-primary/50"
               : draggingTab
                 ? "bg-primary/5 ring-1 ring-dashed ring-primary/40"
@@ -780,73 +961,25 @@ export function BrowserTabsDrawer() {
         >
           {favorites.length > 0 ? (
             <div className="space-y-1.5">
-              <div className="flex flex-wrap gap-2">
-                {favorites.map((fav) => {
-                  const live = findFavoriteLiveTab(fav);
-                  const isActive = Boolean(live?.active);
-                  const label = live?.title?.trim() || fav.title || displayDomainFor(fav.url);
-                  return (
-                    <ContextMenu key={fav.id}>
-                      <ContextMenuTrigger className="inline-flex">
-                        <button
-                          type="button"
-                          onClick={() => void openOrActivateItem(fav, { isFavorite: true })}
-                          title={`${label}\n${fav.url}`}
-                          aria-label={label}
-                          className={cn(
-                            "relative flex h-10 w-10 aspect-square items-center justify-center rounded-lg border p-2 transition-all cursor-pointer",
-                            isActive
-                              ? "border-amber-700/45 bg-[#E4D1B7] shadow-xs ring-1 ring-border/70"
-                              : "border-border/60 bg-background/80 hover:bg-accent/80 hover:border-border",
-                          )}
-                        >
-                          <SiteFavicon url={fav.url} faviconUrl={fav.faviconUrl} size="md" />
-                          {live && (
-                            <span
-                              className={cn(
-                                "absolute bottom-1 h-1 w-1 rounded-full",
-                                isActive ? "bg-amber-700 dark:bg-amber-300" : "bg-foreground/35",
-                              )}
-                            />
-                          )}
-                        </button>
-                      </ContextMenuTrigger>
-                      <ContextMenuContent className="w-44">
-                        <ContextMenuItem
-                          onClick={() => void openOrActivateItem(fav, { isFavorite: true })}
-                        >
-                          Open
-                        </ContextMenuItem>
-                        {live && (
-                          <ContextMenuItem onClick={() => void reloadTab(live.id).catch(() => {})}>
-                            <RefreshCw className="h-3.5 w-3.5 me-2" />
-                            Reload
-                          </ContextMenuItem>
-                        )}
-                        <ContextMenuItem
-                          onClick={() =>
-                            void navigator.clipboard?.writeText(fav.url).catch(() => {})
-                          }
-                        >
-                          <Copy className="h-3.5 w-3.5 me-2" />
-                          Copy URL
-                        </ContextMenuItem>
-                        {live && (
-                          <ContextMenuItem onClick={() => void closeBrowserTab(live.id)}>
-                            <X className="h-3.5 w-3.5 me-2" />
-                            Close Tab
-                          </ContextMenuItem>
-                        )}
-                        <ContextMenuSeparator />
-                        <ContextMenuItem onClick={() => unpinFavorite(fav.id, activeRoom)}>
-                          <PinOff className="h-3.5 w-3.5 me-2" />
-                          Unpin Favorite
-                        </ContextMenuItem>
-                      </ContextMenuContent>
-                    </ContextMenu>
-                  );
-                })}
-              </div>
+              <SortableContext
+                items={favorites.map((f) => `fav:${f.id}`)}
+                strategy={rectSortingStrategy}
+              >
+                <div className="flex flex-wrap gap-2">
+                  {favorites.map((fav) => (
+                    <SortableFavoriteTile
+                      key={fav.id}
+                      fav={fav}
+                      live={findFavoriteLiveTab(fav)}
+                      onOpen={() => void openOrActivateItem(fav, { isFavorite: true })}
+                      onCloseLive={(tabId) =>
+                        void closeBrowserTab(tabId, { room: activeRoom, url: fav.url })
+                      }
+                      onUnpin={() => unpinFavorite(fav.id, activeRoom)}
+                    />
+                  ))}
+                </div>
+              </SortableContext>
               {draggingTab && (
                 <div
                   className={cn(
@@ -942,12 +1075,34 @@ export function BrowserTabsDrawer() {
         </div>
 
         {/* Separator & Open Tabs */}
-        <div className="border-t border-border/60 pt-1.5 flex-1 min-h-0 flex flex-col">
+        <div
+          ref={setOpenTabsDropRef}
+          className={cn(
+            "border-t border-border/60 pt-1.5 flex-1 min-h-0 flex flex-col rounded-xl transition-all",
+            draggingFavorite &&
+              (isOpenTabsOver
+                ? "bg-primary/10 ring-2 ring-primary/45 p-1"
+                : "bg-primary/5 ring-1 ring-dashed ring-primary/35 p-1"),
+          )}
+        >
+          {draggingFavorite && (
+            <div
+              className={cn(
+                "mb-1.5 rounded-lg border border-dashed px-2 py-1.5 text-center text-[10px] font-medium transition-colors",
+                isOpenTabsOver
+                  ? "border-primary bg-primary/10 text-primary"
+                  : "border-border/70 text-muted-foreground",
+              )}
+            >
+              Drop here to unpin
+            </div>
+          )}
           <button
             type="button"
             onClick={() => {
               setAppMode("browse");
               void openTabInRoom("about:blank", activeRoom).then(() => {
+                notifyBrowserTabsChanged();
                 window.dispatchEvent(new CustomEvent("cabinet:focus-browser-address"));
               });
             }}
@@ -978,7 +1133,7 @@ export function BrowserTabsDrawer() {
                   }}
                   onClose={() => {
                     if (item.liveTab) {
-                      void closeBrowserTab(item.liveTab.id);
+                      void closeBrowserTab(item.liveTab.id, { room: activeRoom, url: item.url });
                     } else {
                       removeSavedOpenTab(item.url, activeRoom);
                     }
@@ -1053,7 +1208,7 @@ export function BrowserTabsDrawer() {
                     for (const other of verticalTabs) {
                       if (other.key === item.key) continue;
                       if (other.liveTab) {
-                        void closeBrowserTab(other.liveTab.id);
+                        void closeBrowserTab(other.liveTab.id, { room: activeRoom, url: other.url });
                       } else {
                         removeSavedOpenTab(other.url, activeRoom);
                       }
@@ -1076,6 +1231,10 @@ export function BrowserTabsDrawer() {
               <span className="truncate">
                 {draggingTab.title?.trim() || displayDomainFor(draggingTab.url) || "Tab"}
               </span>
+            </div>
+          ) : draggingFavorite ? (
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-border bg-popover/95 p-2 shadow-lg">
+              <SiteFavicon url={draggingFavorite.url} faviconUrl={draggingFavorite.faviconUrl} size="md" />
             </div>
           ) : null}
         </DragOverlay>

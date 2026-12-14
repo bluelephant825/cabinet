@@ -20,6 +20,8 @@ const MIME_TYPES: Record<string, string> = {
   ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   ".csv": "text/csv; charset=utf-8",
   ".ipynb": "application/json",
+  ".mermaid": "text/plain; charset=utf-8",
+  ".mmd": "text/plain; charset=utf-8",
 };
 
 function getMimeType(filePath: string): string {

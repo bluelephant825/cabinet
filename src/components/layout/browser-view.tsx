@@ -602,7 +602,7 @@ function persistBrowserSessionState(state: BrowserSessionState): void {
   } catch {}
 }
 
-export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => void }) {
+export function BrowserView() {
   const { t } = useLocale();
   const host = getHost();
   // The chromium fork hosts the app inside the browser window itself: real
@@ -1120,10 +1120,6 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
   };
 
   const navigateBack = () => {
-    if (onReturnToSource) {
-      onReturnToSource();
-      return;
-    }
     if (activeEngine === "sidecar") {
       const active = sidecarTabsRef.current.find((tab) => tab.active);
       if (!active) return;
@@ -1385,10 +1381,15 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
     void loadSidecarTabs().then((tabs) => {
       if (useAppStore.getState().browseNavigationRequest) { sidecarTabsDirtyRef.current = true; return; }
       const active = tabs.find((tab) => tab.active);
-      if (active) syncActiveSidecarTabRef.current(active.url);
+      if (active && active.url && active.url !== "about:blank") {
+        syncActiveSidecarTabRef.current(active.url);
+      } else {
+        setAddressValue("");
+        if (useAppStore.getState().browseUrl) syncBrowseUrl("");
+      }
       if (sidecarTabsDirtyRef.current) refreshTabs();
     }).catch(() => {});
-  }, [loadSidecarTabs]);
+  }, [loadSidecarTabs, syncBrowseUrl]);
 
   // Ask the daemon to scale the active sidecar page to its viewport when the
   // content is wider (fit-width emulation). Two passes: late-loading
@@ -1426,8 +1427,18 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
   useEffect(() => {
     if (activeEngine !== "sidecar") return;
     const active = sidecarTabs.find((tab) => tab.active);
-    if (!active) return;
-    syncActiveSidecarTabRef.current(active.url);
+    if (!active) {
+      if (!useAppStore.getState().browseNavigationRequest) {
+        setAddressValue("");
+      }
+      return;
+    }
+    if (active.url && active.url !== "about:blank") {
+      syncActiveSidecarTabRef.current(active.url);
+    } else if (!useAppStore.getState().browseNavigationRequest) {
+      setAddressValue("");
+      if (useAppStore.getState().browseUrl) syncBrowseUrl("");
+    }
     void refreshActiveTabHistoryNow(active.id);
     if (/^https?:\/\//i.test(active.url)) {
       void recordBrowserHistory({
@@ -1438,7 +1449,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
     }
     forceResendBoundsRef.current?.();
     scheduleFitWidthCheck();
-  }, [sidecarTabs, activeEngine, activeRoom, refreshActiveTabHistoryNow, scheduleFitWidthCheck]);
+  }, [sidecarTabs, activeEngine, activeRoom, refreshActiveTabHistoryNow, scheduleFitWidthCheck, syncBrowseUrl]);
 
   // Immediately refresh sidecar tabs and re-sync host bounds when the left
   // sidebar Tabs/Bookmarks drawers open or activate a tab directly.
@@ -1587,6 +1598,14 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
       syncBrowseUrl(settledUrl);
       void refreshActiveTabHistoryNow(tab.id);
       refreshSidecarTabs();
+      // Follow-up title refresh passes so newly created/navigated tabs pick up
+      // late-arriving document.title updates without waiting for another action.
+      window.setTimeout(() => {
+        if (!cancelled) refreshSidecarTabs();
+      }, 650);
+      window.setTimeout(() => {
+        if (!cancelled) refreshSidecarTabs();
+      }, 1800);
     }).catch(() => {
       if (cancelled || useAppStore.getState().browseNavigationRequest?.version !== request.version) return;
       completeBrowseNavigation(request.version);
@@ -1843,29 +1862,22 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
         return exclude;
       };
 
-      // The overlay is a square native view; round its outer corners where
-      // the pane's rect shares a corner with the rounded container so the
-      // page doesn't paint square pixels over the shell's corner cutout.
-      const cornerRadii = (rect: DOMRect): HostContentBounds["corners"] => {
+      // The overlay is a square native view; always round its four outer corners
+      // to match the shell container's rounded frame so every site renders with
+      // rounded corners regardless of subpixel layout variance or site compositing.
+      const cornerRadii = (): HostContentBounds["corners"] => {
+        const fallback = 20;
         const container = containerRef.current;
-        if (!container) return undefined;
-        const crect = container.getBoundingClientRect();
+        if (!container) {
+          return { tl: fallback, tr: fallback, br: fallback, bl: fallback };
+        }
         const cs = getComputedStyle(container);
-        const near = (a: number, b: number) => Math.abs(a - b) <= 3;
-        const corners: NonNullable<HostContentBounds["corners"]> = {};
-        if (near(rect.left, crect.left) && near(rect.top, crect.top)) {
-          corners.tl = parseFloat(cs.borderTopLeftRadius) || 0;
-        }
-        if (near(rect.right, crect.right) && near(rect.top, crect.top)) {
-          corners.tr = parseFloat(cs.borderTopRightRadius) || 0;
-        }
-        if (near(rect.right, crect.right) && near(rect.bottom, crect.bottom)) {
-          corners.br = parseFloat(cs.borderBottomRightRadius) || 0;
-        }
-        if (near(rect.left, crect.left) && near(rect.bottom, crect.bottom)) {
-          corners.bl = parseFloat(cs.borderBottomLeftRadius) || 0;
-        }
-        return Object.values(corners).some((r) => r > 0) ? corners : undefined;
+        return {
+          tl: parseFloat(cs.borderTopLeftRadius) || fallback,
+          tr: parseFloat(cs.borderTopRightRadius) || fallback,
+          br: parseFloat(cs.borderBottomRightRadius) || fallback,
+          bl: parseFloat(cs.borderBottomLeftRadius) || fallback,
+        };
       };
 
       let lastBoundsJson = "";
@@ -1876,7 +1888,7 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
         const rect = pane.getBoundingClientRect();
         if (rect.width < 8 || rect.height < 8) return;
         const excluded = collectExclusions(pane, rect);
-        const corners = cornerRadii(rect);
+        const corners = cornerRadii();
         let payload: HostContentBounds | null;
         if (excluded === null) {
           payload = null;
@@ -2313,11 +2325,9 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
   };
 
   const canGoBack =
-    onReturnToSource != null
-      ? true
-      : activeEngine === "sidecar"
-        ? Boolean(activeTabHistory?.canGoBack)
-        : iframeHistoryIndexRef.current > 0;
+    activeEngine === "sidecar"
+      ? Boolean(activeTabHistory?.canGoBack)
+      : iframeHistoryIndexRef.current > 0;
   const canGoForward =
     activeEngine === "sidecar"
       ? Boolean(activeTabHistory?.canGoForward)
@@ -2411,6 +2421,12 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
                   event.preventDefault();
                   setAddressFocused(false);
                   const nextUrl = normalizeEnteredUrl(addressValue);
+                  const activeSidecar = sidecarTabsRef.current.find((tab) => tab.active);
+                  if (activeSidecar && nextUrl) {
+                    useBrowserStore
+                      .getState()
+                      .updateFavoriteForLiveTab(activeSidecar.id, activeSidecar.url, nextUrl, activeRoom);
+                  }
                   setAppMode("browse", nextUrl);
                   setAddressValue(toAddressBarValue(nextUrl));
                   if (activeEngine === "sidecar") {
@@ -2435,6 +2451,12 @@ export function BrowserView({ onReturnToSource }: { onReturnToSource?: () => voi
                       onMouseDown={(event) => {
                         event.preventDefault();
                         setAddressFocused(false);
+                        const activeSidecar = sidecarTabsRef.current.find((tab) => tab.active);
+                        if (activeSidecar) {
+                          useBrowserStore
+                            .getState()
+                            .updateFavoriteForLiveTab(activeSidecar.id, activeSidecar.url, entry.url, activeRoom);
+                        }
                         setAppMode("browse", entry.url);
                         setAddressValue(toAddressBarValue(entry.url));
                       }}

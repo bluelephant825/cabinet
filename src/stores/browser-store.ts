@@ -22,6 +22,7 @@ import {
   type TabNavigationHistory,
 } from "@/lib/browser/sidecar-client";
 import type { BookmarkFile, BookmarkNode } from "@/lib/browser/bookmarks-types";
+import { useAppStore } from "@/stores/app-store";
 import { ROOT_CABINET_PATH } from "@/lib/cabinets/paths";
 
 export type BookmarkDialogRequest =
@@ -79,6 +80,9 @@ export function mergeLiveTabsIntoOpenTabs(
   workspace: Pick<BrowserWorkspace, "favorites" | "folders">,
 ): BrowserRoomOpenTab[] {
   const pinnedUrls = new Set(workspace.favorites.map((f) => normalizeUrlKey(f.url)));
+  const pinnedTabIds = new Set(
+    workspace.favorites.map((f) => f.tabId).filter((id): id is string => Boolean(id)),
+  );
   const folderTabIds = new Set<string>();
   const folderUrls = new Set<string>();
   for (const folder of workspace.folders) {
@@ -94,7 +98,14 @@ export function mergeLiveTabsIntoOpenTabs(
   for (const saved of existing) {
     if (!isPersistableTabUrl(saved.url)) continue;
     const urlKey = normalizeUrlKey(saved.url);
-    if (pinnedUrls.has(urlKey) || folderUrls.has(urlKey)) continue;
+    if (
+      pinnedUrls.has(urlKey) ||
+      (saved.tabId && pinnedTabIds.has(saved.tabId)) ||
+      (saved.tabId && folderTabIds.has(saved.tabId)) ||
+      folderUrls.has(urlKey)
+    ) {
+      continue;
+    }
     if (seenUrlKeys.has(urlKey)) continue;
     seenUrlKeys.add(urlKey);
     next.push({ ...saved });
@@ -103,18 +114,25 @@ export function mergeLiveTabsIntoOpenTabs(
   for (const live of liveRoomTabs) {
     if (!isPersistableTabUrl(live.url)) continue;
     const urlKey = normalizeUrlKey(live.url);
-    if (pinnedUrls.has(urlKey) || folderTabIds.has(live.id) || folderUrls.has(urlKey)) {
+    if (
+      pinnedTabIds.has(live.id) ||
+      pinnedUrls.has(urlKey) ||
+      folderTabIds.has(live.id) ||
+      folderUrls.has(urlKey)
+    ) {
       continue;
     }
     // Prefer matching by live tabId so in-tab navigations update the existing
     // vertical slot in place instead of spawning duplicate saved entries.
     const idxById = next.findIndex((entry) => entry.tabId === live.id);
     const idxByUrl = idxById >= 0 ? idxById : next.findIndex((entry) => normalizeUrlKey(entry.url) === urlKey);
+    const existingEntry = idxByUrl >= 0 ? next[idxByUrl] : undefined;
+    const sameExistingUrl = existingEntry ? normalizeUrlKey(existingEntry.url) === urlKey : false;
     const updated: BrowserRoomOpenTab = {
       tabId: live.id,
       url: live.url,
-      title: live.title?.trim() || (idxByUrl >= 0 ? next[idxByUrl].title : "") || live.url,
-      faviconUrl: faviconUrlFor(live.url) ?? (idxByUrl >= 0 ? next[idxByUrl].faviconUrl : undefined),
+      title: live.title?.trim() || (sameExistingUrl ? existingEntry?.title : "") || live.url,
+      faviconUrl: faviconUrlFor(live.url) ?? (sameExistingUrl ? existingEntry?.faviconUrl : undefined),
     };
     if (idxByUrl >= 0) {
       next[idxByUrl] = updated;
@@ -218,7 +236,7 @@ interface BrowserStoreState {
 
   openTabInRoom: (url: string, room?: string) => Promise<SidecarTab | null>;
   activateTabInRoom: (tabId: string, room?: string) => Promise<SidecarTab | null>;
-  closeBrowserTab: (tabId: string) => Promise<void>;
+  closeBrowserTab: (tabId: string, opts?: { room?: string; url?: string }) => Promise<void>;
   removeSavedOpenTab: (url: string, room?: string) => void;
   assignTabToRoom: (tabId: string, room: string) => void;
   moveTabToRoom: (tabId: string, targetRoom: string) => Promise<void>;
@@ -227,6 +245,17 @@ interface BrowserStoreState {
   // Favorites tiles (per room)
   pinFavorite: (item: { url: string; title: string; tabId?: string; faviconUrl?: string }, room?: string) => void;
   updateFavoriteTabId: (favoriteId: string, tabId: string, room?: string) => void;
+  updateFavoriteUrl: (
+    favoriteId: string,
+    update: { url: string; title?: string; tabId?: string; faviconUrl?: string },
+    room?: string,
+  ) => void;
+  updateFavoriteForLiveTab: (
+    tabId: string,
+    currentUrl: string | undefined,
+    nextUrl: string,
+    room?: string,
+  ) => boolean;
   unpinFavorite: (favoriteId: string, room?: string) => void;
   reorderFavorites: (orderedIds: string[], room?: string) => void;
 
@@ -358,17 +387,37 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => {
       for (const [rKey, liveRoomTabs] of roomsWithLiveTabs.entries()) {
         if (!state.workspaceLoadedRooms[rKey]) continue;
         const ws = nextWorkspaces[rKey] ?? { ...EMPTY_WORKSPACE };
-        const mergedOpenTabs = mergeLiveTabsIntoOpenTabs(ws.openTabs, liveRoomTabs, ws);
+        let favoritesChanged = false;
+        const nextFavorites = ws.favorites.map((fav) => {
+          const favKey = normalizeUrlKey(fav.url);
+          const live =
+            (fav.tabId ? liveRoomTabs.find((t) => t.id === fav.tabId) : undefined) ??
+            liveRoomTabs.find((t) => normalizeUrlKey(t.url) === favKey);
+          if (!live) return fav;
+          const nextTabId = fav.tabId ?? live.id;
+          const nextTitle =
+            normalizeUrlKey(live.url) === favKey && live.title?.trim()
+              ? live.title.trim()
+              : fav.title;
+          if (nextTabId !== fav.tabId || nextTitle !== fav.title) {
+            favoritesChanged = true;
+            return { ...fav, tabId: nextTabId, title: nextTitle };
+          }
+          return fav;
+        });
+        const wsWithFavs = favoritesChanged ? { ...ws, favorites: nextFavorites } : ws;
+        const mergedOpenTabs = mergeLiveTabsIntoOpenTabs(wsWithFavs.openTabs, liveRoomTabs, wsWithFavs);
         const nextLastActive =
           active && activeOwner === rKey && isPersistableTabUrl(active.url)
             ? active.url
             : ws.lastActiveUrl;
         if (
+          favoritesChanged ||
           nextLastActive !== ws.lastActiveUrl ||
           !openTabsEqual(ws.openTabs, mergedOpenTabs)
         ) {
           const updatedWs: BrowserWorkspace = {
-            ...ws,
+            ...wsWithFavs,
             openTabs: mergedOpenTabs,
             lastActiveUrl: nextLastActive,
           };
@@ -540,15 +589,35 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => {
       }
     },
 
-    closeBrowserTab: async (tabId) => {
+    closeBrowserTab: async (tabId, opts) => {
       const before = get();
       const closing = before.tabs.find((t) => t.id === tabId);
       const ownerRoom = normalizeRoomKey(before.tabRoomMap[tabId] ?? before.activeRoom);
-      try {
-        await closeSidecarTabApi(tabId);
-      } catch {
-        // ignore if already closed
+      const callerRoom = normalizeRoomKey(opts?.room ?? before.activeRoom);
+      const roomsToPrune = new Set([ownerRoom, callerRoom]);
+      const urlKeysToPrune = new Set<string>();
+      if (closing?.url && closing.url !== "about:blank") {
+        urlKeysToPrune.add(normalizeUrlKey(closing.url));
       }
+      if (opts?.url && opts.url !== "about:blank") {
+        urlKeysToPrune.add(normalizeUrlKey(opts.url));
+      }
+
+      const pruneSavedOpenTabs = () => {
+        for (const rKey of roomsToPrune) {
+          if (!get().workspaceLoadedRooms[rKey]) continue;
+          updateRoomWorkspace(rKey, (ws) => ({
+            ...ws,
+            openTabs: ws.openTabs.filter(
+              (o) => o.tabId !== tabId && !urlKeysToPrune.has(normalizeUrlKey(o.url)),
+            ),
+          }));
+        }
+      };
+
+      // Optimistically remove both the live tab and its saved openTabs entry
+      // immediately so a single click closes the tab cleanly without flashing
+      // back as a sleeping saved tab.
       set((state) => {
         const nextMap = { ...state.tabRoomMap };
         delete nextMap[tabId];
@@ -560,18 +629,41 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => {
             : {}),
         };
       });
-      if (get().workspaceLoadedRooms[ownerRoom]) {
-        const closingUrlKey = closing ? normalizeUrlKey(closing.url) : null;
-        updateRoomWorkspace(ownerRoom, (ws) => ({
-          ...ws,
-          openTabs: ws.openTabs.filter(
-            (o) =>
-              o.tabId !== tabId &&
-              (!closingUrlKey || normalizeUrlKey(o.url) !== closingUrlKey),
-          ),
-        }));
+      pruneSavedOpenTabs();
+
+      try {
+        await closeSidecarTabApi(tabId);
+      } catch {
+        // ignore if already closed
       }
-      void get().refreshTabs();
+
+      const refreshed = await get().refreshTabs();
+      // Re-prune in case an in-flight event or stale workspace re-added the closed URL
+      // while no other live tab holds it.
+      const stillLiveUrlKeys = new Set(
+        refreshed
+          .filter((t) => t.url && t.url !== "about:blank")
+          .map((t) => normalizeUrlKey(t.url)),
+      );
+      for (const k of [...urlKeysToPrune]) {
+        if (stillLiveUrlKeys.has(k)) urlKeysToPrune.delete(k);
+      }
+      if (urlKeysToPrune.size > 0) {
+        pruneSavedOpenTabs();
+      }
+
+      const nextActive = refreshed.find((t) => t.active) ?? null;
+      const nextUrl =
+        nextActive && nextActive.url && nextActive.url !== "about:blank" ? nextActive.url : "";
+      useAppStore.getState().syncBrowseUrl(nextUrl);
+      if (nextActive && nextUrl) {
+        void get().refreshActiveTabHistory(nextActive.id);
+      } else {
+        set({ activeTabHistoryTabId: null, activeTabHistory: null });
+      }
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("cabinet:browser-tabs-changed"));
+      }
     },
 
     removeSavedOpenTab: (url, room) => {
@@ -693,12 +785,81 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => {
       }));
     },
 
-    unpinFavorite: (favoriteId, room) => {
+    updateFavoriteUrl: (favoriteId, update, room) => {
+      if (!update.url || update.url === "about:blank") return;
       const key = normalizeRoomKey(room ?? get().activeRoom);
+      const nextUrlKey = normalizeUrlKey(update.url);
       updateRoomWorkspace(key, (ws) => ({
         ...ws,
-        favorites: ws.favorites.filter((f) => f.id !== favoriteId),
+        favorites: ws.favorites.map((f) =>
+          f.id === favoriteId
+            ? {
+                ...f,
+                url: update.url,
+                title: update.title?.trim() || update.url,
+                faviconUrl: update.faviconUrl ?? faviconUrlFor(update.url) ?? f.faviconUrl,
+                tabId: update.tabId ?? f.tabId,
+              }
+            : f,
+        ),
+        openTabs: ws.openTabs.filter(
+          (o) =>
+            normalizeUrlKey(o.url) !== nextUrlKey &&
+            (!update.tabId || o.tabId !== update.tabId),
+        ),
       }));
+    },
+
+    updateFavoriteForLiveTab: (tabId, currentUrl, nextUrl, room) => {
+      if (!nextUrl || nextUrl === "about:blank") return false;
+      const key = normalizeRoomKey(room ?? get().tabRoomMap[tabId] ?? get().activeRoom);
+      const ws = get().workspaceByRoom[key];
+      if (!ws || ws.favorites.length === 0) return false;
+      const currentKey = currentUrl ? normalizeUrlKey(currentUrl) : null;
+      const fav =
+        ws.favorites.find((f) => f.tabId === tabId) ??
+        (currentKey ? ws.favorites.find((f) => normalizeUrlKey(f.url) === currentKey) : undefined);
+      if (!fav) return false;
+      get().updateFavoriteUrl(fav.id, { url: nextUrl, tabId }, key);
+      return true;
+    },
+
+    unpinFavorite: (favoriteId, room) => {
+      const key = normalizeRoomKey(room ?? get().activeRoom);
+      const liveTabs = get().tabs;
+      updateRoomWorkspace(key, (ws) => {
+        const target = ws.favorites.find((f) => f.id === favoriteId);
+        const remainingFavorites = ws.favorites.filter((f) => f.id !== favoriteId);
+        if (!target) {
+          return { ...ws, favorites: remainingFavorites };
+        }
+        const targetUrlKey = normalizeUrlKey(target.url);
+        const live =
+          (target.tabId ? liveTabs.find((t) => t.id === target.tabId) : undefined) ??
+          liveTabs.find((t) => normalizeUrlKey(t.url) === targetUrlKey);
+        const restoredUrl =
+          live?.url && isPersistableTabUrl(live.url) ? live.url : target.url;
+        if (!isPersistableTabUrl(restoredUrl)) {
+          return { ...ws, favorites: remainingFavorites };
+        }
+        const restoredKey = normalizeUrlKey(restoredUrl);
+        const restoredEntry: BrowserRoomOpenTab = {
+          tabId: live?.id ?? target.tabId,
+          url: restoredUrl,
+          title: live?.title?.trim() || target.title || restoredUrl,
+          faviconUrl: target.faviconUrl ?? faviconUrlFor(restoredUrl) ?? undefined,
+        };
+        const filteredOpenTabs = ws.openTabs.filter(
+          (o) =>
+            normalizeUrlKey(o.url) !== restoredKey &&
+            (!restoredEntry.tabId || o.tabId !== restoredEntry.tabId),
+        );
+        return {
+          ...ws,
+          favorites: remainingFavorites,
+          openTabs: [restoredEntry, ...filteredOpenTabs],
+        };
+      });
     },
 
     reorderFavorites: (orderedIds, room) => {

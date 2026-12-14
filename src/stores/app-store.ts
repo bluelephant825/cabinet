@@ -122,6 +122,8 @@ interface TerminalTab {
   cwd?: string;
 }
 
+export type AppMode = "edit" | "browse" | "canvas";
+
 const NAV_HISTORY_CAP = 50;
 
 interface AppState {
@@ -133,11 +135,12 @@ interface AppState {
   // (the page path lives in tree-store, not in `section`). The hash is the
   // canonical identity of "where the user is".
   navHistory: string[];
+  navModes: AppMode[];
   navIndex: number;
   canGoBack: boolean;
   canGoForward: boolean;
-  /** Called by `useHashRoute` after a non-replay hashchange. Idempotent. */
-  recordNav: (hash: string) => void;
+  /** Called by `useRoute` after a non-replay route or appMode change. Idempotent. */
+  recordNav: (hash: string, mode?: AppMode) => void;
   goBack: () => void;
   goForward: () => void;
   terminalOpen: boolean;
@@ -273,6 +276,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   section: { type: "home" },
   returnTo: null,
   navHistory: [],
+  navModes: [],
   navIndex: -1,
   canGoBack: false,
   canGoForward: false,
@@ -434,22 +438,35 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ section: returnTo, returnTo: null });
   },
 
-  recordNav: (hash) => {
-    const { navHistory, navIndex } = get();
-    // No-op if the hash matches the current entry (this is what fires when
-    // goBack/goForward set the hash; the resulting hashchange would otherwise
-    // pollute history).
-    if (navIndex >= 0 && navHistory[navIndex] === hash) return;
+  recordNav: (hash, mode) => {
+    const { navHistory, navModes, navIndex, appMode } = get();
+    const effectiveMode = mode ?? appMode;
+    // No-op if the (path, appMode) pair matches the current entry (this is what
+    // fires when goBack/goForward replay history).
+    if (
+      navIndex >= 0 &&
+      navHistory[navIndex] === hash &&
+      (navModes[navIndex] ?? "edit") === effectiveMode
+    ) {
+      return;
+    }
     // Drop any forward entries — a new navigation invalidates the redo path.
-    const truncated = navHistory.slice(0, navIndex + 1);
-    const next = [...truncated, hash];
-    const trimmed =
-      next.length > NAV_HISTORY_CAP
-        ? next.slice(next.length - NAV_HISTORY_CAP)
-        : next;
-    const nextIndex = trimmed.length - 1;
+    const truncatedPaths = navHistory.slice(0, navIndex + 1);
+    const truncatedModes = navModes.slice(0, navIndex + 1);
+    const nextPaths = [...truncatedPaths, hash];
+    const nextModes = [...truncatedModes, effectiveMode];
+    const trimmedPaths =
+      nextPaths.length > NAV_HISTORY_CAP
+        ? nextPaths.slice(nextPaths.length - NAV_HISTORY_CAP)
+        : nextPaths;
+    const trimmedModes =
+      nextModes.length > NAV_HISTORY_CAP
+        ? nextModes.slice(nextModes.length - NAV_HISTORY_CAP)
+        : nextModes;
+    const nextIndex = trimmedPaths.length - 1;
     set({
-      navHistory: trimmed,
+      navHistory: trimmedPaths,
+      navModes: trimmedModes,
       navIndex: nextIndex,
       canGoBack: nextIndex > 0,
       canGoForward: false,
@@ -458,35 +475,43 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   goBack: () => {
     if (typeof window === "undefined") return;
-    const { navHistory, navIndex, appMode, section } = get();
-    if (appMode === "browse" && section.type === "rss") {
-      set({ appMode: "edit", browseNavigationRequest: null });
-      return;
-    }
+    const { navHistory, navModes, navIndex } = get();
     if (navIndex <= 0) return;
     const nextIndex = navIndex - 1;
+    const targetPath = navHistory[nextIndex];
+    const targetMode = navModes[nextIndex] ?? "edit";
     set({
       navIndex: nextIndex,
       canGoBack: nextIndex > 0,
       canGoForward: true,
+      appMode: targetMode,
+      browseNavigationRequest: null,
     });
-    // Clean-path routing: set the pathname and signal the router to re-apply.
-    window.history.replaceState(null, "", navHistory[nextIndex]);
-    window.dispatchEvent(new PopStateEvent("popstate"));
+    if (window.location.pathname !== targetPath) {
+      // Clean-path routing: set the pathname and signal the router to re-apply.
+      window.history.replaceState(null, "", targetPath);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }
   },
 
   goForward: () => {
     if (typeof window === "undefined") return;
-    const { navHistory, navIndex } = get();
+    const { navHistory, navModes, navIndex } = get();
     if (navIndex >= navHistory.length - 1) return;
     const nextIndex = navIndex + 1;
+    const targetPath = navHistory[nextIndex];
+    const targetMode = navModes[nextIndex] ?? "edit";
     set({
       navIndex: nextIndex,
       canGoBack: true,
       canGoForward: nextIndex < navHistory.length - 1,
+      appMode: targetMode,
+      browseNavigationRequest: null,
     });
-    window.history.replaceState(null, "", navHistory[nextIndex]);
-    window.dispatchEvent(new PopStateEvent("popstate"));
+    if (window.location.pathname !== targetPath) {
+      window.history.replaceState(null, "", targetPath);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }
   },
 
   toggleTerminal: () => {
