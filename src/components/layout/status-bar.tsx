@@ -150,7 +150,10 @@ export function StatusBar() {
         );
       });
   }, [t, shareName]);
-  const { saveStatus, currentPath, isDirty, lastSavedAt } = useEditorStore();
+  const saveStatus = useEditorStore((s) => s.saveStatus);
+  const currentPath = useEditorStore((s) => s.currentPath);
+  const isDirty = useEditorStore((s) => s.isDirty);
+  const lastSavedAt = useEditorStore((s) => s.lastSavedAt);
   const retrySave = useEditorStore((s) => s.save);
   const editorContent = useEditorStore((s) => s.content);
   const editorLoadStatus = useEditorStore((s) => s.loadStatus);

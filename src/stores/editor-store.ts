@@ -20,6 +20,12 @@ interface EditorState {
   loadPage: (path: string) => Promise<void>;
   createMissingPage: (title: string) => Promise<void>;
   updateContent: (content: string) => void;
+  /** Marks the active document dirty immediately while coalescing Markdown serialization. */
+  markPendingEdit: () => void;
+  /** Commits a coalesced/flushed Markdown conversion for the active document. */
+  commitSerializedContent: (content: string) => void;
+  /** Registers a synchronous flush callback for the mounted editor instance. */
+  registerEditorFlush: (path: string, flush: () => void) => () => void;
   updateFrontmatter: (updates: Partial<FrontMatter>) => void;
   setFrontmatter: (frontmatter: FrontMatter) => void;
   save: () => Promise<void>;
@@ -38,6 +44,7 @@ interface Draft {
   frontmatter: FrontMatter;
   revision: number;
   savedRevision: number;
+  pendingSerialization: boolean;
   status: SaveStatus;
   lastSavedAt: number | null;
   timer?: ReturnType<typeof setTimeout>;
@@ -66,10 +73,18 @@ export function createEditorStore(deps: EditorDependencies) {
     const drafts = new Map<string, Draft>();
     const mutations = new Set<string>();
     let active: Draft | undefined;
+    let activeSerializer: { path: string; flush: () => void } | null = null;
     let generation = 0;
     let statusTimer: ReturnType<typeof setTimeout> | undefined;
 
-    const dirty = (draft: Draft) => draft.revision !== draft.savedRevision;
+    const dirty = (draft: Draft) =>
+      draft.revision !== draft.savedRevision || draft.pendingSerialization;
+    const syncActiveSerializer = (draft: Draft | undefined) => {
+      if (!draft || active !== draft) return;
+      if (activeSerializer && activeSerializer.path === draft.path) {
+        activeSerializer.flush();
+      }
+    };
     const held = (draft: Draft) => [...mutations].some((path) => contains(path, draft.path));
     const publish = (draft: Draft) => {
       if (active !== draft) return;
@@ -97,6 +112,7 @@ export function createEditorStore(deps: EditorDependencies) {
       } catch { /* Storage is optional. */ }
     };
     const flush = (draft: Draft): Promise<boolean> => {
+      syncActiveSerializer(draft);
       clearTimeout(draft.timer);
       if (draft.writing) return draft.writing;
       if (held(draft)) return Promise.resolve(!dirty(draft));
@@ -159,6 +175,9 @@ export function createEditorStore(deps: EditorDependencies) {
         const loadGeneration = ++generation;
         clearTimeout(statusTimer);
         const previous = active;
+        if (previous && previous.path !== path) {
+          syncActiveSerializer(previous);
+        }
         const revision = previous?.revision;
         if (previous?.path !== path) {
           if (previous) void flush(previous);
@@ -195,6 +214,7 @@ export function createEditorStore(deps: EditorDependencies) {
           const draft: Draft = {
             cabinetId, path, assetBase: page.assetBase ?? path, content: page.content,
             frontmatter: page.frontmatter, revision: 0, savedRevision: 0,
+            pendingSerialization: false,
             status: "idle", lastSavedAt: null,
           };
           active = draft;
@@ -224,7 +244,31 @@ export function createEditorStore(deps: EditorDependencies) {
         }
       },
       updateContent: (content) => {
-        if (active?.content !== content) update({ content });
+        if (!active) return;
+        active.pendingSerialization = false;
+        if (active.content !== content) update({ content });
+        else publish(active);
+      },
+      markPendingEdit: () => {
+        if (!active || get().loadStatus !== "ok") return;
+        if (active.pendingSerialization) return;
+        active.pendingSerialization = true;
+        if (active.status !== "saving") active.status = "idle";
+        clearTimeout(statusTimer);
+        publish(active);
+      },
+      commitSerializedContent: (content) => {
+        if (!active || get().loadStatus !== "ok") return;
+        active.pendingSerialization = false;
+        if (active.content !== content) update({ content });
+        else publish(active);
+      },
+      registerEditorFlush: (path, flushFn) => {
+        const entry = { path, flush: flushFn };
+        activeSerializer = entry;
+        return () => {
+          if (activeSerializer === entry) activeSerializer = null;
+        };
       },
       updateFrontmatter: (updates) => {
         if (!active) return;
@@ -270,6 +314,7 @@ export function createEditorStore(deps: EditorDependencies) {
         generation++;
         clearTimeout(statusTimer);
         const previous = active;
+        if (previous) syncActiveSerializer(previous);
         active = undefined;
         set({ ...empty });
         if (previous) { void flush(previous); forgetClean(previous); }

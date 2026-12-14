@@ -89,10 +89,15 @@ export function createCsvDocument(path: string, request: Request = fetch) {
         return writing;
       },
       updateCell: (row, column, value) => {
-        const rows = get().rows.map((cells) => [...cells]);
-        if (!rows[row] || column < 0) return;
-        while (rows[row].length <= column) rows[row].push("");
-        rows[row][column] = value;
+        const current = get().rows;
+        const target = current[row];
+        if (!target || column < 0) return;
+        if ((target[column] ?? "") === value && column < target.length) return;
+        const nextRow = target.slice();
+        while (nextRow.length <= column) nextRow.push("");
+        nextRow[column] = value;
+        const rows = current.slice();
+        rows[row] = nextRow;
         change({ rows });
       },
       updateSource: (rawText) => change({ rawText }),

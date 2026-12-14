@@ -28,6 +28,7 @@ import { useTreeStore } from "@/stores/tree-store";
 import { findNodeByPath } from "@/lib/cabinets/tree";
 import { markdownToHtml } from "@/lib/markdown/to-html";
 import { htmlToMarkdown } from "@/lib/markdown/to-markdown";
+import { createMarkdownCoalescer } from "@/lib/editor/markdown-coalescer";
 import { buildDocumentPropertiesHtml } from "./extensions/document-properties";
 import {
   stringifyFrontmatter,
@@ -265,33 +266,63 @@ export function KBEditor() {
   const hasPopulatedRef = useRef(false);
   const populatedPathRef = useRef<string | null>(null);
   const renderGenerationRef = useRef(0);
+  const editorRef = useRef<ReturnType<typeof useEditor>>(null);
+
+  const serializeEditorNow = useCallback(() => {
+    const activeEditor = editorRef.current;
+    if (isLoadingRef.current || !activeEditor || activeEditor.isDestroyed) return;
+    const store = useEditorStore.getState();
+    if (store.loadStatus !== "ok") return;
+    if (!hasPopulatedRef.current || populatedPathRef.current !== store.currentPath) return;
+
+    const html = activeEditor.getHTML();
+    const md = htmlToMarkdown(html, store.currentPath, store.assetBase);
+
+    // Block stray empty editor updates from overwriting non-empty store content when not focused
+    if (md.trim() === "" && store.content.trim() !== "" && !activeEditor.isFocused) {
+      console.warn("[KBEditor] Blocked stray empty editor update from overwriting store content");
+      store.commitSerializedContent(store.content);
+      return;
+    }
+
+    store.commitSerializedContent(md);
+  }, []);
+
+  const coalescerRef = useRef<ReturnType<typeof createMarkdownCoalescer> | null>(null);
+  const getCoalescer = useCallback(() => {
+    if (!coalescerRef.current) {
+      coalescerRef.current = createMarkdownCoalescer({
+        debounceMs: 180,
+        maxWaitMs: 1000,
+        onFlush: serializeEditorNow,
+      });
+    }
+    return coalescerRef.current;
+  }, [serializeEditorNow]);
+
+  const flushPendingSerialization = useCallback(() => {
+    coalescerRef.current?.flush();
+  }, []);
 
   const handleUpdate = useCallback(
-    ({ editor }: { editor: ReturnType<typeof useEditor> }) => {
-      if (isLoadingRef.current || !editor) return;
+    ({ editor: activeEditor }: { editor: ReturnType<typeof useEditor> }) => {
+      if (isLoadingRef.current || !activeEditor) return;
+      const store = useEditorStore.getState();
       // Ignore updates until the page has loaded — a transaction fired while the
       // fetch is in flight (e.g. editor mount/normalization on a fresh
       // open) must not mark the page dirty with the empty loading state.
-      if (useEditorStore.getState().loadStatus !== "ok") return;
+      if (store.loadStatus !== "ok") return;
       // Ignore updates before this editor instance has been populated once —
       // the initial empty-doc transaction must never overwrite stored content.
-      if (!hasPopulatedRef.current || populatedPathRef.current !== useEditorStore.getState().currentPath) return;
-      const html = editor.getHTML();
-      const store = useEditorStore.getState();
-      const md = htmlToMarkdown(html, store.currentPath, store.assetBase);
+      if (!hasPopulatedRef.current || populatedPathRef.current !== store.currentPath) return;
 
-      // If content hasn't changed, do not trigger store updates or dirty flags
-      if (md === store.content) return;
-
-      // Block stray empty editor updates from overwriting non-empty store content when not focused
-      if (md.trim() === "" && store.content.trim() !== "" && !editor.isFocused) {
-        console.warn("[KBEditor] Blocked stray empty editor update from overwriting store content");
-        return;
+      // Mark dirty immediately in O(1) and coalesce expensive HTML->Markdown serialization.
+      store.markPendingEdit();
+      if (!activeEditor.view.composing) {
+        getCoalescer().schedule();
       }
-
-      store.updateContent(md);
     },
-    []
+    [getCoalescer]
   );
 
   const editor = useEditor({
@@ -553,7 +584,8 @@ export function KBEditor() {
       try { window.localStorage.setItem("kb-editor-split-mode", "false"); } catch {}
     } else if (targetMode === "edit") {
       if (!sourceMode) {
-        // Switching TO source mode
+        // Switching TO source mode — flush any coalesced visual edits first
+        flushPendingSerialization();
         const { frontmatter: fm, content: c } = useEditorStore.getState();
         setSourceText(stringifyFrontmatter(fm, c));
         setSourceMode(true);
@@ -562,7 +594,8 @@ export function KBEditor() {
       try { window.localStorage.setItem("kb-editor-split-mode", "false"); } catch {}
     } else if (targetMode === "split") {
       if (!sourceMode) {
-        // Switching TO source mode
+        // Switching TO source mode — flush any coalesced visual edits first
+        flushPendingSerialization();
         const { frontmatter: fm, content: c } = useEditorStore.getState();
         setSourceText(stringifyFrontmatter(fm, c));
         setSourceMode(true);
@@ -570,11 +603,38 @@ export function KBEditor() {
       setSplitMode(true);
       try { window.localStorage.setItem("kb-editor-split-mode", "true"); } catch {}
     }
-  }, [sourceMode, sourceText, editor, assetBase, currentPath]);
+  }, [sourceMode, sourceText, editor, assetBase, currentPath, flushPendingSerialization]);
 
   useEffect(() => {
-    return () => { void useEditorStore.getState().flushAll(); };
-  }, []);
+    editorRef.current = editor;
+  }, [editor]);
+
+  useEffect(() => {
+    if (!editor || !currentPath) return;
+    const unregister = useEditorStore
+      .getState()
+      .registerEditorFlush(currentPath, flushPendingSerialization);
+    const dom = editor.view?.dom;
+    const onCompositionEnd = () => {
+      if (useEditorStore.getState().isDirty) {
+        getCoalescer().schedule();
+      }
+    };
+    dom?.addEventListener("compositionend", onCompositionEnd);
+    return () => {
+      dom?.removeEventListener("compositionend", onCompositionEnd);
+      flushPendingSerialization();
+      unregister();
+    };
+  }, [editor, currentPath, flushPendingSerialization, getCoalescer]);
+
+  useEffect(() => {
+    return () => {
+      flushPendingSerialization();
+      coalescerRef.current?.cancel();
+      void useEditorStore.getState().flushAll();
+    };
+  }, [flushPendingSerialization]);
 
   // Toggle editability when navigating into/out of a read-only mount.
   useEffect(() => {
@@ -618,6 +678,7 @@ export function KBEditor() {
     let cancelled = false;
     const renderGeneration = ++renderGenerationRef.current;
     const setContent = async () => {
+      coalescerRef.current?.cancel();
       isLoadingRef.current = true;
       try {
         // assetBase (parent dir for standalone .md pages) resolves relative
@@ -815,8 +876,9 @@ export function KBEditor() {
 
   const toggleSourceMode = async () => {
     if (!sourceMode) {
-      // Switching TO source mode — show the file as it lives on disk: the
-      // YAML frontmatter block followed by the markdown body.
+      // Switching TO source mode — flush any coalesced visual edits first, then
+      // show the file as it lives on disk: YAML frontmatter + markdown body.
+      flushPendingSerialization();
       const { frontmatter, content } = useEditorStore.getState();
       setSourceText(stringifyFrontmatter(frontmatter, content));
       setSourceMode(true);
