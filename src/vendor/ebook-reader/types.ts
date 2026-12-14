@@ -267,6 +267,7 @@ export interface LibraryDataAdapter {
   listLibrary(opts?: { room?: string; sync?: boolean }): Promise<{
     items: LibraryItemRecord[];
     shelves: LibraryShelfRecord[];
+    sync?: { complete: boolean; failedPaths: string[]; itemErrors: { path: string; message: string }[] } | null;
   }>;
   updateItem(
     itemId: string,

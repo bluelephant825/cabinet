@@ -1,4 +1,9 @@
 {
+  "librarySync": {
+    "incomplete": "Some folders could not be read. Existing books and reading data have been kept.",
+    "failed": "Library refresh failed. Your last loaded books are still available.",
+    "retry": "Retry"
+  },
   "pdfBuilder": {
     "margins": "Margins", "marginTop": "Top margin (pt)", "marginBottom": "Bottom margin (pt)",
     "marginLeft": "Left margin (pt)", "marginRight": "Right margin (pt)",

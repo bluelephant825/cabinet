@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -52,6 +52,7 @@ pub struct DbStatus {
 pub struct CabinetDb {
     path: PathBuf,
     conn: Arc<Mutex<Connection>>,
+    library_mutations: Arc<Mutex<()>>,
 }
 
 impl CabinetDb {
@@ -66,6 +67,7 @@ impl CabinetDb {
         Ok(Self {
             path: db_path,
             conn: Arc::new(Mutex::new(conn)),
+            library_mutations: Arc::new(Mutex::new(())),
         })
     }
 
@@ -75,7 +77,14 @@ impl CabinetDb {
         Ok(Self {
             path: PathBuf::from(":memory:"),
             conn: Arc::new(Mutex::new(conn)),
+            library_mutations: Arc::new(Mutex::new(())),
         })
+    }
+
+    // All room scans share this lock, including root/subroom overlaps and
+    // single-item imports. It is independent of the short SQLite connection lock.
+    pub(crate) fn lock_library_mutations(&self) -> MutexGuard<'_, ()> {
+        self.library_mutations.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn with_conn<F, T>(&self, f: F) -> CoreResult<T>

@@ -255,35 +255,86 @@ fn file_stat_meta(path: &Path) -> Option<(i64, i64)> {
     Some((size, mtime))
 }
 
-fn walk_reading_files(root: &Path, dir: &Path, out: &mut Vec<(String, &'static str, PathBuf)>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryScanError {
+    pub path: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryScanOutcome {
+    pub indexed: usize,
+    pub pruned: usize,
+    pub complete: bool,
+    pub failed_paths: Vec<String>,
+    pub item_errors: Vec<LibraryScanError>,
+}
+
+impl LibraryScanOutcome {
+    fn new() -> Self {
+        Self { indexed: 0, pruned: 0, complete: true, failed_paths: Vec::new(), item_errors: Vec::new() }
+    }
+
+    fn failed(&mut self, root: &Path, path: &Path) {
+        self.complete = false;
+        let path = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        if !self.failed_paths.contains(&path) { self.failed_paths.push(path); }
+    }
+}
+
+type DirectoryEntries = std::io::Result<Vec<std::io::Result<fs::DirEntry>>>;
+fn read_directory(path: &Path) -> DirectoryEntries {
+    Ok(fs::read_dir(path)?.collect())
+}
+
+fn walk_reading_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<String>,
+    outcome: &mut LibraryScanOutcome,
+    ancestors: &mut HashSet<PathBuf>,
+    read_directory: &impl Fn(&Path) -> DirectoryEntries,
+) {
+    let canonical = match fs::canonicalize(dir) {
+        Ok(path) => path,
+        Err(_) => { outcome.failed(root, dir); return; }
     };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if is_hidden_entry(&name) {
-            continue;
-        }
-        let path = entry.path();
-        if path.is_dir() {
-            walk_reading_files(root, &path, out);
-        } else if path.is_file() {
-            let lower = name.to_ascii_lowercase();
-            let kind = if lower.ends_with(".epub") {
-                Some("epub")
-            } else if lower.ends_with(".pdf") {
-                Some("pdf")
-            } else {
-                None
+    // Follow permitted in-cabinet links, using an ancestor set (not a global
+    // visited set) so distinct aliases retain their own virtual paths.
+    if !canonical.starts_with(root) || !ancestors.insert(canonical.clone()) { return; }
+    match read_directory(dir) {
+        Err(_) => outcome.failed(root, dir),
+        Ok(entries) => for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) => { outcome.failed(root, dir); continue; }
             };
-            if let Some(kind) = kind {
-                if let Ok(rel) = path.strip_prefix(root) {
-                    let vpath = rel.to_string_lossy().replace('\\', "/");
-                    out.push((normalize_virtual_path(&vpath), kind, path));
+            let name = entry.file_name().to_string_lossy().to_string();
+            if is_hidden_entry(&name) { continue; }
+            let path = entry.path();
+            let canonical_entry = match fs::canonicalize(&path) {
+                Ok(path) => path,
+                Err(_) => { outcome.failed(root, &path); continue; }
+            };
+            if !canonical_entry.starts_with(root) { continue; }
+            match fs::metadata(&path) {
+                Err(_) => outcome.failed(root, &path),
+                Ok(meta) if meta.is_dir() => walk_reading_files(root, &path, out, outcome, ancestors, read_directory),
+                Ok(meta) if meta.is_file() => {
+                    let lower = name.to_ascii_lowercase();
+                    if lower.ends_with(".epub") || lower.ends_with(".pdf") {
+                        if let Ok(rel) = path.strip_prefix(root) {
+                            out.push(normalize_virtual_path(&rel.to_string_lossy()));
+                        }
+                    }
                 }
+                _ => {}
             }
         }
     }
+    ancestors.remove(&canonical);
 }
 
 /// Index or refresh a single file (`.epub` or `.pdf`) at `virtual_path` and return its item DTO.
@@ -292,6 +343,11 @@ pub fn index_file_item(
     db: &CabinetDb,
     virtual_path: &str,
 ) -> CoreResult<LibraryItemDto> {
+    let _guard = db.lock_library_mutations();
+    index_file_item_locked(data_dir, db, virtual_path)
+}
+
+fn index_file_item_locked(data_dir: &Path, db: &CabinetDb, virtual_path: &str) -> CoreResult<LibraryItemDto> {
     let norm = normalize_virtual_path(virtual_path);
     let abs = resolve_content_path(data_dir, &norm)?;
     if !abs.is_file() {
@@ -308,7 +364,8 @@ pub fn index_file_item(
         )));
     };
     let room_path = infer_room_from_virtual_path(&norm);
-    let (file_size, file_mtime) = file_stat_meta(&abs).unwrap_or((0, 0));
+    let (file_size, file_mtime) = file_stat_meta(&abs)
+        .ok_or_else(|| CoreError::Internal(format!("Unable to read file metadata: {norm}")))?;
 
     // Check existing item to skip expensive re-parse when size+mtime match.
     let existing: Option<(String, Option<i64>, Option<i64>)> = db.with_conn(|conn| {
@@ -440,80 +497,87 @@ fn is_root_room_token(r: &str) -> bool {
 
 /// Scan a room (or all rooms if `room` is None/empty/`.`) for `.epub` and `.pdf` files
 /// and sync the `library_items` table with disk.
-pub fn sync_room_library(data_dir: &Path, db: &CabinetDb, room: Option<&str>) -> CoreResult<usize> {
-    let canonical_root = fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
-    let scan_root = match room.map(str::trim).filter(|r| !is_root_room_token(r)) {
-        Some(r) => resolve_content_path(data_dir, r)?,
+pub fn sync_room_library(data_dir: &Path, db: &CabinetDb, room: Option<&str>) -> CoreResult<LibraryScanOutcome> {
+    sync_room_library_with_reader(data_dir, db, room, &read_directory)
+}
+
+fn sync_room_library_with_reader(
+    data_dir: &Path,
+    db: &CabinetDb,
+    room: Option<&str>,
+    read_directory: &impl Fn(&Path) -> DirectoryEntries,
+) -> CoreResult<LibraryScanOutcome> {
+    let _guard = db.lock_library_mutations();
+    let mut outcome = LibraryScanOutcome::new();
+    let canonical_root = match fs::canonicalize(data_dir) {
+        Ok(root) => root,
+        Err(_) => { outcome.failed(data_dir, data_dir); return Ok(outcome); }
+    };
+    let room_filter = room.map(str::trim).filter(|r| !is_root_room_token(r)).map(normalize_virtual_path);
+    let scan_root = match room_filter.as_deref() {
+        Some(room) => resolve_content_path(data_dir, room)?,
         None => canonical_root.clone(),
     };
-    if !scan_root.exists() {
-        return Ok(0);
-    }
-
+    // Capture candidates before scanning. An import or metadata update made
+    // afterwards must never be deleted using an earlier filesystem observation.
+    let before: Vec<(String, String, String)> = db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id, virtual_path, updated_at FROM library_items
+             WHERE kind IN ('epub', 'pdf') AND virtual_path IS NOT NULL
+               AND (?1 IS NULL OR virtual_path = ?1 COLLATE BINARY
+                    OR substr(virtual_path, 1, length(?1) + 1) = (?1 || '/') COLLATE BINARY)"
+        )?;
+        Ok(stmt.query_map(params![room_filter], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<Vec<_>, _>>()?)
+    })?;
     let mut discovered = Vec::new();
-    walk_reading_files(&canonical_root, &scan_root, &mut discovered);
-
-    let mut live_paths: HashSet<String> = HashSet::with_capacity(discovered.len());
-    for (vpath, _, _) in &discovered {
-        live_paths.insert(vpath.clone());
-        let _ = index_file_item(data_dir, db, vpath);
+    walk_reading_files(&canonical_root, &scan_root, &mut discovered, &mut outcome, &mut HashSet::new(), read_directory);
+    let live_paths: HashSet<_> = discovered.iter().cloned().collect();
+    for path in &discovered {
+        match index_file_item_locked(data_dir, db, path) {
+            Ok(_) => outcome.indexed += 1,
+            Err(error) => {
+                outcome.complete = false;
+                outcome.item_errors.push(LibraryScanError { path: path.clone(), message: error.to_string() });
+            }
+        }
     }
-
-    // Prune file-backed items whose underlying file no longer exists on disk.
-    let room_filter = room
-        .map(str::trim)
-        .filter(|r| !is_root_room_token(r))
-        .map(normalize_virtual_path);
+    if !outcome.complete { return Ok(outcome); }
 
     db.with_conn(|conn| {
-        let mut stale_ids = Vec::new();
-        {
-            let mut stmt = if let Some(ref rf) = room_filter {
-                let mut s = conn.prepare(
-                    "SELECT id, virtual_path FROM library_items
-                     WHERE kind IN ('epub', 'pdf') AND virtual_path IS NOT NULL
-                       AND (room_path = ?1 OR virtual_path LIKE ?2)",
-                )?;
-                let prefix = format!("{rf}/%");
-                let rows = s.query_map(params![rf, prefix], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })?;
-                for r in rows.flatten() {
-                    if !live_paths.contains(&r.1) {
-                        stale_ids.push(r.0);
-                    }
-                }
-                return Ok::<_, CoreError>(stale_ids);
-            } else {
-                conn.prepare(
-                    "SELECT id, virtual_path FROM library_items
-                     WHERE kind IN ('epub', 'pdf') AND virtual_path IS NOT NULL",
-                )?
+        let tx = conn.unchecked_transaction()?;
+        let mut stale = Vec::new();
+        // If the volume disappeared after traversal, retain the entire index.
+        if fs::metadata(&scan_root).is_err() { outcome.failed(&canonical_root, &scan_root); }
+        for (id, path, updated_at) in before {
+            if live_paths.contains(&path) { continue; }
+            let current: Option<(String, String)> = tx.query_row(
+                "SELECT virtual_path, updated_at FROM library_items WHERE id = ?1",
+                params![id], |row| Ok((row.get(0)?, row.get(1)?)),
+            ).optional()?;
+            if current.as_ref() != Some(&(path.clone(), updated_at.clone())) { continue; }
+            let absolute = match resolve_content_path(data_dir, &path) {
+                Ok(path) => path,
+                Err(_) => { outcome.failed(&canonical_root, &canonical_root.join(&path)); continue; }
             };
-            let rows = stmt.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?;
-            for r in rows.flatten() {
-                if !live_paths.contains(&r.1) {
-                    stale_ids.push(r.0);
-                }
+            match fs::metadata(&absolute) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => stale.push((id, path, updated_at)),
+                Err(_) => outcome.failed(&canonical_root, &absolute),
+                Ok(_) => {} // Concurrent import/reappearance, or intentional exclusion.
             }
         }
-        Ok(stale_ids)
-    })
-    .and_then(|stale_ids| {
-        if stale_ids.is_empty() {
-            return Ok(());
-        }
-        db.with_conn(|conn| {
-            for id in stale_ids {
-                conn.execute("DELETE FROM library_items WHERE id = ?1", params![id])?;
+        if outcome.complete {
+            for (id, path, updated_at) in stale {
+                outcome.pruned += tx.execute(
+                    "DELETE FROM library_items WHERE id = ?1 AND virtual_path = ?2 AND updated_at = ?3",
+                    params![id, path, updated_at],
+                )?;
             }
-            Ok(())
-        })
+        }
+        tx.commit()?;
+        Ok(())
     })?;
-
-    Ok(discovered.len())
+    Ok(outcome)
 }
 
 fn hydrate_items(db: &CabinetDb, rows: Vec<RawItemRow>) -> CoreResult<Vec<LibraryItemDto>> {
@@ -1685,6 +1749,7 @@ pub fn relocate_library_paths(
     from_virtual_path: &str,
     to_virtual_path: &str,
 ) -> CoreResult<usize> {
+    let _guard = db.lock_library_mutations();
     let from_norm = normalize_virtual_path(from_virtual_path);
     let to_norm = normalize_virtual_path(to_virtual_path);
     if from_norm.is_empty() || to_norm.is_empty() || from_norm == to_norm {
@@ -2079,6 +2144,164 @@ mod tests {
     }
 
     #[test]
+    fn scan_room_wildcards_do_not_prune_other_rooms() {
+        let dir = TempDir::new().unwrap();
+        let db = CabinetDb::open(dir.path()).unwrap();
+        fs::create_dir_all(dir.path().join("work_")).unwrap();
+        fs::create_dir_all(dir.path().join("workX")).unwrap();
+        fs::write(dir.path().join("workX/keep.pdf"), b"pdf").unwrap();
+        let item = index_file_item(dir.path(), &db, "workX/keep.pdf").unwrap();
+        sync_room_library(dir.path(), &db, Some("work_")).unwrap();
+        assert!(get_library_item(&db, &item.id).unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_unavailable_link_retains_rows_progress_and_shelves() {
+        let dir = TempDir::new().unwrap();
+        let db = CabinetDb::open(dir.path()).unwrap();
+        fs::create_dir_all(dir.path().join("study/volume")).unwrap();
+        fs::write(dir.path().join("study/volume/keep.pdf"), b"pdf").unwrap();
+        let item = index_file_item(dir.path(), &db, "study/volume/keep.pdf").unwrap();
+        upsert_reading_progress(&db, &item.id, &UpsertProgressRequest {
+            cfi: None, fraction: 0.42, chapter_href: None, chapter_title: None,
+            current_page: Some(12), total_pages: Some(30),
+        }).unwrap();
+        let shelf = create_shelf(&db, "study", "Keep").unwrap();
+        set_shelf_membership(&db, &shelf.id, &item.id, true).unwrap();
+        upsert_annotation(dir.path(), &db, &item.id, &UpsertAnnotationRequest {
+            id: None, kind: "highlight".into(), cfi: "page:12".into(),
+            chapter_href: None, chapter_title: None, quote: "Keep this annotation".into(),
+            note: Some("My note".into()), color: None,
+        }).unwrap();
+        fs::rename(dir.path().join("study/volume"), dir.path().join(".unavailable")).unwrap();
+        std::os::unix::fs::symlink("missing-volume", dir.path().join("study/volume")).unwrap();
+        sync_room_library(dir.path(), &db, Some("study")).unwrap();
+        let retained = get_library_item(&db, &item.id).unwrap().expect("partial scans must not prune");
+        assert_eq!(retained.progress.unwrap().fraction, 0.42);
+        assert_eq!(retained.shelf_ids, vec![shelf.id]);
+        assert_eq!(retained.annotation_count, 1);
+        let reopened = CabinetDb::open(dir.path()).unwrap();
+        assert_eq!(get_library_item(&reopened, &item.id).unwrap().unwrap().annotation_count, 1);
+    }
+
+    #[test]
+    fn scan_injected_directory_and_entry_failures_disable_pruning() {
+        for entry_error in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let db = CabinetDb::open(dir.path()).unwrap();
+            fs::create_dir_all(dir.path().join("room/volume")).unwrap();
+            fs::write(dir.path().join("room/volume/book.pdf"), b"pdf").unwrap();
+            let item = index_file_item(dir.path(), &db, "room/volume/book.pdf").unwrap();
+            fs::remove_file(dir.path().join("room/volume/book.pdf")).unwrap();
+            let scan = sync_room_library_with_reader(dir.path(), &db, Some("room"), &|path| {
+                if path.ends_with("volume") {
+                    let error = std::io::Error::new(std::io::ErrorKind::Interrupted, "injected interrupted read");
+                    if entry_error { Ok(vec![Err(error)]) } else { Err(error) }
+                } else { read_directory(path) }
+            }).unwrap();
+            assert!(!scan.complete);
+            assert_eq!(scan.failed_paths, vec!["room/volume"]);
+            assert_eq!(scan.pruned, 0);
+            assert!(get_library_item(&db, &item.id).unwrap().is_some());
+            let complete = sync_room_library(dir.path(), &db, Some("room")).unwrap();
+            assert!(complete.complete);
+            assert_eq!(complete.pruned, 1);
+        }
+    }
+
+    #[test]
+    fn scan_revalidates_missing_files_and_new_rows_before_pruning() {
+        let dir = TempDir::new().unwrap();
+        let db = CabinetDb::open(dir.path()).unwrap();
+        fs::create_dir_all(dir.path().join("room")).unwrap();
+        let file = dir.path().join("room/book.pdf");
+        fs::write(&file, b"pdf").unwrap();
+        let item = index_file_item(dir.path(), &db, "room/book.pdf").unwrap();
+        fs::remove_file(&file).unwrap();
+        let scan = sync_room_library_with_reader(dir.path(), &db, Some("room"), &|path| {
+            let entries = read_directory(path)?;
+            // Appears after read_dir's snapshot, like an import from another process.
+            fs::write(&file, b"reimported")?;
+            Ok(entries)
+        }).unwrap();
+        assert!(scan.complete);
+        assert_eq!(scan.pruned, 0);
+        assert!(get_library_item(&db, &item.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn scan_reports_item_errors_without_pruning() {
+        let dir = TempDir::new().unwrap();
+        let db = CabinetDb::open(dir.path()).unwrap();
+        fs::create_dir_all(dir.path().join("room/a")).unwrap();
+        fs::create_dir_all(dir.path().join("room/z")).unwrap();
+        let file = dir.path().join("room/a/book.pdf");
+        fs::write(&file, b"pdf").unwrap();
+        let item = index_file_item(dir.path(), &db, "room/a/book.pdf").unwrap();
+        let scan = sync_room_library_with_reader(dir.path(), &db, Some("room"), &|path| {
+            let mut entries = read_directory(path)?;
+            entries.sort_by_key(|entry| entry.as_ref().unwrap().file_name());
+            if path.ends_with("z") { fs::remove_file(&file)?; }
+            Ok(entries)
+        }).unwrap();
+        assert!(!scan.complete);
+        assert_eq!(scan.item_errors.len(), 1);
+        assert_eq!(scan.item_errors[0].path, "room/a/book.pdf");
+        assert!(get_library_item(&db, &item.id).unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_stops_link_cycles_and_preserves_path_policy_exclusions() {
+        let dir = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let db = CabinetDb::open(dir.path()).unwrap();
+        fs::create_dir_all(dir.path().join("room/.hidden")).unwrap();
+        fs::write(dir.path().join("room/visible.pdf"), b"pdf").unwrap();
+        fs::write(dir.path().join("room/.hidden/hidden.pdf"), b"pdf").unwrap();
+        fs::write(outside.path().join("outside.pdf"), b"pdf").unwrap();
+        std::os::unix::fs::symlink(".", dir.path().join("room/cycle")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("room/external")).unwrap();
+        let scan = sync_room_library(dir.path(), &db, Some("room")).unwrap();
+        assert!(scan.complete);
+        assert_eq!(scan.indexed, 1);
+    }
+
+    #[test]
+    fn scan_root_and_subroom_operations_are_serialized() {
+        use std::sync::{Arc, Barrier, mpsc};
+        use std::time::Duration;
+        let dir = TempDir::new().unwrap();
+        fs::create_dir_all(dir.path().join("room")).unwrap();
+        let db = CabinetDb::open(dir.path()).unwrap();
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| sync_room_library_with_reader(dir.path(), &db, None, &|path| {
+                if path.file_name() == dir.path().file_name() {
+                    entered.wait();
+                    release.wait();
+                }
+                read_directory(path)
+            }));
+            entered.wait();
+            let (sent, received) = mpsc::channel();
+            let root = dir.path();
+            let database = &db;
+            let second = scope.spawn(move || {
+                let result = sync_room_library(root, database, Some("room"));
+                sent.send(()).unwrap();
+                result
+            });
+            assert!(received.recv_timeout(Duration::from_millis(30)).is_err());
+            release.wait();
+            assert!(first.join().unwrap().unwrap().complete);
+            assert!(second.join().unwrap().unwrap().complete);
+        });
+    }
+
+    #[test]
     fn indexes_room_and_syncs_sibling_markdown_preserving_user_prose() {
         let dir = TempDir::new().unwrap();
         let db = CabinetDb::open(dir.path()).unwrap();
@@ -2086,7 +2309,8 @@ mod tests {
         write_test_epub(&epub_path);
 
         let count = sync_room_library(dir.path(), &db, Some("study")).unwrap();
-        assert_eq!(count, 1);
+        assert_eq!(count.indexed, 1);
+        assert!(count.complete);
 
         let items = list_library_items(
             &db,

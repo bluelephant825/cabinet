@@ -1,4 +1,9 @@
 {
+  "librarySync": {
+    "incomplete": "Certains dossiers sont illisibles. Les livres et les données de lecture existants ont été conservés.",
+    "failed": "Échec de l’actualisation de la bibliothèque. Les derniers livres chargés restent disponibles.",
+    "retry": "Réessayer"
+  },
   "agents": {
     "dialog": {
       "createAgent": "Créer un agent",

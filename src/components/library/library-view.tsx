@@ -1,5 +1,6 @@
 "use client";
 
+import { useLocale } from "@/i18n/use-locale";
 import { useMemo, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { useTheme } from "next-themes";
@@ -24,6 +25,7 @@ import { useAppStore } from "@/stores/app-store";
 import { ROOT_CABINET_PATH } from "@/lib/cabinets/paths";
 
 export function LibraryView() {
+  const { t } = useLocale();
   const { resolvedTheme } = useTheme();
   const section = useAppStore((s) => s.section);
   const setSection = useAppStore((s) => s.setSection);
@@ -139,6 +141,8 @@ export function LibraryView() {
   return (
     <ContentSheet className="flex min-h-0 flex-1 overflow-hidden">
       <LibraryWorkspace
+        key={roomPath}
+        syncLabels={{ incomplete: t("librarySync:incomplete"), failed: t("librarySync:failed"), retry: t("librarySync:retry") }}
         roomPath={roomPath}
         adapter={adapter}
         initialSubView={section.libraryTab ?? "library"}

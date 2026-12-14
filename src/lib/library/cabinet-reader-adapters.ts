@@ -335,12 +335,13 @@ export function createCabinetLibraryAdapter(
       if (targetRoom) qs.set("room", targetRoom);
       if (opts?.sync !== undefined) qs.set("sync", opts.sync ? "1" : "0");
       const res = await fetch(`/api/library?${qs.toString()}`);
-      if (!res.ok) return { items: [], shelves: [] };
+      if (!res.ok) throw new Error(`Library request failed (${res.status})`);
       const data = (await res.json()) as {
         items?: LibraryItemRecord[];
         shelves?: LibraryShelfRecord[];
+        sync?: Awaited<ReturnType<LibraryDataAdapter["listLibrary"]>>["sync"];
       };
-      return { items: data.items ?? [], shelves: data.shelves ?? [] };
+      return { items: data.items ?? [], shelves: data.shelves ?? [], sync: data.sync };
     },
     async updateItem(itemId, patch) {
       const res = await fetch(`/api/library/items/${encodeURIComponent(itemId)}`, {

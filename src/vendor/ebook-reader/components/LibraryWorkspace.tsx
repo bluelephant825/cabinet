@@ -52,6 +52,7 @@ export interface LibraryWorkspaceProps {
   initialSubView?: LibrarySubView;
   onSubViewChange?: (subView: LibrarySubView) => void;
   className?: string;
+  syncLabels?: { incomplete: string; failed: string; retry: string };
 }
 
 const COVER_PALETTES = [
@@ -103,12 +104,19 @@ function formatDateStamp(iso: string): string {
   return d.toISOString().slice(0, 10);
 }
 
+const DEFAULT_SYNC_LABELS = {
+  incomplete: "Some folders could not be read. Existing books and reading data have been kept.",
+  failed: "Library refresh failed. Your last loaded books are still available.",
+  retry: "Retry",
+};
+
 export function LibraryWorkspace({
   roomPath,
   adapter,
   initialSubView = "library",
   onSubViewChange,
   className = "",
+  syncLabels = DEFAULT_SYNC_LABELS,
 }: LibraryWorkspaceProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -118,6 +126,9 @@ export function LibraryWorkspace({
   const [annotations, setAnnotations] = useState<ReadingAnnotation[]>([]);
   const [words, setWords] = useState<VocabularyRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [syncIssue, setSyncIssue] = useState<"incomplete" | "failed" | null>(null);
+  const loadGeneration = useRef(0);
+  const invalidateLoads = useCallback(() => { loadGeneration.current++; }, []);
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -279,20 +290,25 @@ export function LibraryWorkspace({
 
   const loadAll = useCallback(
     async (sync = false) => {
+      const generation = ++loadGeneration.current;
       setLoading(true);
       try {
-        const [{ items: nextItems, shelves: nextShelves }, nextAnns, nextWords] =
+        const [{ items: nextItems, shelves: nextShelves, sync: outcome }, nextAnns, nextWords] =
           await Promise.all([
             adapter.listLibrary({ room: roomPath, sync }),
             adapter.listAnnotations({ room: roomPath }),
             adapter.listVocabulary(roomPath),
           ]);
+        if (loadGeneration.current !== generation) return;
+        setSyncIssue(outcome?.complete === false ? "incomplete" : null);
         setItems(nextItems);
         setShelves(nextShelves);
         setAnnotations(nextAnns);
         setWords(nextWords);
+      } catch {
+        if (loadGeneration.current === generation) setSyncIssue("failed");
       } finally {
-        setLoading(false);
+        if (loadGeneration.current === generation) setLoading(false);
       }
     },
     [adapter, roomPath]
@@ -300,7 +316,8 @@ export function LibraryWorkspace({
 
   useEffect(() => {
     void loadAll(true);
-  }, [loadAll]);
+    return invalidateLoads;
+  }, [loadAll, invalidateLoads]);
 
   const handleFilesSelected = useCallback(
     async (files: FileList | File[]) => {
@@ -680,6 +697,12 @@ export function LibraryWorkspace({
               </div>
             )}
 
+            {syncIssue && (
+              <div role="status" className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
+                {syncLabels[syncIssue]}
+                <button type="button" className="ms-3 underline focus-visible:outline" disabled={loading} onClick={() => void loadAll(true)}>{syncLabels.retry}</button>
+              </div>
+            )}
             {loading ? (
               <div className="py-16 text-center text-xs text-muted-foreground">
                 Scanning room library…

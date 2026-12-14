@@ -144,12 +144,13 @@ async fn api_library_list(
     let data_dir = state.config.data_dir.clone();
     let db = state.db.clone();
     let room_for_sync = params.room.clone();
-    if should_sync {
-        let _ = tokio::task::spawn_blocking(move || {
+    let sync = if should_sync {
+        Some(tokio::task::spawn_blocking(move || {
             sync_room_library(&data_dir, &db, room_for_sync.as_deref())
-        })
-        .await;
-    }
+        }).await.map_err(|error| CoreError::Internal(error.to_string()))??)
+    } else {
+        None
+    };
 
     let fav = match params.favorite.as_deref() {
         Some("1") | Some("true") => Some(true),
@@ -166,7 +167,7 @@ async fn api_library_list(
     };
     let items = list_library_items(&state.db, &query)?;
     let shelves = list_shelves(&state.db, params.room.as_deref())?;
-    Ok(Json(json!({ "items": items, "shelves": shelves })))
+    Ok(Json(json!({ "items": items, "shelves": shelves, "sync": sync })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -196,7 +197,7 @@ async fn api_library_index(
     })
     .await
     .map_err(|e| CoreError::Internal(e.to_string()))??;
-    Ok(Json(json!({ "indexed": indexed })))
+    Ok(Json(json!({ "indexed": indexed.indexed, "sync": indexed })))
 }
 
 #[derive(Debug, Deserialize)]
