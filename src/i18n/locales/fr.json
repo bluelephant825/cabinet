@@ -1772,6 +1772,8 @@
     }
   },
   "sidebar": {
+    "searchFailed": "La recherche a échoué. Réessayez.",
+    "searchResultCount": "{{count}} résultats",
     "settings": "Paramètres",
     "createPage": "Créer une page",
     "newPage": "Nouvelle page",

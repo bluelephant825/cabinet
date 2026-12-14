@@ -1992,6 +1992,8 @@
     }
   },
   "sidebar": {
+    "searchFailed": "Search failed. Try again.",
+    "searchResultCount": "{{count}} results",
     "settings": "Settings",
     "integrations": "Integrations",
     "integrationsConnected": "Integrations — {{count}} connected",

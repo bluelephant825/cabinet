@@ -408,7 +408,7 @@ impl SearchEngine {
             }
         }
 
-        let candidates = self.query_fts_candidates(tokens, full_lower, (limit * 4).max(80))?;
+        let candidates = self.query_fts_candidates(tokens, full_lower, (limit * 4).max(80), if include_other_rooms { None } else { cabinet })?;
         let mut scored: Vec<(f64, PageHit)> = Vec::new();
 
         for page in candidates {
@@ -454,6 +454,7 @@ impl SearchEngine {
         tokens: &[String],
         full_lower: &str,
         fetch_limit: usize,
+        cabinet: Option<&str>,
     ) -> CoreResult<Vec<StoredPage>> {
         let conn = self.conn.lock().unwrap();
         let mut results = Vec::new();
@@ -464,10 +465,12 @@ impl SearchEngine {
                  FROM pages_fts f
                  JOIN pages p ON p.id = f.id
                  WHERE pages_fts MATCH ?1
+                   AND (?3 IS NULL OR p.path = ?3 COLLATE BINARY
+                        OR substr(p.path, 1, length(?3) + 1) = (?3 || '/') COLLATE BINARY)
                  ORDER BY bm25(pages_fts, 0.0, 10.0, 5.0, 3.0, 1.0)
                  LIMIT ?2",
             )?;
-            let rows = stmt.query_map(params![fts_query, fetch_limit as i64], map_stored_page)?;
+            let rows = stmt.query_map(params![fts_query, fetch_limit as i64, cabinet], map_stored_page)?;
             for row in rows {
                 if let Ok(page) = row {
                     results.push(page);
@@ -481,13 +484,15 @@ impl SearchEngine {
             let mut stmt = conn.prepare(
                 "SELECT id, path, title, headings, tags_json, tags_text, body, icon, modified
                  FROM pages
-                 WHERE lower(title) LIKE ?1 ESCAPE '\\'
+                 WHERE (lower(title) LIKE ?1 ESCAPE '\\'
                     OR lower(headings) LIKE ?1 ESCAPE '\\'
                     OR lower(tags_text) LIKE ?1 ESCAPE '\\'
-                    OR lower(body) LIKE ?1 ESCAPE '\\'
+                    OR lower(body) LIKE ?1 ESCAPE '\\')
+                   AND (?3 IS NULL OR path = ?3 COLLATE BINARY
+                        OR substr(path, 1, length(?3) + 1) = (?3 || '/') COLLATE BINARY)
                  LIMIT ?2",
             )?;
-            let rows = stmt.query_map(params![like, fetch_limit as i64], map_stored_page)?;
+            let rows = stmt.query_map(params![like, fetch_limit as i64, cabinet], map_stored_page)?;
             for row in rows {
                 if let Ok(page) = row {
                     results.push(page);
@@ -1103,6 +1108,47 @@ fn snippet_around(raw: &str, lower: &str, needle: &str, max_tail: usize) -> (usi
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn room_scope_is_applied_before_the_candidate_limit() {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir_all(dir.path().join("other")).unwrap();
+        fs::create_dir_all(dir.path().join("work")).unwrap();
+        for i in 0..130 {
+            fs::write(dir.path().join(format!("other/{i}.md")), "---\ntitle: needle\n---\nneedle 100%").unwrap();
+        }
+        fs::write(dir.path().join("work/local.md"), "---\ntitle: Local note\n---\nbody needle 100%").unwrap();
+        let engine = SearchEngine::open_in_memory(dir.path().to_path_buf()).unwrap();
+        engine.rebuild_index().unwrap();
+        for query in ["needle", "%"] {
+            let response = engine.search(query, SearchScope::Pages, 30, Some("work"), false).unwrap();
+            assert_eq!(response.pages.len(), 1);
+            assert_eq!(response.pages[0].path, "work/local");
+        }
+    }
+
+    #[test]
+    fn candidate_scopes_are_literal_case_sensitive_and_slash_delimited() {
+        let dir = TempDir::new().unwrap();
+        for room in ["work", "workshop", "MiXeD", "work_", "work%", "工作"] {
+            fs::create_dir_all(dir.path().join(room)).unwrap();
+            fs::write(dir.path().join(format!("{room}/page.md")), "needle 100%").unwrap();
+        }
+        fs::write(dir.path().join("work.md"), "needle 100%").unwrap();
+        let engine = SearchEngine::open_in_memory(dir.path().to_path_buf()).unwrap();
+        engine.rebuild_index().unwrap();
+        for room in ["work", "workshop", "MiXeD", "work_", "work%", "工作"] {
+            // '%' cannot produce an FTS token, so it exercises the fallback ORs.
+            for query in ["needle", "%"] {
+                let result = engine.search(query, SearchScope::Pages, 30, Some(room), false).unwrap();
+                assert_eq!(result.pages.len(), if room == "work" { 2 } else { 1 }, "{room}: {query}");
+                assert!(result.pages.iter().all(|page| in_room(Some(&page.path), Some(room), false)));
+            }
+        }
+        assert!(engine.search("needle", SearchScope::Pages, 30, Some("mixed"), false).unwrap().pages.is_empty());
+        assert_eq!(engine.search("needle", SearchScope::Pages, 30, None, true).unwrap().pages.len(), 7);
+        assert!(engine.search("needle", SearchScope::Pages, 30, None, false).unwrap().pages.is_empty());
+    }
 
     #[test]
     fn fts5_search_room_scoping_and_incremental_updates() {

@@ -1940,6 +1940,8 @@
     }
   },
   "sidebar": {
+    "searchFailed": "החיפוש נכשל. יש לנסות שוב.",
+    "searchResultCount": "{{count}} תוצאות",
     "settings": "הגדרות",
     "createPage": "דף חדש",
     "newPage": "דף חדש",

@@ -2519,6 +2519,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn search_routes_apply_room_scope_before_candidate_limit() {
+        let (tmp, state) = test_state(Some("search-test"));
+        std::fs::create_dir_all(tmp.path().join("other")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("work")).unwrap();
+        for i in 0..130 {
+            std::fs::write(tmp.path().join(format!("other/{i}.md")), "---\ntitle: needle\n---\nneedle").unwrap();
+        }
+        std::fs::write(tmp.path().join("work/local.md"), "---\ntitle: Local\n---\nneedle in the body").unwrap();
+        state.search.rebuild_index().unwrap();
+        let app = build_router(state);
+        for route in ["/api/search", "/v1/search"] {
+            let response = app.clone().oneshot(Request::builder()
+                .uri(format!("{route}?q=needle&cabinet=work&scope=pages&limit=30"))
+                .header("authorization", "Bearer search-test")
+                .body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: serde_json::Value = serde_json::from_slice(
+                &axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap()
+            ).unwrap();
+            assert_eq!(body["pages"].as_array().unwrap().len(), 1);
+            assert_eq!(body["pages"][0]["path"], "work/local");
+        }
+    }
+
+    #[tokio::test]
     async fn health_db_and_openapi_endpoints_work() {
         let (_tmp, app) = test_app(Some("secret-token"));
 

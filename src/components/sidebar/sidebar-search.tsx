@@ -1,16 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, useId, type ReactNode } from "react";
 import { Search, X, FileText, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useTreeStore } from "@/stores/tree-store";
 import { useEditorStore } from "@/stores/editor-store";
 import { useAppStore } from "@/stores/app-store";
 import { useLocale } from "@/i18n/use-locale";
-import type { PageHit, SearchResponse } from "@/stores/search-store";
+import { useStore } from "zustand";
+import { createSidebarSearch } from "@/lib/search/sidebar-search";
+import type { PageHit } from "@/stores/search-store";
 
-const DEBOUNCE_MS = 160;
-const RESULT_LIMIT = 30;
+const EMPTY_HITS: PageHit[] = [];
 
 /**
  * Filter-as-you-type search for the Data drawer. Renders a compact input
@@ -27,96 +28,38 @@ export function SidebarSearch({ children }: { children: ReactNode }) {
   const sectionCabinetPath = useAppStore((s) => s.section.cabinetPath);
   const activeRoom = (sectionCabinetPath || "").split("/")[0];
 
-  const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<PageHit[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(0);
-
+  const [controller] = useState(() => createSidebarSearch());
+  const state = useStore(controller);
+  const { query, activeIndex } = state;
   const inputRef = useRef<HTMLInputElement>(null);
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-
+  const listId = useId();
+  const listRef = useRef<HTMLDivElement>(null);
   const trimmed = query.trim();
   const searching = trimmed.length > 0;
+  // Hide the prior room on the first render, before effects have run.
+  const current = state.room === activeRoom;
+  const hits = current ? state.hits : EMPTY_HITS;
+  const loading = searching && (!current || state.status === "pending");
+  const failed = current && state.status === "error";
 
-  // Fetch only runs for a non-empty query; clearing is event-driven
-  // (clear button / Esc / open / deleting the text) so the effect never
-  // sets state synchronously on the empty path.
   useEffect(() => {
-    if (!trimmed) return;
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => {
-      if (abortRef.current) abortRef.current.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
-      setLoading(true);
-      const params = new URLSearchParams({
-        q: trimmed,
-        scope: "pages",
-        limit: String(RESULT_LIMIT),
-      });
-      if (activeRoom) params.set("cabinet", activeRoom);
-      fetch(`/api/search?${params}`, { signal: controller.signal })
-        .then(async (res) => {
-          if (!res.ok) throw new Error(`Search failed (${res.status})`);
-          const data = (await res.json()) as SearchResponse;
-          // Ignore a response that a newer keystroke already superseded.
-          if (abortRef.current !== controller) return;
-          setHits(data.pages ?? []);
-          setActiveIndex(0);
-        })
-        .catch((err) => {
-          if (err instanceof DOMException && err.name === "AbortError") return;
-          if (abortRef.current !== controller) return;
-          setHits([]);
-        })
-        .finally(() => {
-          // Only the latest in-flight request owns the loading flag.
-          if (abortRef.current === controller) setLoading(false);
-        });
-    }, DEBOUNCE_MS);
-    return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-    };
-  }, [trimmed, activeRoom]);
+    controller.getState().search(controller.getState().query, activeRoom);
+    return () => controller.getState().dispose();
+  }, [controller, activeRoom]);
 
-  const clear = useCallback(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    if (abortRef.current) abortRef.current.abort();
-    setQuery("");
-    setHits([]);
-    setLoading(false);
-  }, []);
+  useEffect(() => {
+    listRef.current?.querySelector<HTMLElement>(`[data-result-index="${activeIndex}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex, hits]);
 
-  const handleChange = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const value = e.target.value;
-      setQuery(value);
-      if (value.trim()) {
-        // Enter the loading state on the same render as the query change so
-        // the debounce gap shows "Searching…", never a false "no results".
-        setLoading(true);
-      } else {
-        if (debounceRef.current) clearTimeout(debounceRef.current);
-        if (abortRef.current) abortRef.current.abort();
-        setHits([]);
-        setLoading(false);
-      }
-    },
-    []
-  );
-
-  // Abort any in-flight request and timer on unmount.
-  useEffect(
-    () => () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-      if (abortRef.current) abortRef.current.abort();
-    },
-    []
-  );
+  const clear = useCallback(() => controller.getState().search("", activeRoom), [controller, activeRoom]);
+  const handleChange = (event: React.ChangeEvent<HTMLInputElement>) => controller.getState().search(event.target.value, activeRoom);
+  const setActiveIndex = controller.getState().setActiveIndex;
 
   const openHit = useCallback(
     (hit: PageHit) => {
+      const latest = controller.getState();
+      const room = (useAppStore.getState().section.cabinetPath || "").split("/")[0];
+      if (latest.room !== room || latest.status !== "ready" || !latest.hits.includes(hit)) return;
       // focusPath (not selectPage) expands ancestor folders and bumps
       // focusTick so the tree row scrolls itself into view — same reveal
       // the Cmd+K palette path relies on.
@@ -136,7 +79,7 @@ export function SidebarSearch({ children }: { children: ReactNode }) {
       clear();
       inputRef.current?.blur();
     },
-    [focusPath, loadPage, clear]
+    [controller, focusPath, loadPage, clear]
   );
 
   const onKeyDown = useCallback(
@@ -150,17 +93,17 @@ export function SidebarSearch({ children }: { children: ReactNode }) {
       if (hits.length === 0) return;
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        setActiveIndex((i) => Math.min(hits.length - 1, i + 1));
+        setActiveIndex(activeIndex + 1);
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
-        setActiveIndex((i) => Math.max(0, i - 1));
+        setActiveIndex(activeIndex - 1);
       } else if (e.key === "Enter") {
         e.preventDefault();
         const hit = hits[activeIndex] ?? hits[0];
         if (hit) openHit(hit);
       }
     },
-    [hits, activeIndex, trimmed, clear, openHit]
+    [hits, activeIndex, trimmed, clear, openHit, setActiveIndex]
   );
 
   return (
@@ -170,6 +113,11 @@ export function SidebarSearch({ children }: { children: ReactNode }) {
         <input
           ref={inputRef}
           type="text"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={searching}
+          aria-controls={listId}
+          aria-activedescendant={hits[activeIndex] ? `${listId}-${activeIndex}` : undefined}
           value={query}
           onChange={handleChange}
           onKeyDown={onKeyDown}
@@ -196,17 +144,21 @@ export function SidebarSearch({ children }: { children: ReactNode }) {
 
       {searching ? (
         <div className="flex flex-1 flex-col pt-0.5">
-          {hits.length === 0 ? (
-            <p className="px-3 py-2 text-[11px] text-muted-foreground animate-in fade-in duration-150">
-              {loading
-                ? t("sidebar:searchSearching")
-                : t("sidebar:searchNoResults", { query: trimmed })}
-            </p>
-          ) : (
-            hits.map((hit, i) => (
+          <p role="status" aria-live="polite" className={hits.length ? "sr-only" : "px-3 py-2 text-[11px] text-muted-foreground"}>
+            {loading ? t("sidebar:searchSearching") : failed ? t("sidebar:searchFailed") : hits.length ? t("sidebar:searchResultCount", { count: hits.length }) : t("sidebar:searchNoResults", { query: trimmed })}
+          </p>
+          {failed && <button type="button" className="mx-3 text-start text-xs underline focus-visible:outline" onClick={() => controller.getState().search(query, activeRoom)}>{t("csvViewer:retry")}</button>}
+          <div ref={listRef} id={listId} role="listbox" aria-label={t("sidebar:search")} aria-busy={loading}>
+          {hits.map((hit, i) => (
               <button
                 key={hit.id}
                 type="button"
+                role="option"
+                id={`${listId}-${i}`}
+                data-result-index={i}
+                aria-selected={i === activeIndex}
+                tabIndex={-1}
+                onMouseDown={(event) => event.preventDefault()}
                 onClick={() => openHit(hit)}
                 onMouseEnter={() => setActiveIndex(i)}
                 style={{
@@ -214,7 +166,7 @@ export function SidebarSearch({ children }: { children: ReactNode }) {
                   animationFillMode: "backwards",
                 }}
                 className={cn(
-                  "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[12px] text-foreground/75 transition-colors",
+                  "flex w-full items-center gap-2 rounded-md px-2 py-1 text-start focus-visible:outline text-[12px] text-foreground/75 transition-colors",
                   "animate-in fade-in slide-in-from-top-1 duration-200 ease-out",
                   i === activeIndex
                     ? "bg-accent text-accent-foreground"
@@ -240,8 +192,8 @@ export function SidebarSearch({ children }: { children: ReactNode }) {
                   </span>
                 )}
               </button>
-            ))
-          )}
+            ))}
+          </div>
         </div>
       ) : (
         children
