@@ -63,7 +63,7 @@ import { HomeScreen } from "@/components/home/home-screen";
 import type { ConversationMeta } from "@/types/conversations";
 import { TerminalTabs } from "@/components/terminal/terminal-tabs";
 import { TaskDetailPanel } from "@/components/tasks/task-detail-panel";
-import { ResearchAnalysisDrawer } from "@/components/analysis/research-analysis-drawer";
+import { ResearchAnalysisDrawerHost } from "@/components/analysis/research-analysis-drawer-host";
 import { TaskRail } from "@/components/tasks/rail/task-rail";
 import { TaskRailProvider } from "@/components/tasks/rail/task-rail-context";
 import { SearchPalette } from "@/components/search/search-palette";
@@ -1520,7 +1520,7 @@ export function AppShell() {
         </div>
       )}
       <TaskDetailPanel />
-      <ResearchAnalysisDrawer />
+      <ResearchAnalysisDrawerHost />
       <SearchPalette />
       <FileHistoryPanel />
       <KeyboardShortcutsModal />

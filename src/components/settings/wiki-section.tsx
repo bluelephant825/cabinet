@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useVisiblePoller } from "@/hooks/use-visible-poller";
 import { useTreeStore } from "@/stores/tree-store";
 
 interface Status {
@@ -53,9 +54,19 @@ export function WikiSection() {
         }
         setStatus(value); setLastChecked(new Date()); setConnectionError(false);
       }
-    } catch { if (!signal?.aborted) setConnectionError(true); }
+      return "continue" as const;
+    } catch {
+      if (!signal?.aborted) setConnectionError(true);
+      return "error" as const;
+    }
   }, []);
-  useEffect(() => { const controller = new AbortController(); void refresh(controller.signal); const timer = setInterval(() => void refresh(controller.signal), 3000); return () => { controller.abort(); clearInterval(timer); }; }, [refresh]);
+  useVisiblePoller({
+    key: "settings:wiki",
+    intervalMs: 3000,
+    maxBackoffMs: 24_000,
+    enabled: true,
+    poll: (signal) => refresh(signal),
+  });
   const act = async (body: Record<string, unknown>) => {
     setBusy(true); setError(null);
     try {

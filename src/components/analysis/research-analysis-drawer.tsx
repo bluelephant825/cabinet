@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTheme } from "next-themes";
 import {
   BarChart3,
@@ -29,6 +29,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { SideDrawer } from "@/components/ui/side-drawer";
 import { useSideDrawer } from "@/hooks/use-side-drawer";
+import { useVisiblePoller } from "@/hooks/use-visible-poller";
 import { useAppStore } from "@/stores/app-store";
 import { useTreeStore } from "@/stores/tree-store";
 import { isExcelDatasetPath, useAnalysisStore } from "@/stores/analysis-store";
@@ -257,6 +258,98 @@ interface ProviderOption {
   label: string;
 }
 
+function ChartAppendTargetPicker({
+  activeRoom,
+  vizTitle,
+  mode,
+  path,
+  onModeChange,
+  onPathChange,
+}: {
+  activeRoom: string;
+  vizTitle: string;
+  mode: "create" | "append";
+  path: string;
+  onModeChange: (mode: "create" | "append") => void;
+  onPathChange: (path: string) => void;
+}) {
+  const treeNodes = useTreeStore((s) => s.nodes);
+  const roomMarkdownPages = useMemo(
+    () => collectMarkdownPages(treeNodes, activeRoom),
+    [treeNodes, activeRoom]
+  );
+
+  return (
+    <>
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+            mode === "create"
+              ? "bg-primary text-primary-foreground"
+              : "bg-background text-muted-foreground hover:text-foreground"
+          }`}
+          onClick={() => {
+            onModeChange("create");
+            const prefix = activeRoom
+              ? `${activeRoom.replace(/^\/+|\/+$/g, "")}/`
+              : "";
+            onPathChange(`${prefix}charts/${chartSlug(vizTitle)}.md`);
+          }}
+        >
+          New Page
+        </button>
+        <button
+          type="button"
+          className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+            mode === "append"
+              ? "bg-primary text-primary-foreground"
+              : "bg-background text-muted-foreground hover:text-foreground"
+          }`}
+          onClick={() => {
+            onModeChange("append");
+            if (roomMarkdownPages.length > 0) {
+              onPathChange(roomMarkdownPages[0]);
+            }
+          }}
+        >
+          Append to Existing Page
+        </button>
+      </div>
+
+      {mode === "append" && roomMarkdownPages.length > 0 ? (
+        <label className="block space-y-1 text-[11px] text-muted-foreground">
+          <span>Target Page</span>
+          <select
+            aria-label="Target existing page"
+            value={path}
+            onChange={(e) => onPathChange(e.target.value)}
+            className="w-full rounded border border-border bg-background px-2 py-1 text-xs text-foreground"
+          >
+            {roomMarkdownPages.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : (
+        <label className="block space-y-1 text-[11px] text-muted-foreground">
+          <span>Page Path (.md)</span>
+          <input
+            type="text"
+            aria-label="Target page path"
+            value={path}
+            onChange={(e) => onPathChange(e.target.value)}
+            placeholder="charts/my-chart.md"
+            className="w-full rounded border border-border bg-background px-2 py-1 font-mono text-xs text-foreground"
+          />
+        </label>
+      )}
+    </>
+  );
+}
+
 export function ResearchAnalysisDrawer() {
   const { resolvedTheme } = useTheme();
   const chartTheme: "light" | "dark" = resolvedTheme === "dark" ? "dark" : "light";
@@ -265,28 +358,21 @@ export function ResearchAnalysisDrawer() {
     const p = s.section.cabinetPath;
     return !p || p === "." ? "" : p;
   });
-  const {
-    isOpen,
-    close,
-    activeSessionId,
-    setActiveSessionId,
-    datasets,
-    datasetSheets,
-    setDatasetSheets,
-    removeDataset,
-    graphScope,
-    clearGraphScope,
-    draftQuestion,
-    setDraftQuestion,
-    resetSession,
-  } = useAnalysisStore();
-  const treeNodes = useTreeStore((s) => s.nodes);
+  const isOpen = useAnalysisStore((s) => s.isOpen);
+  const close = useAnalysisStore((s) => s.close);
+  const activeSessionId = useAnalysisStore((s) => s.activeSessionId);
+  const setActiveSessionId = useAnalysisStore((s) => s.setActiveSessionId);
+  const datasets = useAnalysisStore((s) => s.datasets);
+  const datasetSheets = useAnalysisStore((s) => s.datasetSheets);
+  const setDatasetSheets = useAnalysisStore((s) => s.setDatasetSheets);
+  const removeDataset = useAnalysisStore((s) => s.removeDataset);
+  const graphScope = useAnalysisStore((s) => s.graphScope);
+  const clearGraphScope = useAnalysisStore((s) => s.clearGraphScope);
+  const draftQuestion = useAnalysisStore((s) => s.draftQuestion);
+  const setDraftQuestion = useAnalysisStore((s) => s.setDraftQuestion);
+  const resetSession = useAnalysisStore((s) => s.resetSession);
   const selectedTreePath = useTreeStore((s) => s.selectedPath);
   const loadTree = useTreeStore((s) => s.loadTree);
-  const roomMarkdownPages = useMemo(
-    () => collectMarkdownPages(treeNodes, activeRoom),
-    [treeNodes, activeRoom],
-  );
 
   const drawer = useSideDrawer({
     isOpen,
@@ -343,44 +429,72 @@ export function ResearchAnalysisDrawer() {
     return `${prefix}wiki/graph.json`;
   }, [graphScope?.graphPath, activeRoom]);
 
+  const embeddingStatusAbortRef = useRef<AbortController | null>(null);
   const refreshEmbeddingStatus = useCallback(async () => {
+    embeddingStatusAbortRef.current?.abort();
+    const controller = new AbortController();
+    embeddingStatusAbortRef.current = controller;
     try {
       const res = await fetch(
         `/api/analysis/embeddings/status?graphPath=${encodeURIComponent(effectiveGraphPath)}`,
+        { signal: controller.signal }
       );
+      if (controller.signal.aborted) return;
       if (res.ok) {
         const data = (await res.json()) as EmbeddingStatusResponse;
-        setEmbeddingStatus(data);
+        if (!controller.signal.aborted) setEmbeddingStatus(data);
       }
     } catch {
-      // Ignore transient embedding status errors
+      // Ignore transient/aborted embedding status errors
     }
   }, [effectiveGraphPath]);
 
   useEffect(() => {
-    if (!isOpen) return;
-    void refreshEmbeddingStatus();
-  }, [isOpen, refreshEmbeddingStatus]);
-
-  useEffect(() => {
-    if (!embeddingJob || (embeddingJob.state !== "queued" && embeddingJob.state !== "running")) {
+    if (!isOpen) {
+      embeddingStatusAbortRef.current?.abort();
       return;
     }
-    const timer = window.setInterval(() => {
-      void fetch(`/api/analysis/embeddings/jobs/${encodeURIComponent(embeddingJob.jobId)}`)
-        .then((res) => (res.ok ? (res.json() as Promise<EmbeddingJobStatus>) : null))
-        .then((st) => {
-          if (!st) return;
-          setEmbeddingJob(st);
-          if (st.state !== "queued" && st.state !== "running") {
-            setSyncingEmbeddings(false);
-            void refreshEmbeddingStatus();
-          }
-        })
-        .catch(() => {});
-    }, 500);
-    return () => window.clearInterval(timer);
-  }, [embeddingJob, refreshEmbeddingStatus]);
+    void refreshEmbeddingStatus();
+    return () => {
+      embeddingStatusAbortRef.current?.abort();
+    };
+  }, [isOpen, refreshEmbeddingStatus]);
+
+  const activeEmbeddingJobId =
+    embeddingJob && (embeddingJob.state === "queued" || embeddingJob.state === "running")
+      ? embeddingJob.jobId
+      : null;
+
+  useVisiblePoller({
+    key: `${effectiveGraphPath}::${activeEmbeddingJobId ?? ""}`,
+    intervalMs: 500,
+    maxBackoffMs: 8000,
+    enabled: isOpen && activeEmbeddingJobId !== null,
+    fireImmediately: true,
+    poll: async (signal) => {
+      if (!activeEmbeddingJobId) return "stop";
+      const res = await fetch(
+        `/api/analysis/embeddings/jobs/${encodeURIComponent(activeEmbeddingJobId)}`,
+        { signal }
+      );
+      if (res.status === 404) {
+        setSyncingEmbeddings(false);
+        setEmbeddingJob(null);
+        void refreshEmbeddingStatus();
+        return "stop";
+      }
+      if (!res.ok) return "error";
+      const st = (await res.json()) as EmbeddingJobStatus;
+      if (signal.aborted) return "continue";
+      setEmbeddingJob((prev) => (prev && prev.jobId !== st.jobId ? prev : st));
+      if (st.state !== "queued" && st.state !== "running") {
+        setSyncingEmbeddings(false);
+        void refreshEmbeddingStatus();
+        return "stop";
+      }
+      return "continue";
+    },
+  });
 
   const handleSyncEmbeddings = async () => {
     if (syncingEmbeddings) return;
@@ -1436,71 +1550,14 @@ export function ResearchAnalysisDrawer() {
 
                           {saveChartVizId === viz.id && (
                             <div className="space-y-2 rounded border border-border bg-muted/30 p-2.5 text-xs">
-                              <div className="flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  className={`rounded px-2 py-0.5 text-[11px] font-medium ${
-                                    saveChartMode === "create"
-                                      ? "bg-primary text-primary-foreground"
-                                      : "bg-background text-muted-foreground hover:text-foreground"
-                                  }`}
-                                  onClick={() => {
-                                    setSaveChartMode("create");
-                                    const prefix = activeRoom
-                                      ? `${activeRoom.replace(/^\/+|\/+$/g, "")}/`
-                                      : "";
-                                    setSaveChartPath(`${prefix}charts/${chartSlug(viz.title)}.md`);
-                                  }}
-                                >
-                                  New Page
-                                </button>
-                                <button
-                                  type="button"
-                                  className={`rounded px-2 py-0.5 text-[11px] font-medium ${
-                                    saveChartMode === "append"
-                                      ? "bg-primary text-primary-foreground"
-                                      : "bg-background text-muted-foreground hover:text-foreground"
-                                  }`}
-                                  onClick={() => {
-                                    setSaveChartMode("append");
-                                    if (roomMarkdownPages.length > 0) {
-                                      setSaveChartPath(roomMarkdownPages[0]);
-                                    }
-                                  }}
-                                >
-                                  Append to Existing Page
-                                </button>
-                              </div>
-
-                              {saveChartMode === "append" && roomMarkdownPages.length > 0 ? (
-                                <label className="block space-y-1 text-[11px] text-muted-foreground">
-                                  <span>Target Page</span>
-                                  <select
-                                    aria-label="Target existing page"
-                                    value={saveChartPath}
-                                    onChange={(e) => setSaveChartPath(e.target.value)}
-                                    className="w-full rounded border border-border bg-background px-2 py-1 text-xs text-foreground"
-                                  >
-                                    {roomMarkdownPages.map((p) => (
-                                      <option key={p} value={p}>
-                                        {p}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </label>
-                              ) : (
-                                <label className="block space-y-1 text-[11px] text-muted-foreground">
-                                  <span>Page Path (.md)</span>
-                                  <input
-                                    type="text"
-                                    aria-label="Target page path"
-                                    value={saveChartPath}
-                                    onChange={(e) => setSaveChartPath(e.target.value)}
-                                    placeholder="charts/my-chart.md"
-                                    className="w-full rounded border border-border bg-background px-2 py-1 font-mono text-xs text-foreground"
-                                  />
-                                </label>
-                              )}
+                              <ChartAppendTargetPicker
+                                activeRoom={activeRoom}
+                                vizTitle={viz.title}
+                                mode={saveChartMode}
+                                path={saveChartPath}
+                                onModeChange={setSaveChartMode}
+                                onPathChange={setSaveChartPath}
+                              />
 
                               <label className="block space-y-1 text-[11px] text-muted-foreground">
                                 <span>Section Heading</span>

@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useVisiblePoller } from "@/hooks/use-visible-poller";
 import { useLocale } from "@/i18n/use-locale";
 import type { InboxStatus } from "@/lib/llm-wiki/inbox-types";
 
@@ -13,25 +14,30 @@ export function InboxSection() {
   const acting = useRef(false);
   const revision = useRef(0);
   const refresh = useCallback(async (signal?: AbortSignal) => {
-    if (acting.current) return;
+    if (acting.current) return "continue" as const;
     const version = revision.current;
     try {
       const response = await fetch("/api/ingestion/inbox", { signal, cache: "no-store" });
       if (!response.ok) throw new Error("Inbox service is unavailable");
       const result = await response.json();
-      if (version !== revision.current) return;
+      if (version !== revision.current || signal?.aborted) return "continue" as const;
       setStatus(result);
       setError(null);
+      return "continue" as const;
     } catch (failure) {
-      if (!signal?.aborted && version === revision.current) setError(failure instanceof Error ? failure.message : String(failure));
+      if (!signal?.aborted && version === revision.current) {
+        setError(failure instanceof Error ? failure.message : String(failure));
+      }
+      return "error" as const;
     }
   }, []);
-  useEffect(() => {
-    const controller = new AbortController();
-    void refresh(controller.signal);
-    const timer = setInterval(() => { void refresh(controller.signal); }, 3000);
-    return () => { controller.abort(); clearInterval(timer); };
-  }, [refresh]);
+  useVisiblePoller({
+    key: "settings:inbox",
+    intervalMs: 3000,
+    maxBackoffMs: 24_000,
+    enabled: true,
+    poll: (signal) => refresh(signal),
+  });
 
   async function act(body: Record<string, unknown>) {
     const previous = status;
