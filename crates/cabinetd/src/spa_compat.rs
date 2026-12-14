@@ -23,8 +23,7 @@ use cabinet_core::agents::{
     get_conversation, list_conversations, list_personas, update_conversation_meta,
 };
 use cabinet_core::assets::{
-    delete_asset, parse_byte_range, read_asset_range, stat_asset, write_asset_atomic,
-    write_uploaded_asset_atomic,
+    delete_asset, write_asset_atomic, write_uploaded_asset_atomic,
 };
 use cabinet_core::auth::AuthVerifyRequest;
 use cabinet_core::clipper::{
@@ -695,13 +694,15 @@ async fn api_search(
     let scope = SearchScope::parse(params.scope.as_deref());
     let limit = params.limit.unwrap_or(50);
     let include_other_rooms = is_truthy(params.include_other_rooms.as_deref());
-    let res = state.search.search(
-        &params.q,
+    let res = crate::search_service::execute_bounded_search(
+        state.search.clone(),
+        params.q,
         scope,
         limit,
-        params.cabinet.as_deref(),
+        params.cabinet,
         include_other_rooms,
-    )?;
+    )
+    .await?;
     Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
 }
 
@@ -839,65 +840,7 @@ async fn api_asset_get(
     AxumPath(asset_path): AxumPath<String>,
 ) -> Result<Response, ApiError> {
     require_browser_auth(&state, &headers)?;
-    let (fs_path, meta) = stat_asset(&state.config.data_dir, &asset_path)?;
-
-    if let (Some(etag), Some(if_none_match)) = (
-        meta.etag.as_deref(),
-        headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()),
-    ) {
-        if if_none_match.trim() == etag {
-            let mut resp_headers = HeaderMap::new();
-            if let Ok(val) = HeaderValue::from_str(etag) {
-                resp_headers.insert(header::ETAG, val);
-            }
-            resp_headers.insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static(meta.cache_control),
-            );
-            return Ok((StatusCode::NOT_MODIFIED, resp_headers).into_response());
-        }
-    }
-
-    let mut resp_headers = HeaderMap::new();
-    resp_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(meta.content_type));
-    resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(meta.cache_control));
-    resp_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    if let Some(ref etag) = meta.etag {
-        if let Ok(val) = HeaderValue::from_str(etag) {
-            resp_headers.insert(header::ETAG, val);
-        }
-    }
-
-    if let Some(range_raw) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
-        match parse_byte_range(range_raw, meta.total_size) {
-            Ok(Some(range)) => {
-                let slice = read_asset_range(&fs_path, range)?;
-                if let Ok(cr) = HeaderValue::from_str(&format!(
-                    "bytes {}-{}/{}",
-                    range.start, range.end, meta.total_size
-                )) {
-                    resp_headers.insert(header::CONTENT_RANGE, cr);
-                }
-                if let Ok(cl) = HeaderValue::from_str(&slice.len().to_string()) {
-                    resp_headers.insert(header::CONTENT_LENGTH, cl);
-                }
-                return Ok((StatusCode::PARTIAL_CONTENT, resp_headers, slice).into_response());
-            }
-            Err(()) => {
-                if let Ok(cr) = HeaderValue::from_str(&format!("bytes */{}", meta.total_size)) {
-                    resp_headers.insert(header::CONTENT_RANGE, cr);
-                }
-                return Ok((StatusCode::RANGE_NOT_SATISFIABLE, resp_headers).into_response());
-            }
-            Ok(None) => {}
-        }
-    }
-
-    let bytes = fs::read(&fs_path).map_err(CoreError::Io)?;
-    if let Ok(cl) = HeaderValue::from_str(&bytes.len().to_string()) {
-        resp_headers.insert(header::CONTENT_LENGTH, cl);
-    }
-    Ok((StatusCode::OK, resp_headers, bytes).into_response())
+    crate::asset_streaming::serve_asset_stream(&state.config.data_dir, &asset_path, &headers).await
 }
 
 async fn api_asset_put(

@@ -1,6 +1,8 @@
 mod ai_routes;
 mod analysis_routes;
+mod asset_streaming;
 mod library_routes;
+mod search_service;
 mod spa_compat;
 
 use std::convert::Infallible;
@@ -60,8 +62,7 @@ use cabinet_core::ai_manager::{
     UpsertApiProviderRequest, UpsertBudgetPolicyRequest, UsageGroupRow, UsageSummaryResponse,
 };
 use cabinet_core::assets::{
-    AssetDeleteResponse, AssetWriteResponse, delete_asset, mime_type_for_path, parse_byte_range,
-    read_asset_range, stat_asset, write_asset_atomic,
+    AssetDeleteResponse, AssetWriteResponse, delete_asset, mime_type_for_path, write_asset_atomic,
 };
 use cabinet_core::auth::{
     AuthStatusResponse, AuthVerifyRequest, AuthVerifyResponse, KbAuthGate,
@@ -903,13 +904,15 @@ async fn search_v1(
     let scope = SearchScope::parse(params.scope.as_deref());
     let limit = params.limit.unwrap_or(50);
     let include_other_rooms = is_truthy(params.include_other_rooms.as_deref());
-    let result = state.search.search(
-        &params.q,
+    let result = search_service::execute_bounded_search(
+        state.search.clone(),
+        params.q,
         scope,
         limit,
-        params.cabinet.as_deref(),
+        params.cabinet,
         include_other_rooms,
-    )?;
+    )
+    .await?;
     Ok(Json(result))
 }
 
@@ -1438,71 +1441,7 @@ async fn read_asset_v1(
     AxumPath(asset_path): AxumPath<String>,
 ) -> Result<Response, ApiError> {
     require_auth(&state, &headers)?;
-    let (fs_path, meta) = stat_asset(&state.config.data_dir, &asset_path)?;
-
-    if let (Some(etag), Some(if_none_match)) = (
-        meta.etag.as_deref(),
-        headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()),
-    ) {
-        if if_none_match.trim() == etag {
-            let mut resp_headers = HeaderMap::new();
-            if let Ok(val) = HeaderValue::from_str(etag) {
-                resp_headers.insert(header::ETAG, val);
-            }
-            resp_headers.insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static(meta.cache_control),
-            );
-            return Ok((StatusCode::NOT_MODIFIED, resp_headers).into_response());
-        }
-    }
-
-    let mut resp_headers = HeaderMap::new();
-    resp_headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(meta.content_type),
-    );
-    resp_headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static(meta.cache_control),
-    );
-    resp_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    if let Some(ref etag) = meta.etag {
-        if let Ok(val) = HeaderValue::from_str(etag) {
-            resp_headers.insert(header::ETAG, val);
-        }
-    }
-
-    if let Some(range_raw) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
-        match parse_byte_range(range_raw, meta.total_size) {
-            Ok(Some(range)) => {
-                let slice = read_asset_range(&fs_path, range)?;
-                if let Ok(cr) = HeaderValue::from_str(&format!(
-                    "bytes {}-{}/{}",
-                    range.start, range.end, meta.total_size
-                )) {
-                    resp_headers.insert(header::CONTENT_RANGE, cr);
-                }
-                if let Ok(cl) = HeaderValue::from_str(&slice.len().to_string()) {
-                    resp_headers.insert(header::CONTENT_LENGTH, cl);
-                }
-                return Ok((StatusCode::PARTIAL_CONTENT, resp_headers, slice).into_response());
-            }
-            Err(()) => {
-                if let Ok(cr) = HeaderValue::from_str(&format!("bytes */{}", meta.total_size)) {
-                    resp_headers.insert(header::CONTENT_RANGE, cr);
-                }
-                return Ok((StatusCode::RANGE_NOT_SATISFIABLE, resp_headers).into_response());
-            }
-            Ok(None) => {}
-        }
-    }
-
-    let bytes = std::fs::read(&fs_path).map_err(CoreError::Io)?;
-    if let Ok(cl) = HeaderValue::from_str(&bytes.len().to_string()) {
-        resp_headers.insert(header::CONTENT_LENGTH, cl);
-    }
-    Ok((StatusCode::OK, resp_headers, bytes).into_response())
+    asset_streaming::serve_asset_stream(&state.config.data_dir, &asset_path, &headers).await
 }
 
 #[utoipa::path(
@@ -3635,5 +3574,226 @@ mod tests {
         // 5. OpenAPI spec contains /v1/analysis/investigations
         let spec: serde_json::Value = serde_json::from_str(&openapi_json_pretty()).unwrap();
         assert!(spec["paths"]["/v1/analysis/investigations"].is_object());
+    }
+
+    #[tokio::test]
+    async fn asset_streaming_supports_200_206_304_416_empty_suffix_etag_and_disconnect() {
+        let (tmp, state) = test_state(Some("asset-token"));
+        std::fs::create_dir_all(tmp.path().join("media")).unwrap();
+        // > 2 chunks (160 KiB) so streaming exercises multiple 64 KiB chunk reads
+        let payload: Vec<u8> = (0..(160 * 1024)).map(|i| ((i * 29 + 13) & 0xff) as u8).collect();
+        std::fs::write(tmp.path().join("media/sample.bin"), &payload).unwrap();
+        std::fs::write(tmp.path().join("media/empty.txt"), b"").unwrap();
+        let app = build_router(state);
+
+        for prefix in ["/api/assets", "/v1/assets"] {
+            // 200 OK full stream + ETag + Accept-Ranges + Content-Length
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("{prefix}/media/sample.bin"))
+                        .header("authorization", "Bearer asset-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            assert_eq!(
+                res.headers().get(header::ACCEPT_RANGES).unwrap(),
+                "bytes"
+            );
+            assert_eq!(
+                res.headers().get(header::CONTENT_LENGTH).unwrap(),
+                &payload.len().to_string()
+            );
+            let etag = res
+                .headers()
+                .get(header::ETAG)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            let body = axum::body::to_bytes(res.into_body(), 256 * 1024)
+                .await
+                .unwrap();
+            assert_eq!(body.as_ref(), payload.as_slice());
+
+            // 304 Not Modified on matching If-None-Match
+            let not_mod = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("{prefix}/media/sample.bin"))
+                        .header("authorization", "Bearer asset-token")
+                        .header(header::IF_NONE_MATCH, &etag)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(not_mod.status(), StatusCode::NOT_MODIFIED);
+
+            // 206 Partial Content across chunk boundary (bytes=1000-100000)
+            let range_res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("{prefix}/media/sample.bin"))
+                        .header("authorization", "Bearer asset-token")
+                        .header(header::RANGE, "bytes=1000-100000")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(range_res.status(), StatusCode::PARTIAL_CONTENT);
+            assert_eq!(
+                range_res.headers().get(header::CONTENT_RANGE).unwrap(),
+                &format!("bytes 1000-100000/{}", payload.len())
+            );
+            let range_body = axum::body::to_bytes(range_res.into_body(), 256 * 1024)
+                .await
+                .unwrap();
+            assert_eq!(range_body.as_ref(), &payload[1000..=100000]);
+
+            // 206 Suffix range (bytes=-512)
+            let suffix_res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("{prefix}/media/sample.bin"))
+                        .header("authorization", "Bearer asset-token")
+                        .header(header::RANGE, "bytes=-512")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(suffix_res.status(), StatusCode::PARTIAL_CONTENT);
+            let suffix_body = axum::body::to_bytes(suffix_res.into_body(), 1024)
+                .await
+                .unwrap();
+            assert_eq!(suffix_body.as_ref(), &payload[payload.len() - 512..]);
+
+            // 416 Range Not Satisfiable (out of bounds)
+            let oob_res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("{prefix}/media/sample.bin"))
+                        .header("authorization", "Bearer asset-token")
+                        .header(header::RANGE, "bytes=9999999-")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(oob_res.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+            assert_eq!(
+                oob_res.headers().get(header::CONTENT_RANGE).unwrap(),
+                &format!("bytes */{}", payload.len())
+            );
+
+            // Empty file: 200 OK with Content-Length 0, and 416 on Range request
+            let empty_res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("{prefix}/media/empty.txt"))
+                        .header("authorization", "Bearer asset-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(empty_res.status(), StatusCode::OK);
+            assert_eq!(
+                empty_res.headers().get(header::CONTENT_LENGTH).unwrap(),
+                "0"
+            );
+            assert!(
+                empty_res
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("text/plain")
+            );
+            let empty_range = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("{prefix}/media/empty.txt"))
+                        .header("authorization", "Bearer asset-token")
+                        .header(header::RANGE, "bytes=0-0")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(empty_range.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+
+            // Early client disconnect: drop response body without reading it
+            let dropped = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("{prefix}/media/sample.bin"))
+                        .header("authorization", "Bearer asset-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(dropped.status(), StatusCode::OK);
+            drop(dropped);
+        }
+    }
+
+    #[tokio::test]
+    async fn bounded_search_handles_parallel_requests_across_spa_and_v1() {
+        let (tmp, state) = test_state(Some("search-tok"));
+        std::fs::create_dir_all(tmp.path().join("work")).unwrap();
+        for i in 0..20 {
+            std::fs::write(
+                tmp.path().join(format!("work/doc-{i}.md")),
+                format!("---\ntitle: Doc {i}\n---\nShared keyword concurrency-{i}"),
+            )
+            .unwrap();
+        }
+        state.search.rebuild_index().unwrap();
+        let app = build_router(state);
+
+        let mut tasks = Vec::new();
+        for i in 0..12 {
+            let router = app.clone();
+            let route = if i % 2 == 0 { "/api/search" } else { "/v1/search" };
+            tasks.push(tokio::spawn(async move {
+                let res = router
+                    .oneshot(
+                        Request::builder()
+                            .uri(format!("{route}?q=keyword&cabinet=work&scope=pages&limit=30"))
+                            .header("authorization", "Bearer search-tok")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(res.status(), StatusCode::OK);
+                let body: serde_json::Value = serde_json::from_slice(
+                    &axum::body::to_bytes(res.into_body(), 1024 * 1024)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+                assert_eq!(body["pages"].as_array().unwrap().len(), 20);
+            }));
+        }
+        for t in tasks {
+            t.await.unwrap();
+        }
     }
 }
