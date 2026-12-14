@@ -8,12 +8,15 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
+  BookmarkPlus,
+  FolderPlus,
   PanelLeftClose,
   PanelLeft,
   Plus,
   RefreshCw,
   Settings,
   UserPlus,
+  Library,
   Rss,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -208,7 +211,12 @@ export function Sidebar() {
         <header className="sidebar-header flex items-center justify-between gap-1 px-3 pt-6 pb-3">
           <div className="flex min-w-0 items-center gap-1">
             <button
-              onClick={() => setSection({ type: "home" })}
+              onClick={() => {
+                if (useAppStore.getState().appMode === "browse") {
+                  setAppMode("edit");
+                }
+                setSection({ type: "home" });
+              }}
               className="group flex shrink-0 items-center gap-1.5 rounded px-1 font-logo text-[22px] italic tracking-[-0.01em] text-foreground hover:text-foreground/80 hover:bg-accent/60 transition-colors cursor-pointer"
               title={t("sidebar:goHome")}
               aria-label={t("sidebar:goHome")}
@@ -307,6 +315,65 @@ export function Sidebar() {
               <span className="min-w-0 truncate">{t("sidebar:newTask")}</span>
             </button>
           )}
+          {sidebarDrawer === "tabs" && (
+            <div className="flex min-w-0 flex-1 items-center gap-1">
+              <button
+                type="button"
+                title="New Tab"
+                onClick={() => {
+                  setAppMode("browse");
+                  window.dispatchEvent(new CustomEvent("cabinet:browser-new-tab"));
+                }}
+                className="flex min-w-0 flex-1 items-center gap-1.5 text-xs px-2 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
+              >
+                <Plus className="h-4 w-4 shrink-0" />
+                <span className="min-w-0 truncate">New Tab</span>
+              </button>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="New Tab Folder"
+                title="New Tab Folder"
+                className="h-7 w-7 shrink-0 text-muted-foreground"
+                onClick={() => {
+                  window.dispatchEvent(new CustomEvent("cabinet:browser-new-folder"));
+                }}
+              >
+                <FolderPlus className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          )}
+          {sidebarDrawer === "bookmarks" && (
+            <button
+              type="button"
+              title="Add Bookmark"
+              onClick={() => {
+                setAppMode("browse");
+                window.dispatchEvent(new CustomEvent("cabinet:browser-add-bookmark"));
+              }}
+              className="flex min-w-0 flex-1 items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
+            >
+              <BookmarkPlus className="h-4 w-4 shrink-0" />
+              <span className="min-w-0 truncate">Add Bookmark</span>
+            </button>
+          )}
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Library"
+            title="Library (⌘⇧L)"
+            className={cn(
+              "h-7 w-7 shrink-0 text-muted-foreground",
+              section.type === "library" && "bg-accent text-foreground hover:text-foreground"
+            )}
+            onClick={() => {
+              setAppMode("edit");
+              const room = currentCabinetParent.split("/")[0] || (useRoomsStore.getState().rooms.some((r) => r.path === ROOT_CABINET_PATH) ? ROOT_CABINET_PATH : "");
+              setSection({ type: "library", cabinetPath: room || ROOT_CABINET_PATH });
+            }}
+          >
+            <Library className="h-3.5 w-3.5" />
+          </Button>
           <Button
             variant="ghost"
             size="icon"
@@ -389,7 +456,12 @@ export function Sidebar() {
               ponytail: Latin wordmark only so that reserved offset stays a
               fixed width; measure if a locale's mark needs more room. */}
           <button
-            onClick={() => setSection({ type: "home" })}
+            onClick={() => {
+              if (useAppStore.getState().appMode === "browse") {
+                setAppMode("edit");
+              }
+              setSection({ type: "home" });
+            }}
             title={t("sidebar:goHome")}
             aria-label={t("sidebar:goHome")}
             className="font-logo text-[19px] italic tracking-[-0.01em] text-foreground/85 hover:text-foreground transition-colors cursor-pointer px-0.5"

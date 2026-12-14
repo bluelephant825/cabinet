@@ -87,6 +87,9 @@ function DriveNode({ node, depth, padFn, expandedPaths, onToggle, cabinetPath }:
     selectPage(node.path);
     setDriveNode(node);
     setDriveLoading(true);
+    if (useAppStore.getState().appMode === "browse") {
+      useAppStore.getState().setAppMode("edit");
+    }
     setSection({ type: "page" });
   };
 

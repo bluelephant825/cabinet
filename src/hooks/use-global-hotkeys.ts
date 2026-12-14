@@ -134,6 +134,18 @@ export function useGlobalHotkeys(): void {
         return;
       }
 
+      // Cmd+Shift+L — open virtual Library for active room
+      if (e.shiftKey && !e.altKey && e.code === "KeyL") {
+        e.preventDefault();
+        const st = useAppStore.getState();
+        if (st.appMode === "browse") st.setAppMode("edit");
+        st.setSection({
+          type: "library",
+          cabinetPath: st.section.cabinetPath,
+        });
+        return;
+      }
+
       // Cmd+Shift+. — toggle hidden files
       if (e.shiftKey && e.key === ".") {
         e.preventDefault();
@@ -141,11 +153,43 @@ export function useGlobalHotkeys(): void {
         return;
       }
 
-      // Cmd+1/2/3 — switch sidebar drawer (Data / Agents / Tasks)
+      // Cmd+1/2/3/4/5 — switch sidebar drawer (Data / Team / Tasks / Tabs / Bookmarks)
       if (!e.shiftKey && !e.altKey) {
-        if (e.key === "1") { e.preventDefault(); useAppStore.getState().setSidebarDrawer("data"); return; }
-        if (e.key === "2") { e.preventDefault(); useAppStore.getState().setSidebarDrawer("agents"); return; }
-        if (e.key === "3") { e.preventDefault(); useAppStore.getState().setSidebarDrawer("tasks"); return; }
+        if (e.key === "1") {
+          e.preventDefault();
+          const st = useAppStore.getState();
+          if (st.appMode === "browse") st.setAppMode("edit");
+          st.setSidebarDrawer("data");
+          return;
+        }
+        if (e.key === "2") {
+          e.preventDefault();
+          const st = useAppStore.getState();
+          if (st.appMode === "browse") st.setAppMode("edit");
+          st.setSidebarDrawer("agents");
+          return;
+        }
+        if (e.key === "3") {
+          e.preventDefault();
+          const st = useAppStore.getState();
+          if (st.appMode === "browse") st.setAppMode("edit");
+          st.setSidebarDrawer("tasks");
+          return;
+        }
+        if (e.key === "4") {
+          e.preventDefault();
+          const st = useAppStore.getState();
+          st.setSidebarDrawer("tabs");
+          st.setAppMode("browse");
+          return;
+        }
+        if (e.key === "5") {
+          e.preventDefault();
+          const st = useAppStore.getState();
+          st.setSidebarDrawer("bookmarks");
+          st.setAppMode("browse");
+          return;
+        }
       }
 
       // Cmd+[ / Cmd+] — back/forward navigation

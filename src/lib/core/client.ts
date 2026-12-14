@@ -659,6 +659,46 @@ export class CabinetCoreClient {
     });
   }
 
+  // ===== Cabinet AI Manager (`/v1/ai/*`) =====
+
+  aiOverview(): Promise<import("./generated/types").AiManagerOverview> {
+    return this.request("/v1/ai/overview");
+  }
+
+  aiCatalog(refresh = false): Promise<import("./generated/types").CatalogResponse> {
+    return this.request(`/v1/ai/catalog${refresh ? "?refresh=1" : ""}`);
+  }
+
+  aiHardwareFit(
+    profileId = "local",
+    contextLength = 16384,
+  ): Promise<import("./generated/types").HardwareFitResponse> {
+    const qs = new URLSearchParams({
+      profileId,
+      contextLength: String(contextLength),
+    });
+    return this.request(`/v1/ai/hardware/fit?${qs.toString()}`);
+  }
+
+  aiSecurityPosture(): Promise<import("./generated/types").SecurityPostureSummary> {
+    return this.request("/v1/ai/security/posture");
+  }
+
+  aiUsageSummary(
+    range: "today" | "month" | "all" = "month",
+  ): Promise<import("./generated/types").UsageSummaryResponse> {
+    return this.request(`/v1/ai/usage/summary?range=${encodeURIComponent(range)}`);
+  }
+
+  aiRecommend(
+    payload: import("./generated/types").ModelRecommendationRequest,
+  ): Promise<import("./generated/types").ModelRecommendationResponse> {
+    return this.request("/v1/ai/recommend", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
   /**
    * Open an authenticated SSE response stream against `/v1/events`.
    */

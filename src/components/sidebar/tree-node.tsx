@@ -29,6 +29,7 @@ import {
   Download,
   Asterisk,
   FileCode,
+  Sparkles,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { openFileHistory } from "@/components/editor/version-history";
@@ -50,6 +51,7 @@ import {
 import { decodeDrivePath } from "@/lib/google-drive/paths";
 import type { TreeNode as TreeNodeType } from "@/types";
 import { useTreeStore } from "@/stores/tree-store";
+import { isAnalyzableDatasetPath, isWikiGraphPath, useAnalysisStore } from "@/stores/analysis-store";
 import { useEditorStore } from "@/stores/editor-store";
 import { useAppStore } from "@/stores/app-store";
 import {
@@ -961,6 +963,9 @@ function TreeNodeImpl({
     setHtmlViewMode(node.path, m);
     selectPage(node.path);
     void loadPage(node.path);
+    if (appMode === "browse") {
+      setAppMode("edit");
+    }
   };
 
   const handleClick = () => {
@@ -974,36 +979,15 @@ function TreeNodeImpl({
       loadPage(node.path);
     }
 
-    // While browsing, clicking a tree row keeps you in browse mode and loads
-    // that file's in-app browser URL rather than dropping back to the editor.
-    const assetUrl = `/api/assets/${node.path.split("/").map(encodeURIComponent).join("/")}`;
-    const lowerPath = node.path.toLowerCase();
-    const isVideo = lowerPath.endsWith(".mp4") || lowerPath.endsWith(".webm") || lowerPath.endsWith(".ogg");
-    const isAudio = lowerPath.endsWith(".mp3") || lowerPath.endsWith(".wav") || lowerPath.endsWith(".m4a") || lowerPath.endsWith(".aac");
-    const browseFileUrl =
-      lowerPath.endsWith(".glb") || lowerPath.endsWith(".gltf")
-        ? "/threejs-editor/index.html"
-        : isVideo || isAudio
-          ? `/media-player?path=${encodeURIComponent(node.path)}&type=${isVideo ? "video" : "audio"}&title=${encodeURIComponent(node.name)}`
-          : node.type === "website" || node.type === "app"
-            ? `${assetUrl}/index.html`
-            : node.type === "drawio"
-              ? `${window.location.origin}/drawio/editor.html?path=${node.path}`
-              : node.type === "excalidraw"
-                ? `${window.location.origin}/excalidraw/editor?path=${node.path}`
-                : // Sibling Pattern: a `<name>.md` page can carry sub-pages and so be
-                  // typed "directory", but its content still lives at `<name>.md`, not
-                  // an `index.md` inside the folder — match the markdown name first.
-                  // Markdown pages are typed "file" with the extension stripped from
-                  // the path, so they also resolve to `<name>.md`.
-                  (node.type === "file" && !isHtmlPath(node.path)) || node.name.toLowerCase().endsWith(".md")
-                  ? `${assetUrl}.md`
-                  : node.type === "directory" || node.type === "cabinet"
-                    ? `${assetUrl}/index.md`
-                    : assetUrl;
-
-    if (appMode === "browse") {
-      setAppMode("browse", browseFileUrl);
+    // Clicking a document in the left navigation sidebar defaults to Cabinet
+    // (edit) mode rather than keeping Browser mode active. Draw.io and
+    // Excalidraw editors still open via their dedicated effect in AppShell.
+    if (
+      appMode === "browse" &&
+      node.type !== "drawio" &&
+      node.type !== "excalidraw"
+    ) {
+      setAppMode("edit");
     }
 
     setSection(
@@ -1025,6 +1009,9 @@ function TreeNodeImpl({
     // click away via the top of the cabinet drawer if the user wants it.
     selectPage(node.path);
     void loadPage(node.path);
+    if (appMode === "browse") {
+      setAppMode("edit");
+    }
     setSection({
       type: "page",
       cabinetPath: node.path,
@@ -1048,6 +1035,9 @@ function TreeNodeImpl({
       const nextPath = `${node.path}/${slug}`;
       selectPage(nextPath);
       loadPage(nextPath);
+      if (appMode === "browse") {
+        setAppMode("edit");
+      }
       setSection(
         contextCabinetPath
           ? {
@@ -1535,6 +1525,28 @@ function TreeNodeImpl({
                 <Pencil className="h-4 w-4 me-2" />
                 {t("treeNode:rename")}
                 <ContextMenuShortcut>{renameShortcut}</ContextMenuShortcut>
+              </ContextMenuItem>
+            )}
+            {(isAnalyzableDatasetPath(node.path) || isWikiGraphPath(node.path)) && (
+              <ContextMenuItem
+                onClick={() => {
+                  const store = useAnalysisStore.getState();
+                  if (isWikiGraphPath(node.path)) {
+                    store.openWithGraphScope({
+                      graphPath: node.path,
+                      subgraphNodeIds: [],
+                      includeInferred: true,
+                      minConfidence: 0,
+                      nodeTypes: [],
+                      edgeTypes: [],
+                    });
+                  } else {
+                    store.openWithDataset(node.path);
+                  }
+                }}
+              >
+                <Sparkles className="h-4 w-4 me-2" />
+                Analyze in AI Research
               </ContextMenuItem>
             )}
             {isHtmlPath(node.path) && (

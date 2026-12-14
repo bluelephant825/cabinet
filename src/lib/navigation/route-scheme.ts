@@ -23,6 +23,8 @@ import type { SelectedSection } from "@/stores/app-store";
 
 export type AgentsTab = "agents" | "routines" | "heartbeats" | "schedule" | "channels";
 
+export type LibraryTab = "library" | "shelves" | "workbench" | "discover";
+
 export type CleanRoute =
   | { kind: "home" }
   | { kind: "settings"; slug?: string }
@@ -33,6 +35,7 @@ export type CleanRoute =
   | { kind: "agents"; cabinetPath: string; agentsTab?: AgentsTab }
   | { kind: "agent"; cabinetPath: string; slug: string }
   | { kind: "rss"; cabinetPath: string }
+  | { kind: "library"; cabinetPath: string; libraryTab?: LibraryTab }
   | { kind: "tasks"; cabinetPath: string }
   | { kind: "task"; cabinetPath: string; taskId: string };
 
@@ -93,6 +96,13 @@ export function buildPath(
         : "/";
     case "rss":
       return cab ? `/room/${enc(cab)}/${VIEW_MARKER}/rss` : "/rss";
+    case "library": {
+      const sub =
+        section.libraryTab && section.libraryTab !== "library"
+          ? `/${section.libraryTab}`
+          : "";
+      return cab ? `/room/${enc(cab)}/${VIEW_MARKER}/library${sub}` : `/library${sub}`;
+    }
     case "tasks":
       return cab ? `/room/${enc(cab)}/${VIEW_MARKER}/tasks` : "/";
     case "task":
@@ -126,6 +136,13 @@ export function parsePath(pathname: string): CleanRoute {
   if (head === "help") return { kind: "help" };
   if (head === "registry") return { kind: "registry" };
   if (head === "rss") return { kind: "rss", cabinetPath: ROOT_CABINET_PATH };
+  if (head === "library") {
+    const libraryTab =
+      rest[0] === "shelves" || rest[0] === "workbench" || rest[0] === "discover"
+        ? rest[0]
+        : undefined;
+    return { kind: "library", cabinetPath: ROOT_CABINET_PATH, libraryTab };
+  }
   if (head === "settings") return { kind: "settings", slug: rest[0] };
   if (head === "integrations") return { kind: "integrations", slug: rest[0] };
 
@@ -147,6 +164,11 @@ export function parsePath(pathname: string): CleanRoute {
       return { kind: "agents", cabinetPath };
     }
     if (view === "rss") return { kind: "rss", cabinetPath };
+    if (view === "library") {
+      const libraryTab =
+        arg === "shelves" || arg === "workbench" || arg === "discover" ? arg : undefined;
+      return { kind: "library", cabinetPath, libraryTab };
+    }
     if (view === "tasks") {
       if (arg) return { kind: "task", cabinetPath, taskId: arg };
       return { kind: "tasks", cabinetPath };

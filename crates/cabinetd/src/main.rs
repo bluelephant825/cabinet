@@ -1,6 +1,8 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use cabinet_analysis::AnalysisOrchestrator;
+use cabinet_core::ai_manager::AiManager;
 use cabinet_core::auth::KbAuthGate;
 use cabinet_core::browser::{AutomationRunRegistry, ChromiumHostManager};
 use cabinet_core::config::CoreConfig;
@@ -101,6 +103,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
     let chromium = ChromiumHostManager::from_env(&config.data_parent_dir);
+    chromium.set_history_db(db.clone());
     let browser_events = events.clone();
     chromium.set_event_callback(Arc::new(move |event_type: &str| {
         browser_events.publish("browser", event_type, None);
@@ -108,8 +111,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rss = RssManager::new(config.data_dir.clone());
     rss.start_auto_refresh_loop();
 
+    let config = Arc::new(config);
+    let ai_manager = AiManager::new(config.clone(), db.clone(), events.clone());
+    let analysis = AnalysisOrchestrator::new(
+        config.data_dir.clone(),
+        db.clone(),
+        search.clone(),
+        events.clone(),
+    );
     let state = AppState {
-        config: Arc::new(config),
+        config,
+        ai_manager,
+        analysis,
         auth: KbAuthGate::new(),
         browser_runs: AutomationRunRegistry::new(),
         chromium,

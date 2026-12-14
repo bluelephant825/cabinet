@@ -12,6 +12,9 @@ import { decodeDrivePath } from "@/lib/google-drive/paths";
 
 function navigateTo(segmentPath: string) {
   useTreeStore.getState().focusPath(segmentPath);
+  if (useAppStore.getState().appMode === "browse") {
+    useAppStore.getState().setAppMode("edit");
+  }
   void useEditorStore.getState().loadPage(segmentPath).catch(() => {});
 }
 
@@ -59,7 +62,11 @@ export function ViewerBreadcrumb({
   const { t } = useLocale();
 
   const goHome = () => {
-    useAppStore.getState().setSection({ type: "home" });
+    const appState = useAppStore.getState();
+    if (appState.appMode === "browse") {
+      appState.setAppMode("edit");
+    }
+    appState.setSection({ type: "home" });
   };
 
   // Google Drive file: show a simple "Google Drive > filename" breadcrumb

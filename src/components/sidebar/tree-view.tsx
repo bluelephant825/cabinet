@@ -5,6 +5,10 @@ import { useTreeStore } from "@/stores/tree-store";
 import { useEditorStore } from "@/stores/editor-store";
 import { useAppStore } from "@/stores/app-store";
 import { useRoomsStore } from "@/stores/rooms-store";
+import { normalizeRoomKey, useBrowserStore } from "@/stores/browser-store";
+import { useDaemonChannel } from "@/hooks/use-daemon-channel";
+import { BrowserTabsDrawer } from "./browser-tabs-drawer";
+import { BrowserBookmarksDrawer } from "./browser-bookmarks-drawer";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { TreeNode } from "./tree-node";
 import { SidebarSearch } from "./sidebar-search";
@@ -39,10 +43,14 @@ import { RecentTasks } from "./recent-tasks";
 import type { TreeNode as TreeNodeType } from "@/types";
 import {
   CornerLeftUp,
+  Library,
   Plus,
   BookOpen,
   Users,
   SquareKanban,
+  Layers,
+  Bookmark,
+  BookmarkPlus,
   Pencil,
   FilePlus,
   FilePlus2,
@@ -132,7 +140,7 @@ export function TreeView() {
   // are now derived from `activeDrawer` for minimal downstream churn. The
   // active drawer lives in the app-store so the sidebar footer (which renders
   // tab-specific quick actions) can stay in sync.
-  type DrawerId = "agents" | "tasks" | "data";
+  type DrawerId = "agents" | "tasks" | "data" | "tabs" | "bookmarks";
 
   // When the route changes under us (hash nav, shortcut, etc.), auto-open the
   // matching drawer so the sidebar and main are always in sync.
@@ -148,6 +156,46 @@ export function TreeView() {
   const agentsExpanded = activeDrawer === "agents";
   const tasksExpanded = activeDrawer === "tasks";
   const kbExpanded = activeDrawer === "data";
+  const tabsExpanded = activeDrawer === "tabs";
+  const bookmarksExpanded = activeDrawer === "bookmarks";
+
+  const browserDefaultRoom = useRoomsStore((s) => s.defaultRoom);
+  const effectiveBrowserRoom = useMemo(() => {
+    const raw =
+      section.cabinetPath && section.cabinetPath !== ROOT_CABINET_PATH
+        ? section.cabinetPath
+        : browserDefaultRoom || ROOT_CABINET_PATH;
+    return normalizeRoomKey(raw);
+  }, [section.cabinetPath, browserDefaultRoom]);
+
+  const setBrowserActiveRoom = useBrowserStore((s) => s.setActiveRoom);
+  const refreshBrowserStatus = useBrowserStore((s) => s.refreshStatus);
+  const refreshBrowserTabs = useBrowserStore((s) => s.refreshTabs);
+
+  useEffect(() => {
+    setBrowserActiveRoom(effectiveBrowserRoom);
+  }, [effectiveBrowserRoom, setBrowserActiveRoom]);
+
+  useEffect(() => {
+    void refreshBrowserStatus().then((st) => {
+      if (st?.status === "running") void refreshBrowserTabs();
+    });
+  }, [refreshBrowserStatus, refreshBrowserTabs]);
+
+  const handleBrowserChannel = useCallback(
+    (data: Record<string, unknown>) => {
+      const type = typeof data.type === "string" ? data.type : "";
+      if (type === "browser:status") {
+        void refreshBrowserStatus().then((st) => {
+          if (st?.status === "running") void refreshBrowserTabs();
+        });
+      } else if (type === "browser:tab") {
+        void refreshBrowserTabs();
+      }
+    },
+    [refreshBrowserStatus, refreshBrowserTabs],
+  );
+  useDaemonChannel("browser", handleBrowserChannel);
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [cabinetAgentScopeName, setCabinetAgentScopeName] = useState<string | null>(() => {
     // Audit #027: seed from localStorage on first paint so we don't flash
@@ -382,6 +430,9 @@ export function TreeView() {
   const openCabinetOverview = (targetCabinetPath = cabinetPath) => {
     selectPage(targetCabinetPath);
     void loadPage(targetCabinetPath);
+    if (useAppStore.getState().appMode === "browse") {
+      setAppMode("edit");
+    }
     setSection({
       type: "cabinet",
       cabinetPath: targetCabinetPath,
@@ -389,6 +440,9 @@ export function TreeView() {
   };
 
   const openCabinetDataPage = (targetCabinetPath = cabinetPath, restoreLastPage = false) => {
+    if (useAppStore.getState().appMode === "browse") {
+      setAppMode("edit");
+    }
     if (restoreLastPage) {
       // When switching back to the Data drawer in-session, preserve the last
       // open page rather than jumping to the cabinet root. selectedPath is
@@ -585,12 +639,12 @@ export function TreeView() {
 
         {cabinetExpanded && (
           /* ── Cabinet drawers ───────────────────────────────
-             Three drawer-pull tabs (Data · Agents · Tasks) flush against the
-             header above, inset by mx-[9px] so the header reads as a crown. */
+             Single compact row of 5 drawer-pull tabs:
+             Data · Team · Tasks · Tabs · Bookmarks */
           <div
             role="tablist"
             aria-label={t("treeView:drawersAriaLabel")}
-            className="mx-1.25 mt-1 grid grid-cols-3 gap-1 rounded-lg bg-muted/40 p-0.5 pt-1.5 border border-border/60"
+            className="mx-1.25 mt-1 grid grid-cols-5 gap-0.5 rounded-lg bg-muted/40 p-0.5 pt-1.5 border border-border/60"
           >
                 {([
                   {
@@ -600,6 +654,9 @@ export function TreeView() {
                     icon: BookOpen,
                     addIcon: FilePlus,
                     onOpen: () => {
+                      if (useAppStore.getState().appMode === "browse") {
+                        setAppMode("edit");
+                      }
                       if (activeCabinet) {
                         openCabinetDataPage(activeCabinet.path, true);
                         return;
@@ -629,11 +686,15 @@ export function TreeView() {
                     addLabel: t("sidebar:newAgent"),
                     icon: Users,
                     addIcon: UserPlus,
-                    onOpen: () =>
+                    onOpen: () => {
+                      if (useAppStore.getState().appMode === "browse") {
+                        setAppMode("edit");
+                      }
                       setSection({
                         type: "agents",
                         cabinetPath: activeCabinet?.path || ROOT_CABINET_PATH,
-                      }),
+                      });
+                    },
                     onAdd: () => {
                       setSection({
                         type: "agents",
@@ -652,11 +713,15 @@ export function TreeView() {
                     addLabel: t("sidebar:newTask"),
                     icon: SquareKanban,
                     addIcon: ListPlus,
-                    onOpen: () =>
+                    onOpen: () => {
+                      if (useAppStore.getState().appMode === "browse") {
+                        setAppMode("edit");
+                      }
                       setSection({
                         type: "tasks",
                         cabinetPath: activeCabinet?.path || ROOT_CABINET_PATH,
-                      }),
+                      });
+                    },
                     onAdd: () => {
                       setSection({
                         type: "tasks",
@@ -669,29 +734,73 @@ export function TreeView() {
                       }, 100);
                     },
                   },
+                  {
+                    id: "tabs" as DrawerId,
+                    label: "Tabs",
+                    addLabel: "New Tab",
+                    icon: Layers,
+                    addIcon: Plus,
+                    onOpen: () => {
+                      setAppMode("browse");
+                      const bs = useBrowserStore.getState();
+                      const room = bs.activeRoom;
+                      const roomTabs = bs.tabs.filter(
+                        (tab) => (bs.tabRoomMap[tab.id] ?? room) === room,
+                      );
+                      const lastUrl = bs.workspaceByRoom[room]?.lastActiveUrl;
+                      const target =
+                        roomTabs.find((tab) => tab.active) ??
+                        (lastUrl ? roomTabs.find((tab) => tab.url === lastUrl) : undefined) ??
+                        roomTabs[0];
+                      if (target) {
+                        void bs.activateTabInRoom(target.id, room);
+                        if (target.url && target.url !== "about:blank") {
+                          useAppStore.getState().syncBrowseUrl(target.url);
+                        }
+                      }
+                    },
+                    onAdd: () => {
+                      setAppMode("browse");
+                      window.dispatchEvent(new CustomEvent("cabinet:browser-new-tab"));
+                    },
+                  },
+                  {
+                    id: "bookmarks" as DrawerId,
+                    label: "Marks",
+                    fullLabel: "Bookmarks",
+                    addLabel: "Add Bookmark",
+                    icon: Bookmark,
+                    addIcon: BookmarkPlus,
+                    onOpen: () => {
+                      setAppMode("browse");
+                      void useBrowserStore.getState().loadBookmarks();
+                    },
+                    onAdd: () => {
+                      setAppMode("browse");
+                      window.dispatchEvent(new CustomEvent("cabinet:browser-add-bookmark"));
+                    },
+                  },
                 ] as const).map((drawer, drawerIdx) => {
                   const Icon = drawer.icon;
                   const AddIcon = drawer.addIcon;
                   const active = activeDrawer === drawer.id;
                   const shortcutNum = drawerIdx + 1;
-                  // Platform-correct hint (⌘1 on macOS, Ctrl+1 elsewhere) — the
-                  // binding fires on metaKey||ctrlKey, so a hardcoded ⌘ lies on
-                  // Windows/Linux.
                   const shortcutHint = formatShortcut(["cmd", String(shortcutNum)], isMac);
+                  const accessibleLabel = "fullLabel" in drawer ? drawer.fullLabel : drawer.label;
                   return (
-                    <div key={drawer.id} className="relative group">
+                    <div key={drawer.id} className="relative group min-w-0">
                       <button
                         type="button"
                         role="tab"
                         aria-selected={active}
-                        aria-label={`${drawer.label} drawer (${shortcutHint})`}
-                        title={`${drawer.label} (${shortcutHint})`}
+                        aria-label={`${accessibleLabel} drawer (${shortcutHint})`}
+                        title={`${accessibleLabel} (${shortcutHint})`}
                         onClick={() => {
                           setActiveDrawer(drawer.id);
                           drawer.onOpen();
                         }}
                         className={cn(
-                          "relative flex w-full flex-col items-center gap-0.5 rounded-md px-1.5 pt-2 pb-1.5 transition-all duration-150",
+                          "relative flex w-full min-w-0 flex-col items-center gap-0.5 rounded-md px-0.5 pt-2 pb-1.5 transition-all duration-150",
                           active
                             ? "-translate-y-px bg-[#E4D1B7] text-foreground shadow-[0_1px_0_rgba(0,0,0,0.06),0_6px_14px_-10px_rgba(0,0,0,0.35)] ring-1 ring-border/70"
                             : "text-muted-foreground hover:bg-background/60 hover:text-foreground"
@@ -701,18 +810,12 @@ export function TreeView() {
                         <span
                           aria-hidden
                           className={cn(
-                            "absolute inset-x-0 top-1 mx-auto h-0.5 w-4 rounded-full transition-colors",
+                            "absolute inset-x-0 top-1 mx-auto h-0.5 w-3 rounded-full transition-colors",
                             active ? "bg-amber-400/50" : "bg-muted-foreground/30"
                           )}
                         />
-                        <Icon className="h-4 w-4 shrink-0" />
-                        {/*
-                         * Audit #008 (review feedback 2026-05-02): user
-                         * preferred the original ALL CAPS treatment. Restored
-                         * uppercase + wider tracking; font-semibold keeps the
-                         * active tab's weight emphasis.
-                         */}
-                        <span className="text-[10px] font-semibold uppercase tracking-wider">
+                        <Icon className="h-3.5 w-3.5 shrink-0" />
+                        <span className="max-w-full truncate text-[9px] font-semibold uppercase tracking-wide">
                           {drawer.label}
                         </span>
                       </button>
@@ -725,9 +828,9 @@ export function TreeView() {
                           }}
                           title={drawer.addLabel}
                           aria-label={drawer.addLabel}
-                          className="absolute inset-e-0.5 top-0.5 inline-flex size-6 items-center justify-center rounded text-muted-foreground/60 transition-colors duration-150 hover:bg-muted hover:text-foreground"
+                          className="absolute inset-e-0 top-0 inline-flex size-4 items-center justify-center rounded text-muted-foreground/70 transition-colors duration-150 hover:bg-muted hover:text-foreground"
                         >
-                          <AddIcon className="h-3 w-3" />
+                          <AddIcon className="h-2.5 w-2.5" />
                         </button>
                       )}
                     </div>
@@ -739,6 +842,8 @@ export function TreeView() {
 
         {cabinetExpanded && (
           <div className="flex flex-1 min-h-0 flex-col">
+            {tabsExpanded && <BrowserTabsDrawer />}
+            {bookmarksExpanded && <BrowserBookmarksDrawer />}
             {agentsExpanded && (
               <ContextMenu>
                 <ContextMenuTrigger className="flex flex-1 flex-col">
@@ -876,6 +981,29 @@ export function TreeView() {
                       void importDataTransfer(dataRootPath, e.dataTransfer);
                     }}
                   >
+              <div className="px-1.5 pb-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (useAppStore.getState().appMode === "browse") {
+                      setAppMode("edit");
+                    }
+                    setSection({
+                      type: "library",
+                      cabinetPath: activeCabinet?.path || ROOT_CABINET_PATH,
+                    });
+                  }}
+                  className={cn(
+                    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium transition-colors",
+                    section.type === "library"
+                      ? "bg-accent text-foreground"
+                      : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                  )}
+                >
+                  <Library className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">Library</span>
+                </button>
+              </div>
               <SidebarSearch>
                 {visibleTreeNodes.length === 0 ? (
                   <button
@@ -996,6 +1124,9 @@ export function TreeView() {
               const nextPath = dataRootPath ? `${dataRootPath}/${slug}` : slug;
               selectPage(nextPath);
               await loadPage(nextPath);
+              if (useAppStore.getState().appMode === "browse") {
+                setAppMode("edit");
+              }
               setSection(
                 activeCabinet
                   ? {

@@ -64,12 +64,15 @@ export async function openArtifactPath(
     return;
   }
 
-  const { setSection } = useAppStore.getState();
+  const { appMode, setAppMode, setSection } = useAppStore.getState();
   const { focusPath, loadTree } = useTreeStore.getState();
   const { loadPage } = useEditorStore.getState();
 
   const treePath = resolveArtifactTreePath(path, section.cabinetPath);
 
+  if (appMode === "browse") {
+    setAppMode("edit");
+  }
   setSection(section);
   focusPath(treePath);
 

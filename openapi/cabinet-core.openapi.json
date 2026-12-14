@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "0.8.0"
+    "version": "1.0.0"
   },
   "paths": {
     "/health": {
@@ -853,6 +853,1778 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/alerts": {
+      "get": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_alerts_list_v1",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AlertEvent"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/alerts/{id}/ack": {
+      "post": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_alerts_ack_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Alert id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiOkResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/budgets": {
+      "get": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_budgets_list_v1",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BudgetPolicy"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_budgets_upsert_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertBudgetPolicyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetPolicy"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/budgets/{id}": {
+      "delete": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_budgets_delete_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Budget policy id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiOkResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/catalog": {
+      "get": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_catalog_v1",
+        "parameters": [
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/catalog/refresh": {
+      "post": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_catalog_refresh_v1",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/config": {
+      "get": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_config_get_v1",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiManagerConfigFile"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_config_put_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AiManagerConfigFile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiManagerConfigFile"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/credentials": {
+      "get": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_credentials_list_v1",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CredentialEntry"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_credentials_set_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetCredentialRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialEntry"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/credentials/{key}": {
+      "delete": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_credentials_delete_v1",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "description": "Credential env var key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiOkResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/gateway/complete": {
+      "post": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_gateway_complete_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayCompleteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayCompleteResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/hardware/benchmark": {
+      "post": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_hardware_benchmark_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HardwareBenchmarkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HardwareBenchmarkRecord"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/hardware/fit": {
+      "get": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_hardware_fit_v1",
+        "parameters": [
+          {
+            "name": "profileId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "contextLength",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HardwareFitResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/hardware/profiles": {
+      "get": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_hardware_profiles_v1",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HardwareProfile"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_hardware_profiles_create_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterHardwareProfileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HardwareProfile"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/hardware/profiles/{id}": {
+      "delete": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_hardware_profiles_delete_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Hardware profile id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiOkResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/overview": {
+      "get": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_overview_v1",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiManagerOverview"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/providers": {
+      "post": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_providers_upsert_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertApiProviderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiProviderConfig"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/providers/{id}/test": {
+      "post": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_provider_test_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Provider id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestProviderResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/providers/{id}/toggle": {
+      "put": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_provider_toggle_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Provider id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToggleProviderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiManagerConfigFile"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/quotas": {
+      "get": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_quotas_list_v1",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProviderQuotaSnapshot"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/quotas/sync": {
+      "post": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_quotas_sync_v1",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProviderQuotaSnapshot"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/recommend": {
+      "post": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_recommend_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelRecommendationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelRecommendationResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/routing/fallbacks": {
+      "get": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_fallbacks_get_v1",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FallbackChain"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_fallbacks_put_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateFallbacksRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FallbackChain"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/security/policy": {
+      "put": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_security_policy_put_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSecurityPolicyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecurityPolicy"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/security/posture": {
+      "get": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_security_posture_v1",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecurityPostureSummary"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/security/run-garak": {
+      "post": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_security_run_garak_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GarakProbeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GarakProbeResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/security/scan-artifact": {
+      "post": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_security_scan_artifact_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArtifactScanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactScanResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/usage/records": {
+      "get": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_usage_records_v1",
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "agentSlug",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AiUsageRecord"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_usage_record_create_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordUsageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiUsageRecord"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/usage/summary": {
+      "get": {
+        "tags": [
+          "ai_routes"
+        ],
+        "operationId": "ai_usage_summary_v1",
+        "parameters": [
+          {
+            "name": "range",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageSummaryResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/chat": {
+      "post": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_chat_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResearchChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchChatResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/embeddings/jobs/{id}": {
+      "get": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_embeddings_job_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Embedding job ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmbeddingJobStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/embeddings/jobs/{id}/cancel": {
+      "post": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_embeddings_job_cancel_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Embedding job ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisOkResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/embeddings/status": {
+      "get": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_embeddings_status_v1",
+        "parameters": [
+          {
+            "name": "graphPath",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmbeddingStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/embeddings/sync": {
+      "post": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_embeddings_sync_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmbeddingSyncRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmbeddingJobStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/execute": {
+      "post": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_execute_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExecuteToolRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecuteToolResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/graph/snapshots": {
+      "get": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_graph_snapshots_list_v1",
+        "parameters": [
+          {
+            "name": "graphPath",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GraphSnapshotEntry"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/graph/snapshots/diff": {
+      "post": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_graph_snapshots_diff_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GraphSnapshotDiffRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphSnapshotDiff"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/graph/snapshots/{id}": {
+      "get": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_graph_snapshot_recover_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Historical graph snapshot ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "graphPath",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveredGraphSnapshot"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/graph/sync": {
+      "post": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_graph_sync_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GraphSyncRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphSyncReport"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/investigations": {
+      "post": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_run_investigation_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunInvestigationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisArtifact"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/notebooks/check-drift": {
+      "post": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_check_notebook_drift_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotebookDriftCheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotebookDriftReport"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/runs/{id}/cancel": {
+      "post": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_cancel_run_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Active analysis run ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisOkResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/sessions": {
+      "get": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_list_sessions_v1",
+        "parameters": [
+          {
+            "name": "roomPath",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AnalysisSessionSummary"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/sessions/{id}": {
+      "get": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_get_session_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Analysis session ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisArtifact"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_delete_session_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Analysis session ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisOkResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/sessions/{id}/export-ipynb": {
+      "post": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_export_ipynb_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Analysis session ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportNotebookRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportNotebookResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/sessions/{id}/export-report": {
+      "post": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_export_report_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Analysis session ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportReportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportReportResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/sessions/{id}/save-chart": {
+      "post": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_save_chart_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Analysis session ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveChartToPageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SaveChartToPageResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/sessions/{id}/visualizations/{viz_id}": {
+      "put": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_update_visualization_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Analysis session ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "viz_id",
+            "in": "path",
+            "description": "Visualization ID inside the session",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateVisualizationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisVisualization"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/status": {
+      "get": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_status_v1",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/tools": {
+      "get": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_tools_v1",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ToolDescriptor"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/analysis/xlsx/sheets": {
+      "get": {
+        "tags": [
+          "analysis_routes"
+        ],
+        "operationId": "analysis_xlsx_sheets_v1",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Room-relative virtual path to a `.xlsx` or `.xlsm` workbook.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/XlsxWorkbookInfo"
                 }
               }
             }
@@ -3190,6 +4962,798 @@
           }
         }
       },
+      "AiManagerConfigFile": {
+        "type": "object",
+        "properties": {
+          "autoSelectEnabled": {
+            "type": "boolean"
+          },
+          "customProviders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AiProviderConfig"
+            }
+          },
+          "disabledProviderIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "fallbackChains": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FallbackChain"
+            }
+          },
+          "securityPolicy": {
+            "$ref": "#/components/schemas/SecurityPolicy"
+          },
+          "selectionPreset": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SelectionPreset"
+              }
+            ]
+          },
+          "taskProfileDefaults": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "AiManagerOverview": {
+        "type": "object",
+        "required": [
+          "privacyMode",
+          "selectionPreset",
+          "autoSelectEnabled",
+          "catalogModelsCount",
+          "readyProvidersCount",
+          "localRuntimesRunning",
+          "monthlyTokens",
+          "monthlyEstimatedCostUsd",
+          "unacknowledgedAlerts",
+          "secretStore",
+          "localHardware"
+        ],
+        "properties": {
+          "autoSelectEnabled": {
+            "type": "boolean"
+          },
+          "catalogModelsCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "localHardware": {
+            "$ref": "#/components/schemas/HardwareProfile"
+          },
+          "localRuntimesRunning": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "monthlyEstimatedCostUsd": {
+            "type": "number",
+            "format": "double"
+          },
+          "monthlyTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "privacyMode": {
+            "$ref": "#/components/schemas/PrivacyRoutingMode"
+          },
+          "readyProvidersCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "secretStore": {
+            "$ref": "#/components/schemas/SecretStoreStatus"
+          },
+          "selectionPreset": {
+            "$ref": "#/components/schemas/SelectionPreset"
+          },
+          "unacknowledgedAlerts": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "AiOkResponse": {
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AiProviderConfig": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "executionKind",
+          "protocol"
+        ],
+        "properties": {
+          "apiBaseUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "apiKeyEnvVar": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "dataPolicy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "docsUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "executionKind": {
+            "$ref": "#/components/schemas/ExecutionKind"
+          },
+          "id": {
+            "type": "string"
+          },
+          "isCustom": {
+            "type": "boolean"
+          },
+          "modelCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "reachable": {
+            "type": "boolean"
+          },
+          "supportsQuotaSync": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AiUsageRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "providerId",
+          "deploymentId",
+          "modelId",
+          "inputTokens",
+          "outputTokens",
+          "cachedInputTokens",
+          "billingType",
+          "status",
+          "createdAt"
+        ],
+        "properties": {
+          "actualCostUsd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "agentSlug": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "billingType": {
+            "type": "string"
+          },
+          "cabinetPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cachedInputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "deploymentId": {
+            "type": "string"
+          },
+          "estimatedCostUsd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "fallbackFrom": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "inputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "latencyMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "outputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "taskType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AlertEvent": {
+        "type": "object",
+        "required": [
+          "id",
+          "severity",
+          "title",
+          "message",
+          "acknowledged",
+          "createdAt"
+        ],
+        "properties": {
+          "acknowledged": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "policyId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "providerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "severity": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "AnalysisArtifact": {
+        "type": "object",
+        "description": "Portable, engine- and renderer-independent Analysis Artifact persisted on disk.",
+        "required": [
+          "schemaVersion",
+          "id",
+          "roomPath",
+          "title",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "conclusions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnalysisConclusion"
+            }
+          },
+          "conversationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRef"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnalysisInput"
+            }
+          },
+          "observations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StructuralObservation"
+            }
+          },
+          "prompts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ordered list of all user prompts asked in this investigation session."
+          },
+          "question": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Full, untruncated original research question/prompt authored by the user."
+          },
+          "roomPath": {
+            "type": "string"
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnalysisStep"
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "visualizations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnalysisVisualization"
+            }
+          }
+        }
+      },
+      "AnalysisCell": {
+        "oneOf": [
+          {
+            "type": "null",
+            "default": null
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "integer",
+            "format": "int64"
+          },
+          {
+            "type": "number",
+            "format": "double"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "Scalar value inside a normalized tabular result (`AnalysisTable`)."
+      },
+      "AnalysisConclusion": {
+        "type": "object",
+        "description": "Semantic conclusion authored by the LLM, explicitly grounded in prior step\nIDs and traceable evidence references.",
+        "required": [
+          "id",
+          "summary"
+        ],
+        "properties": {
+          "evidenceIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "supportingStepIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "uncertaintyNotes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AnalysisInput": {
+        "type": "object",
+        "description": "Input scope attached to an analytical investigation.",
+        "required": [
+          "kind",
+          "path"
+        ],
+        "properties": {
+          "contentHash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Content hash (SHA-256 hex) of the original input file at investigation time."
+          },
+          "fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "description": "`\"dataset\" | \"wiki_graph\" | \"subgraph\" | \"document\"`"
+          },
+          "overridesHash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Entity-overrides hash active when the graph was analysed."
+          },
+          "path": {
+            "type": "string"
+          },
+          "preservedPath": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Relative path under `.cabinet-state/analysis/` to the preserved immutable copy (dataset `.zst` or graph snapshot `.graph.json.zst`)."
+          },
+          "snapshotId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Exact historical graph snapshot ID used during the investigation (for `wiki_graph`/`subgraph`)."
+          },
+          "subgraphNodeIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AnalysisOkResponse": {
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AnalysisSessionSummary": {
+        "type": "object",
+        "description": "Lightweight summary returned by session listing endpoints.",
+        "required": [
+          "id",
+          "roomPath",
+          "title",
+          "stepCount",
+          "evidenceCount",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "conversationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "evidenceCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "roomPath": {
+            "type": "string"
+          },
+          "stepCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        }
+      },
+      "AnalysisStatusResponse": {
+        "type": "object",
+        "required": [
+          "tabularEngine",
+          "defaultGraphEngine",
+          "availableGraphEngines",
+          "ladybugCompiled",
+          "toolCount",
+          "graphBudget",
+          "snapshotRetention"
+        ],
+        "properties": {
+          "availableGraphEngines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "defaultGraphEngine": {
+            "type": "string"
+          },
+          "graphBudget": {
+            "$ref": "#/components/schemas/GraphBudgetConfig"
+          },
+          "ladybugCompiled": {
+            "type": "boolean"
+          },
+          "snapshotRetention": {
+            "$ref": "#/components/schemas/SnapshotRetentionPolicy"
+          },
+          "syncedIndexes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GraphIndexMeta"
+            }
+          },
+          "tabularEngine": {
+            "type": "string"
+          },
+          "toolCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "AnalysisStep": {
+        "type": "object",
+        "description": "Single executed analytical step inside an investigation.",
+        "required": [
+          "id",
+          "tool",
+          "engine",
+          "params",
+          "durationMs",
+          "executedAt"
+        ],
+        "properties": {
+          "approximationReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Human-readable explanation when `precision` is `\"approximate\"` or `\"truncated\"`."
+          },
+          "caveats": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "data": {},
+          "durationMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "engine": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRef"
+            }
+          },
+          "executedAt": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "observations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StructuralObservation"
+            }
+          },
+          "params": {},
+          "precision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`\"exact\" | \"approximate\" | \"truncated\"` — distinguishes exact deterministic results from sampled/capped runs."
+          },
+          "table": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AnalysisTable"
+              }
+            ]
+          },
+          "tool": {
+            "type": "string"
+          }
+        }
+      },
+      "AnalysisTable": {
+        "type": "object",
+        "description": "Engine- and renderer-independent tabular projection shared across Polars,\nGraphEngine projections, ECharts specs, and notebook/report exporters.",
+        "required": [
+          "columns",
+          "rows",
+          "totalRows",
+          "truncated"
+        ],
+        "properties": {
+          "columnTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/AnalysisCell"
+              }
+            }
+          },
+          "totalRows": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AnalysisVisualization": {
+        "type": "object",
+        "description": "Renderer-agnostic chart intent paired with an optional ECharts option config\n(data is kept separate via `sourceStepId` / `table` so artifacts stay portable).",
+        "required": [
+          "id",
+          "title",
+          "chartType"
+        ],
+        "properties": {
+          "bindings": {},
+          "chartType": {
+            "type": "string"
+          },
+          "echartsOption": {},
+          "id": {
+            "type": "string"
+          },
+          "sourceStepId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "ApiErrorBody": {
         "type": "object",
         "required": [
@@ -3267,6 +5831,88 @@
               "null"
             ],
             "minimum": 0
+          }
+        }
+      },
+      "ArtifactScanRequest": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path or path relative to data dir of a local model artifact (`.safetensors`, `.gguf`, `.pkl`, `.pt`, `.bin`)."
+          },
+          "runModelscan": {
+            "type": "boolean",
+            "description": "Also invoke `modelscan` CLI if installed on PATH."
+          },
+          "sigstoreBundlePath": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional Sigstore bundle JSON file path (`.sigstore.json` / `.bundle`)."
+          }
+        }
+      },
+      "ArtifactScanResult": {
+        "type": "object",
+        "required": [
+          "id",
+          "targetKey",
+          "scanner",
+          "format",
+          "status",
+          "sha256",
+          "fileSizeBytes",
+          "findings",
+          "provenanceStatus",
+          "scannedAt"
+        ],
+        "properties": {
+          "fileSizeBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "format": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "provenanceIdentity": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provenanceStatus": {
+            "type": "string"
+          },
+          "scannedAt": {
+            "type": "string"
+          },
+          "scanner": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "`clean` | `warning` | `flagged` | `error`"
+          },
+          "targetKey": {
+            "type": "string"
           }
         }
       },
@@ -3392,6 +6038,212 @@
           }
         }
       },
+      "BillingTier": {
+        "type": "string",
+        "enum": [
+          "free_tier",
+          "prepaid",
+          "pay_as_you_go",
+          "subscription",
+          "local",
+          "unknown"
+        ]
+      },
+      "BudgetPolicy": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "scopeType",
+          "warningPct",
+          "actionOnExhausted",
+          "requireConfirmation",
+          "enabled",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "actionOnExhausted": {
+            "type": "string",
+            "description": "`warn` | `pause` | `fallback`"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "fallbackDeploymentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "lowCreditThresholdUsd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "monthlyLimitUsd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          },
+          "requireConfirmation": {
+            "type": "boolean"
+          },
+          "scopeId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scopeType": {
+            "type": "string",
+            "description": "`global` | `provider` | `agent` | `room`"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "warningPct": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "CanonicalModel": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "family",
+          "vendor",
+          "license",
+          "contextWindow",
+          "capabilities",
+          "deployments"
+        ],
+        "properties": {
+          "artifactFormat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/ModelCapabilities"
+          },
+          "contextWindow": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "deployments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelDeployment"
+            }
+          },
+          "family": {
+            "type": "string"
+          },
+          "headDim": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "kvHeads": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "license": {
+            "type": "string"
+          },
+          "maxOutputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "numLayers": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "openWeight": {
+            "type": "boolean"
+          },
+          "parameterBillions": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "vendor": {
+            "type": "string"
+          }
+        }
+      },
+      "CatalogResponse": {
+        "type": "object",
+        "required": [
+          "source",
+          "syncedAt",
+          "offlineFallback",
+          "providers",
+          "models"
+        ],
+        "properties": {
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CanonicalModel"
+            }
+          },
+          "offlineFallback": {
+            "type": "boolean"
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AiProviderConfig"
+            }
+          },
+          "source": {
+            "type": "string"
+          },
+          "syncedAt": {
+            "type": "string"
+          }
+        }
+      },
       "ChromiumHostStatus": {
         "type": "object",
         "required": [
@@ -3440,6 +6292,12 @@
               "null"
             ]
           },
+          "archivedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "awaitingInput": {
             "type": [
               "boolean",
@@ -3459,6 +6317,24 @@
             ]
           },
           "createdAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "doneAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "errorHint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "errorKind": {
             "type": [
               "string",
               "null"
@@ -3531,6 +6407,12 @@
               "null"
             ]
           },
+          "archivedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "cabinet": {
             "type": [
               "string",
@@ -3538,6 +6420,12 @@
             ]
           },
           "createdAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "doneAt": {
             "type": [
               "string",
               "null"
@@ -3745,6 +6633,35 @@
           }
         }
       },
+      "CredentialEntry": {
+        "type": "object",
+        "required": [
+          "key",
+          "backend",
+          "hasValue",
+          "lastFour"
+        ],
+        "properties": {
+          "backend": {
+            "type": "string"
+          },
+          "hasValue": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          },
+          "lastFour": {
+            "type": "string"
+          },
+          "providerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "DbStatus": {
         "type": "object",
         "required": [
@@ -3898,6 +6815,394 @@
           }
         }
       },
+      "EmbeddingBudgetConfig": {
+        "type": "object",
+        "properties": {
+          "batchDelayMs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Cooperative CPU throttle between batches in milliseconds (default: 0 for foreground, 5 for background).",
+            "minimum": 0
+          },
+          "httpTimeoutSecs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Per-HTTP-batch timeout in seconds for local/opt-in HTTP providers (default: 30s).",
+            "minimum": 0
+          },
+          "maxBatchSize": {
+            "type": "integer",
+            "description": "Maximum items embedded per batch (default: 64).",
+            "minimum": 0
+          },
+          "maxItems": {
+            "type": "integer",
+            "description": "Maximum indexed items per room/graph (default: 50,000).",
+            "minimum": 0
+          },
+          "maxMemoryBytes": {
+            "type": "integer",
+            "description": "Estimated working-memory cap for vector storage & indexing (default: 256 MiB).",
+            "minimum": 0
+          }
+        }
+      },
+      "EmbeddingIndexSpec": {
+        "type": "object",
+        "required": [
+          "indexSchemaVersion",
+          "providerId",
+          "modelId",
+          "modelVersion",
+          "embeddingKind",
+          "dimensions",
+          "preprocessingVersion",
+          "indexStrategy"
+        ],
+        "properties": {
+          "dimensions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "embeddingKind": {
+            "$ref": "#/components/schemas/EmbeddingProviderKind"
+          },
+          "indexSchemaVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "indexStrategy": {
+            "type": "string",
+            "description": "`\"flat_f32\" | \"sq8\" | \"ivf_flat\"`"
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "modelVersion": {
+            "type": "string"
+          },
+          "preprocessingVersion": {
+            "type": "string"
+          },
+          "providerId": {
+            "type": "string"
+          }
+        }
+      },
+      "EmbeddingJobStatus": {
+        "type": "object",
+        "required": [
+          "jobId",
+          "graphPath",
+          "state",
+          "totalItems",
+          "processedItems",
+          "embeddedItems",
+          "reusedItems",
+          "removedItems",
+          "rebuiltFromScratch",
+          "progressPct",
+          "providerId",
+          "modelId",
+          "embeddingKind",
+          "dimensions",
+          "indexStrategy",
+          "estimatedMemoryBytes",
+          "tookMs",
+          "startedAt"
+        ],
+        "properties": {
+          "dimensions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "embeddedItems": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "embeddingKind": {
+            "$ref": "#/components/schemas/EmbeddingProviderKind"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "estimatedMemoryBytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "finishedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "graphPath": {
+            "type": "string"
+          },
+          "indexStrategy": {
+            "type": "string"
+          },
+          "jobId": {
+            "type": "string"
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "processedItems": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "progressPct": {
+            "type": "number",
+            "format": "double"
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "rebuiltFromScratch": {
+            "type": "boolean"
+          },
+          "removedItems": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reusedItems": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "startedAt": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "description": "`\"queued\" | \"running\" | \"completed\" | \"cancelled\" | \"failed\"`"
+          },
+          "tookMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "totalItems": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "EmbeddingProviderInfo": {
+        "type": "object",
+        "required": [
+          "providerId",
+          "modelId",
+          "modelVersion",
+          "embeddingKind",
+          "dimensions",
+          "localOnly",
+          "available",
+          "note"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "dimensions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "embeddingKind": {
+            "$ref": "#/components/schemas/EmbeddingProviderKind"
+          },
+          "localOnly": {
+            "type": "boolean"
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "modelVersion": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "providerId": {
+            "type": "string"
+          }
+        }
+      },
+      "EmbeddingProviderKind": {
+        "type": "string",
+        "enum": [
+          "local_neural",
+          "local_lexical_projection",
+          "cloud_opt_in"
+        ]
+      },
+      "EmbeddingProviderSelection": {
+        "type": "object",
+        "properties": {
+          "allowCloudEmbeddings": {
+            "type": "boolean",
+            "description": "Explicitly opt-in to external cloud embedding providers. Defaults to `false` (strictly local-only)."
+          },
+          "dimensions": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Optional dimension override for built-in local provider (256, 384, 512, 768).",
+            "minimum": 0
+          },
+          "modelId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional explicit model ID (e.g. `\"lexical-proj-384\"`, `\"nomic-embed-text\"`)."
+          },
+          "providerId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional explicit provider ID (e.g. `\"cabinet-local\"`, `\"ollama\"`, `\"openai-api\"`)."
+          },
+          "roomPath": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional room path for `AiManager` privacy policy checks."
+          }
+        }
+      },
+      "EmbeddingStatusResponse": {
+        "type": "object",
+        "required": [
+          "indexExists",
+          "itemCount",
+          "indexSizeBytes",
+          "estimatedMemoryBytes",
+          "cloudEmbeddingsEnabledByDefault",
+          "budget",
+          "availableProviders",
+          "activeJobs"
+        ],
+        "properties": {
+          "activeJobs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EmbeddingJobStatus"
+            }
+          },
+          "activeSpec": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EmbeddingIndexSpec"
+              }
+            ]
+          },
+          "availableProviders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EmbeddingProviderInfo"
+            }
+          },
+          "budget": {
+            "$ref": "#/components/schemas/EmbeddingBudgetConfig"
+          },
+          "cloudEmbeddingsEnabledByDefault": {
+            "type": "boolean"
+          },
+          "estimatedMemoryBytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "graphFingerprint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "indexExists": {
+            "type": "boolean"
+          },
+          "indexPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "indexSizeBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "itemCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "EmbeddingSyncRequest": {
+        "type": "object",
+        "properties": {
+          "background": {
+            "type": "boolean"
+          },
+          "budget": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EmbeddingBudgetConfig"
+              }
+            ]
+          },
+          "forceRebuild": {
+            "type": "boolean"
+          },
+          "graphPath": {
+            "type": "string"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/EmbeddingProviderSelection"
+          }
+        }
+      },
+      "EntityTypeOverrideEntry": {
+        "type": "object",
+        "required": [
+          "nodeId",
+          "entityType"
+        ],
+        "properties": {
+          "entityType": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nodeId": {
+            "type": "string"
+          }
+        }
+      },
       "ErrorClassification": {
         "type": "object",
         "required": [
@@ -3920,6 +7225,310 @@
             "minimum": 0
           }
         }
+      },
+      "EvidenceRef": {
+        "type": "object",
+        "description": "Traceable provenance link connecting an observation or conclusion back to\nunderlying graph nodes, edges, wiki pages, raw sources, or dataset files.",
+        "required": [
+          "id",
+          "kind"
+        ],
+        "properties": {
+          "confidence": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "datasetPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "edgeKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "extractor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`\"graph_node\" | \"graph_edge\" | \"document\" | \"dataset\" | \"source\"`"
+          },
+          "nodeId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pagePath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provenance": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quote": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timestamp": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "validationStatus": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "versionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ExecuteToolRequest": {
+        "type": "object",
+        "required": [
+          "tool"
+        ],
+        "properties": {
+          "graphBackend": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional override for the graph backend (`\"petgraph\"` or `\"ladybug\"`)."
+          },
+          "maxExecutionMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional per-request execution timeout override in milliseconds (clamped to 50..60_000 ms).",
+            "minimum": 0
+          },
+          "params": {},
+          "roomPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional client-supplied run identifier so the caller can cancel an in-flight execution."
+          },
+          "sessionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stepId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tool": {
+            "type": "string"
+          }
+        }
+      },
+      "ExecuteToolResponse": {
+        "type": "object",
+        "required": [
+          "step"
+        ],
+        "properties": {
+          "sessionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "step": {
+            "$ref": "#/components/schemas/AnalysisStep"
+          }
+        }
+      },
+      "ExecutionKind": {
+        "type": "string",
+        "enum": [
+          "cli",
+          "http_api",
+          "local_runtime"
+        ]
+      },
+      "ExportNotebookRequest": {
+        "type": "object",
+        "properties": {
+          "preserveInputs": {
+            "type": "boolean",
+            "description": "Whether to preserve compressed immutable dataset snapshots alongside graph snapshots (default `true`)."
+          },
+          "targetPath": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional room-relative `.ipynb` path (defaults to `<room>/notebooks/<slug>.ipynb`)."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional custom notebook title."
+          }
+        }
+      },
+      "ExportNotebookResponse": {
+        "type": "object",
+        "required": [
+          "path",
+          "artifactId",
+          "cellCount",
+          "bytesWritten",
+          "provenance"
+        ],
+        "properties": {
+          "artifactId": {
+            "type": "string"
+          },
+          "bytesWritten": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cellCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "path": {
+            "type": "string"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/NotebookProvenanceMetadata"
+          }
+        }
+      },
+      "ExportReportRequest": {
+        "type": "object",
+        "properties": {
+          "includeEvidence": {
+            "type": "boolean"
+          },
+          "includeTables": {
+            "type": "boolean"
+          },
+          "targetPath": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Target virtual Markdown path inside the active room (optional; defaults to `reports/<slug>.md`)."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ExportReportResponse": {
+        "type": "object",
+        "required": [
+          "path",
+          "bytesWritten",
+          "markdown"
+        ],
+        "properties": {
+          "bytesWritten": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "markdown": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "FallbackChain": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "deploymentIds"
+        ],
+        "properties": {
+          "deploymentIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "requireCapabilityMatch": {
+            "type": "boolean"
+          },
+          "taskProfile": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "FitStatus": {
+        "type": "string",
+        "enum": [
+          "cannot_run",
+          "can_run",
+          "recommended",
+          "benchmarked"
+        ]
       },
       "FrontmatterData": {
         "type": "object",
@@ -3990,6 +7599,202 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "GarakProbeRequest": {
+        "type": "object",
+        "required": [
+          "providerId",
+          "modelId"
+        ],
+        "properties": {
+          "modelId": {
+            "type": "string"
+          },
+          "probes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "providerId": {
+            "type": "string"
+          }
+        }
+      },
+      "GarakProbeResult": {
+        "type": "object",
+        "required": [
+          "available",
+          "status",
+          "command",
+          "summary",
+          "scannedAt"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "command": {
+            "type": "string"
+          },
+          "scannedAt": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        }
+      },
+      "GatewayCompleteRequest": {
+        "type": "object",
+        "required": [
+          "prompt"
+        ],
+        "properties": {
+          "agentSlug": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "allowFallback": {
+            "type": "boolean"
+          },
+          "cabinetPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "maxTokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "modelId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "providerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "requireStructuredOutput": {
+            "type": "boolean"
+          },
+          "requireTools": {
+            "type": "boolean"
+          },
+          "requireVision": {
+            "type": "boolean"
+          },
+          "systemPrompt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "taskProfile": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "temperature": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        }
+      },
+      "GatewayCompleteResponse": {
+        "type": "object",
+        "required": [
+          "requestId",
+          "providerId",
+          "deploymentId",
+          "modelId",
+          "content",
+          "inputTokens",
+          "outputTokens",
+          "cachedInputTokens",
+          "latencyMs",
+          "fallbackUsed"
+        ],
+        "properties": {
+          "cachedInputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "content": {
+            "type": "string"
+          },
+          "deploymentId": {
+            "type": "string"
+          },
+          "estimatedCostUsd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "fallbackFrom": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fallbackReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fallbackUsed": {
+            "type": "boolean"
+          },
+          "inputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "latencyMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "outputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
           }
         }
       },
@@ -4113,6 +7918,1055 @@
           }
         }
       },
+      "GraphBudgetConfig": {
+        "type": "object",
+        "description": "Explicit resource and safety limits enforced across all graph analytical operations.",
+        "properties": {
+          "betweennessMaxNodes": {
+            "type": "integer",
+            "description": "Maximum active nodes allowed for Brandes betweenness centrality (default: 20,000).",
+            "minimum": 0
+          },
+          "betweennessMaxPivots": {
+            "type": "integer",
+            "description": "Maximum Brandes pivots sampled when computing betweenness centrality (default: 400).",
+            "minimum": 0
+          },
+          "comentionMaxDegree": {
+            "type": "integer",
+            "description": "Maximum node degree inspected in O(d^2) unlinked co-mention scans (default: 80).",
+            "minimum": 0
+          },
+          "comentionMaxPairs": {
+            "type": "integer",
+            "description": "Maximum candidate node pairs evaluated in unlinked co-mention scans (default: 500,000).",
+            "minimum": 0
+          },
+          "maxExecutionMs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Maximum wall-clock execution time for a single graph query (default: 10,000 ms; capped at 60,000 ms).",
+            "minimum": 0
+          },
+          "maxMemoryBytes": {
+            "type": "integer",
+            "description": "Maximum estimated working memory budget in bytes (default: 256 MiB).",
+            "minimum": 0
+          },
+          "maxVisitedNodes": {
+            "type": "integer",
+            "description": "Maximum visited nodes for BFS traversal / shortest-path expansion (default: 50,000).",
+            "minimum": 0
+          }
+        }
+      },
+      "GraphContradictionCascadeRequest": {
+        "type": "object",
+        "properties": {
+          "graphPath": {
+            "type": "string"
+          },
+          "maxDepth": {
+            "type": "integer",
+            "description": "Maximum downstream propagation depth from contested roots (default: 4; clamped to 1..8).",
+            "minimum": 0
+          },
+          "scope": {
+            "$ref": "#/components/schemas/GraphScopeFilter"
+          },
+          "seedNodeIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional explicit contested/superseded seed node IDs (for \"what-if\" sensitivity analysis).\nWhen empty, automatically detects all contradicted, contested, disputed, or superseded nodes/edges."
+          },
+          "topK": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "GraphEdge": {
+        "type": "object",
+        "required": [
+          "source",
+          "target",
+          "type"
+        ],
+        "properties": {
+          "confidence": {
+            "type": "number",
+            "format": "double"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "direction": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/GraphEvidence"
+            }
+          },
+          "extractedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "extractor": {
+            "type": "string"
+          },
+          "promptVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provenance": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "sourceDate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "validationStatus": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "GraphEvidence": {
+        "type": "object",
+        "required": [
+          "quote"
+        ],
+        "properties": {
+          "end": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "pagePath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quote": {
+            "type": "string"
+          },
+          "sourceId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "start": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "versionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "GraphIndexMeta": {
+        "type": "object",
+        "description": "Metadata recorded on every derived analytical graph index under `.cabinet-state/analysis/`.",
+        "required": [
+          "indexSchemaVersion",
+          "canonicalSchemaVersion",
+          "cabinetId",
+          "inventoryFingerprint",
+          "overridesHash",
+          "graphGeneratedAt",
+          "backend",
+          "lastSyncMode",
+          "nodeCount",
+          "edgeCount",
+          "syncedAt"
+        ],
+        "properties": {
+          "backend": {
+            "type": "string"
+          },
+          "cabinetId": {
+            "type": "string"
+          },
+          "canonicalSchemaVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "edgeCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "graphGeneratedAt": {
+            "type": "string"
+          },
+          "indexSchemaVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "inventoryFingerprint": {
+            "type": "string"
+          },
+          "lastSyncMode": {
+            "type": "string",
+            "description": "`\"full\" | \"incremental\" | \"noop\"`"
+          },
+          "nodeCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "overridesHash": {
+            "type": "string"
+          },
+          "syncedAt": {
+            "type": "string"
+          }
+        }
+      },
+      "GraphKCoreRequest": {
+        "type": "object",
+        "properties": {
+          "graphPath": {
+            "type": "string"
+          },
+          "minCore": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Optional minimum k-core shell filter (returns only nodes with core_number >= minCore).",
+            "minimum": 0
+          },
+          "scope": {
+            "$ref": "#/components/schemas/GraphScopeFilter"
+          },
+          "topK": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "GraphLayer": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "nodeIds"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nodeIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "GraphNode": {
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "name"
+        ],
+        "properties": {
+          "aliases": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "community": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "confidence": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "createdAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "degree": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "entityType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "entityTypeOverride": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "evidence": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/GraphEvidence"
+            }
+          },
+          "extractedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "extractor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pageKind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pagePath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "promptVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provenance": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceVersionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "type": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "validationStatus": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "GraphPersonalizedPageRankRequest": {
+        "type": "object",
+        "properties": {
+          "damping": {
+            "type": "number",
+            "format": "double",
+            "description": "Damping factor (default: 0.85; clamped to 0.1..0.99)."
+          },
+          "excludeSeeds": {
+            "type": "boolean",
+            "description": "Exclude seed nodes from the returned top-K ranking (default: false)."
+          },
+          "graphPath": {
+            "type": "string"
+          },
+          "maxIterations": {
+            "type": "integer",
+            "description": "Power-iteration cap (default: 40; clamped to 5..100).",
+            "minimum": 0
+          },
+          "scope": {
+            "$ref": "#/components/schemas/GraphScopeFilter"
+          },
+          "seedNodeIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Explicit seed node IDs or node names/queries."
+          },
+          "seedPagePath": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional active document virtual path (auto-resolves its graph node as a seed)."
+          },
+          "topK": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "GraphScopeFilter": {
+        "type": "object",
+        "description": "Optional subgraph / confidence scope shared by every graph analytical tool.",
+        "properties": {
+          "edgeTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "graphPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "includeInferred": {
+            "type": "boolean"
+          },
+          "minConfidence": {
+            "type": "number",
+            "format": "double"
+          },
+          "nodeTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "subgraphNodeIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "GraphSemanticBridgesRequest": {
+        "type": "object",
+        "properties": {
+          "embeddingSelection": {
+            "$ref": "#/components/schemas/EmbeddingProviderSelection"
+          },
+          "graphPath": {
+            "type": "string"
+          },
+          "minGraphDistance": {
+            "type": "integer",
+            "description": "Minimum structural shortest-path hop distance required to qualify as a bridge (default: 3).",
+            "minimum": 0
+          },
+          "minSimilarity": {
+            "type": "number",
+            "format": "double",
+            "description": "Minimum cosine similarity threshold (default: 0.35; clamped to 0.1..0.99)."
+          },
+          "scope": {
+            "$ref": "#/components/schemas/GraphScopeFilter"
+          },
+          "topK": {
+            "type": "integer",
+            "description": "Maximum candidate bridge pairs returned (default: 20; clamped to 1..100).",
+            "minimum": 0
+          }
+        }
+      },
+      "GraphSemanticClustersRequest": {
+        "type": "object",
+        "properties": {
+          "embeddingSelection": {
+            "$ref": "#/components/schemas/EmbeddingProviderSelection"
+          },
+          "graphPath": {
+            "type": "string"
+          },
+          "maxClusters": {
+            "type": "integer",
+            "description": "Maximum clusters returned (default: 12; clamped to 1..50).",
+            "minimum": 0
+          },
+          "minClusterSize": {
+            "type": "integer",
+            "description": "Minimum nodes required to report a semantic cluster (default: 2).",
+            "minimum": 0
+          },
+          "scope": {
+            "$ref": "#/components/schemas/GraphScopeFilter"
+          },
+          "similarityThreshold": {
+            "type": "number",
+            "format": "double",
+            "description": "Cosine similarity threshold for connecting nodes in the semantic kNN graph (default: 0.35)."
+          }
+        }
+      },
+      "GraphSnapshotDiff": {
+        "type": "object",
+        "required": [
+          "fromSnapshotId",
+          "toSnapshotId",
+          "fromCapturedAt",
+          "toCapturedAt",
+          "addedNodes",
+          "updatedNodes",
+          "removedNodes",
+          "addedEdges",
+          "updatedEdges",
+          "removedEdges",
+          "addedNodeIds",
+          "removedNodeIds",
+          "nodeTypeDelta",
+          "edgeTypeDelta"
+        ],
+        "properties": {
+          "addedEdges": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "addedNodeIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "addedNodes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "edgeTypeDelta": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "fromCapturedAt": {
+            "type": "string"
+          },
+          "fromSnapshotId": {
+            "type": "string"
+          },
+          "nodeTypeDelta": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "overridesChanged": {
+            "type": "boolean"
+          },
+          "removedEdges": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "removedNodeIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "removedNodes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "toCapturedAt": {
+            "type": "string"
+          },
+          "toSnapshotId": {
+            "type": "string"
+          },
+          "updatedEdges": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "updatedNodes": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "GraphSnapshotDiffRequest": {
+        "type": "object",
+        "required": [
+          "fromSnapshotId",
+          "toSnapshotId"
+        ],
+        "properties": {
+          "fromSnapshotId": {
+            "type": "string"
+          },
+          "graphPath": {
+            "type": "string"
+          },
+          "toSnapshotId": {
+            "type": "string"
+          }
+        }
+      },
+      "GraphSnapshotEntry": {
+        "type": "object",
+        "required": [
+          "snapshotId",
+          "snapshotSchemaVersion",
+          "canonicalSchemaVersion",
+          "cabinetId",
+          "capturedAt",
+          "graphGeneratedAt",
+          "inventoryFingerprint",
+          "overridesHash",
+          "nodeCount",
+          "edgeCount",
+          "explicitEdges",
+          "inferredEdges",
+          "compressedBytes",
+          "fileName"
+        ],
+        "properties": {
+          "cabinetId": {
+            "type": "string"
+          },
+          "canonicalSchemaVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "capturedAt": {
+            "type": "string"
+          },
+          "compressedBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "edgeCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "explicitEdges": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "fileName": {
+            "type": "string"
+          },
+          "graphGeneratedAt": {
+            "type": "string"
+          },
+          "inferredEdges": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "inventoryFingerprint": {
+            "type": "string"
+          },
+          "isBaseline": {
+            "type": "boolean",
+            "description": "`true` for the initial baseline snapshot captured when snapshot history is first enabled for a cabinet."
+          },
+          "nodeCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "overrideCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "overridesHash": {
+            "type": "string"
+          },
+          "snapshotId": {
+            "type": "string"
+          },
+          "snapshotSchemaVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "GraphSyncReport": {
+        "type": "object",
+        "required": [
+          "meta",
+          "durationMs",
+          "addedNodes",
+          "updatedNodes",
+          "removedNodes",
+          "addedEdges",
+          "updatedEdges",
+          "removedEdges"
+        ],
+        "properties": {
+          "addedEdges": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "addedNodes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "durationMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "meta": {
+            "$ref": "#/components/schemas/GraphIndexMeta"
+          },
+          "removedEdges": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "removedNodes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "updatedEdges": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "updatedNodes": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "GraphSyncRequest": {
+        "type": "object",
+        "properties": {
+          "backend": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional explicit backend (`\"petgraph\"` or `\"ladybug\"` when compiled with `ladybug` feature)."
+          },
+          "graphPath": {
+            "type": "string",
+            "description": "Virtual path to canonical `wiki/graph.json` (defaults to `\"wiki/graph.json\"`)."
+          }
+        }
+      },
+      "HardwareBenchmarkRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "profileId",
+          "modelId",
+          "runtime",
+          "contextLength",
+          "decodeToksPerSec",
+          "createdAt"
+        ],
+        "properties": {
+          "contextLength": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "decodeToksPerSec": {
+            "type": "number",
+            "format": "double"
+          },
+          "id": {
+            "type": "string"
+          },
+          "memoryBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "profileId": {
+            "type": "string"
+          },
+          "promptToksPerSec": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "quantization": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runtime": {
+            "type": "string"
+          }
+        }
+      },
+      "HardwareBenchmarkRequest": {
+        "type": "object",
+        "required": [
+          "modelId"
+        ],
+        "properties": {
+          "contextLength": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "profileId": {
+            "type": "string"
+          },
+          "quantization": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runtime": {
+            "type": "string"
+          }
+        }
+      },
+      "HardwareFitResponse": {
+        "type": "object",
+        "required": [
+          "profile",
+          "contextLength",
+          "llmfitCliInstalled",
+          "runtimes",
+          "assessments"
+        ],
+        "properties": {
+          "assessments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelFitAssessment"
+            }
+          },
+          "contextLength": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "llmfitCliInstalled": {
+            "type": "boolean"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/HardwareProfile"
+          },
+          "runtimes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LocalRuntimeStatus"
+            }
+          }
+        }
+      },
+      "HardwareProfile": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "source",
+          "os",
+          "arch",
+          "cpuModel",
+          "cpuCores",
+          "totalRamBytes",
+          "availableRamBytes",
+          "unifiedMemory",
+          "backends",
+          "lastProbedAt"
+        ],
+        "properties": {
+          "arch": {
+            "type": "string"
+          },
+          "availableRamBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "backends": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "cpuCores": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "cpuModel": {
+            "type": "string"
+          },
+          "endpointUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gpuName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gpuVendor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gpuVramBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "lastProbedAt": {
+            "type": "string"
+          },
+          "memoryBandwidthGbps": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          },
+          "os": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "totalRamBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "unifiedMemory": {
+            "type": "boolean"
+          }
+        }
+      },
       "HealthResponse": {
         "type": "object",
         "required": [
@@ -4223,6 +9077,406 @@
           }
         }
       },
+      "LocalExposureFinding": {
+        "type": "object",
+        "required": [
+          "runtimeId",
+          "severity",
+          "title",
+          "detail",
+          "remediation"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "remediation": {
+            "type": "string"
+          },
+          "runtimeId": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "LocalRuntimeStatus": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "endpointUrl",
+          "running",
+          "loopbackOnly",
+          "installedModels",
+          "loadedModels"
+        ],
+        "properties": {
+          "endpointUrl": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "installedModels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "loadedModels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "loopbackOnly": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ModelCapabilities": {
+        "type": "object",
+        "properties": {
+          "audio": {
+            "type": "boolean"
+          },
+          "embeddings": {
+            "type": "boolean"
+          },
+          "reasoning": {
+            "type": "boolean"
+          },
+          "structuredOutput": {
+            "type": "boolean"
+          },
+          "text": {
+            "type": "boolean"
+          },
+          "tools": {
+            "type": "boolean"
+          },
+          "vision": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ModelDeployment": {
+        "type": "object",
+        "required": [
+          "id",
+          "providerId",
+          "upstreamModelId",
+          "executionKind",
+          "billingTier"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "billingTier": {
+            "$ref": "#/components/schemas/BillingTier"
+          },
+          "dataPolicy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "endpointUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "executionKind": {
+            "$ref": "#/components/schemas/ExecutionKind"
+          },
+          "id": {
+            "type": "string"
+          },
+          "pricing": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ModelPricing"
+              }
+            ]
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "upstreamModelId": {
+            "type": "string"
+          },
+          "verifiedOnAccount": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ModelFitAssessment": {
+        "type": "object",
+        "required": [
+          "modelId",
+          "modelName",
+          "profileId",
+          "status",
+          "recommendedQuantization",
+          "contextLength",
+          "estimatedWeightsGb",
+          "estimatedKvCacheGb",
+          "estimatedTotalMemoryGb",
+          "availableMemoryGb",
+          "estimatedToksPerSec",
+          "rationale"
+        ],
+        "properties": {
+          "availableMemoryGb": {
+            "type": "number",
+            "format": "double"
+          },
+          "benchmarkedToksPerSec": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "contextLength": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "estimatedKvCacheGb": {
+            "type": "number",
+            "format": "double"
+          },
+          "estimatedToksPerSec": {
+            "type": "number",
+            "format": "double"
+          },
+          "estimatedTotalMemoryGb": {
+            "type": "number",
+            "format": "double"
+          },
+          "estimatedWeightsGb": {
+            "type": "number",
+            "format": "double"
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "modelName": {
+            "type": "string"
+          },
+          "profileId": {
+            "type": "string"
+          },
+          "rationale": {
+            "type": "string"
+          },
+          "recommendedQuantization": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/FitStatus"
+          }
+        }
+      },
+      "ModelPricing": {
+        "type": "object",
+        "properties": {
+          "cacheReadPer1m": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "inputPer1m": {
+            "type": "number",
+            "format": "double"
+          },
+          "outputPer1m": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "ModelRecommendation": {
+        "type": "object",
+        "required": [
+          "modelId",
+          "modelName",
+          "deploymentId",
+          "providerId",
+          "executionKind",
+          "score",
+          "reasons"
+        ],
+        "properties": {
+          "deploymentId": {
+            "type": "string"
+          },
+          "estimatedCostPer1mInput": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "executionKind": {
+            "$ref": "#/components/schemas/ExecutionKind"
+          },
+          "hardwareFit": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FitStatus"
+              }
+            ]
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "modelName": {
+            "type": "string"
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "score": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "ModelRecommendationRequest": {
+        "type": "object",
+        "required": [
+          "taskProfile"
+        ],
+        "properties": {
+          "cabinetPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hardwareProfileId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "minContextTokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "preset": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SelectionPreset"
+              }
+            ]
+          },
+          "requireStructuredOutput": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "requireTools": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "requireVision": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "taskProfile": {
+            "$ref": "#/components/schemas/TaskProfile"
+          }
+        }
+      },
+      "ModelRecommendationResponse": {
+        "type": "object",
+        "required": [
+          "taskProfile",
+          "preset",
+          "effectivePrivacyMode",
+          "alternatives",
+          "excludedCount"
+        ],
+        "properties": {
+          "alternatives": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelRecommendation"
+            }
+          },
+          "effectivePrivacyMode": {
+            "$ref": "#/components/schemas/PrivacyRoutingMode"
+          },
+          "excludedCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "preset": {
+            "$ref": "#/components/schemas/SelectionPreset"
+          },
+          "recommended": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ModelRecommendation"
+              }
+            ]
+          },
+          "taskProfile": {
+            "$ref": "#/components/schemas/TaskProfile"
+          }
+        }
+      },
       "MovePageRequest": {
         "type": "object",
         "required": [
@@ -4253,6 +9507,214 @@
             "type": "boolean"
           },
           "toPath": {
+            "type": "string"
+          }
+        }
+      },
+      "NotebookDriftCheckRequest": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Room-relative virtual path to a `.ipynb` notebook file."
+          }
+        }
+      },
+      "NotebookDriftReport": {
+        "type": "object",
+        "required": [
+          "path",
+          "isCabinetAnalysisNotebook",
+          "drifted",
+          "canReproduceFromPreserved",
+          "inputs"
+        ],
+        "properties": {
+          "artifactId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "canReproduceFromPreserved": {
+            "type": "boolean"
+          },
+          "drifted": {
+            "type": "boolean"
+          },
+          "exportedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NotebookInputDriftStatus"
+            }
+          },
+          "isCabinetAnalysisNotebook": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "NotebookInputDriftStatus": {
+        "type": "object",
+        "required": [
+          "kind",
+          "path",
+          "status",
+          "originalHash",
+          "preservedAvailable"
+        ],
+        "properties": {
+          "currentHash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "originalHash": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "preservedAvailable": {
+            "type": "boolean"
+          },
+          "preservedPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snapshotId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "description": "`\"unchanged\" | \"modified\" | \"missing\"`"
+          }
+        }
+      },
+      "NotebookInputProvenance": {
+        "type": "object",
+        "required": [
+          "kind",
+          "path",
+          "originalHash"
+        ],
+        "properties": {
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "inventoryFingerprint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "description": "`\"dataset\" | \"wiki_graph\" | \"subgraph\" | \"document\"`"
+          },
+          "originalHash": {
+            "type": "string"
+          },
+          "overridesHash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "preservedPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snapshotId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subgraphNodeIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "NotebookProvenanceMetadata": {
+        "type": "object",
+        "required": [
+          "schemaVersion",
+          "artifactId",
+          "roomPath",
+          "title",
+          "exportedAt",
+          "inputs",
+          "stepCount",
+          "steps"
+        ],
+        "properties": {
+          "artifactId": {
+            "type": "string"
+          },
+          "exportedAt": {
+            "type": "string"
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NotebookInputProvenance"
+            }
+          },
+          "roomPath": {
+            "type": "string"
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "stepCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "steps": {
+            "type": "array",
+            "items": {}
+          },
+          "title": {
             "type": "string"
           }
         }
@@ -4494,6 +9956,32 @@
           }
         }
       },
+      "PlannedStep": {
+        "type": "object",
+        "required": [
+          "tool"
+        ],
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "params": {},
+          "tool": {
+            "type": "string"
+          }
+        }
+      },
+      "PrivacyRoutingMode": {
+        "type": "string",
+        "enum": [
+          "local_only",
+          "approved_providers",
+          "cloud_enabled"
+        ]
+      },
       "ProviderInfo": {
         "type": "object",
         "required": [
@@ -4520,6 +10008,98 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "ProviderQuotaSnapshot": {
+        "type": "object",
+        "required": [
+          "providerId",
+          "verificationState",
+          "scope",
+          "billingTier",
+          "syncedAt"
+        ],
+        "properties": {
+          "billingTier": {
+            "type": "string"
+          },
+          "limitCreditsUsd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "periodResetAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "rawSummary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remainingCreditsUsd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "requestsLimit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "requestsUsed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "scope": {
+            "$ref": "#/components/schemas/QuotaScope"
+          },
+          "syncedAt": {
+            "type": "string"
+          },
+          "tokensLimit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "tokensUsed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "usedCreditsUsd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "verificationState": {
+            "$ref": "#/components/schemas/QuotaVerificationState"
           }
         }
       },
@@ -4652,6 +10232,241 @@
           }
         }
       },
+      "QuotaScope": {
+        "type": "string",
+        "enum": [
+          "account_total",
+          "cabinet_only"
+        ]
+      },
+      "QuotaVerificationState": {
+        "type": "string",
+        "enum": [
+          "verified",
+          "estimated",
+          "unavailable"
+        ]
+      },
+      "RecordUsageRequest": {
+        "type": "object",
+        "required": [
+          "providerId",
+          "modelId",
+          "inputTokens",
+          "outputTokens"
+        ],
+        "properties": {
+          "actualCostUsd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "agentSlug": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "billingType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cabinetPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cachedInputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "deploymentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fallbackFrom": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "inputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "latencyMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "outputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "taskType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "RecoveredGraphSnapshot": {
+        "type": "object",
+        "description": "Independently recoverable historical snapshot payload containing both the\neffective `WikiGraph` (with overrides applied) and the exact entity-override\nentries active when the snapshot was captured.",
+        "required": [
+          "snapshotSchemaVersion",
+          "snapshotId",
+          "capturedAt",
+          "overridesHash",
+          "graph"
+        ],
+        "properties": {
+          "capturedAt": {
+            "type": "string"
+          },
+          "entityOverrides": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntityTypeOverrideEntry"
+            }
+          },
+          "graph": {
+            "$ref": "#/components/schemas/WikiGraph"
+          },
+          "overridesHash": {
+            "type": "string"
+          },
+          "snapshotId": {
+            "type": "string"
+          },
+          "snapshotSchemaVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "RegisterHardwareProfileRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "arch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "backends": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "cpuCores": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "cpuModel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "endpointUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gpuName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gpuVramGb": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "memoryBandwidthGbps": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          },
+          "os": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "description": "`remote_llmfit` or `manual`."
+          },
+          "totalRamGb": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "unifiedMemory": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
       "RegisterOwnedTargetRequest": {
         "type": "object",
         "required": [
@@ -4688,6 +10503,131 @@
           "updatedPages": {
             "type": "integer",
             "minimum": 0
+          }
+        }
+      },
+      "ResearchChatRequest": {
+        "type": "object",
+        "required": [
+          "question"
+        ],
+        "properties": {
+          "activePagePath": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional currently open document path (used to seed Personalized PageRank or local context)."
+          },
+          "conversationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "datasetSheets": {
+            "type": "object",
+            "description": "Optional per-workbook sheet selection (key: room-relative `.xlsx`/`.xlsm` path, value: sheet names/indices or `[\"*\"]`).",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "datasets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Selected structured datasets (room-relative paths: `.csv`, `.tsv`, `.parquet`, `.json`, `.ndjson`, `.md`, `.xlsx`, `.xlsm`)."
+          },
+          "graphBackend": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "graphScope": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GraphScopeFilter",
+                "description": "Optional knowledge graph scope (including subgraph node IDs selected in the graph viewer)."
+              }
+            ]
+          },
+          "modelId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "providerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "question": {
+            "type": "string"
+          },
+          "roomPath": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ResearchChatResponse": {
+        "type": "object",
+        "required": [
+          "sessionId",
+          "answer",
+          "aiMode",
+          "executedSteps",
+          "artifact"
+        ],
+        "properties": {
+          "aiMode": {
+            "type": "string",
+            "description": "`\"gateway\"` (AiManager HTTP/local LLM), `\"cli_synthesis\"` (local CLI agent), or `\"deterministic_fallback\"`."
+          },
+          "aiModel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "aiNotice": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "answer": {
+            "type": "string"
+          },
+          "artifact": {
+            "$ref": "#/components/schemas/AnalysisArtifact"
+          },
+          "executedSteps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnalysisStep"
+            }
+          },
+          "sessionId": {
+            "type": "string"
           }
         }
       },
@@ -4749,6 +10689,130 @@
             "items": {
               "$ref": "#/components/schemas/RoomMeta"
             }
+          }
+        }
+      },
+      "RunInvestigationRequest": {
+        "type": "object",
+        "required": [
+          "title",
+          "steps"
+        ],
+        "properties": {
+          "conclusions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnalysisConclusion"
+            }
+          },
+          "conversationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "graphBackend": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnalysisInput"
+            }
+          },
+          "maxExecutionMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional per-investigation graph execution timeout override in milliseconds.",
+            "minimum": 0
+          },
+          "roomPath": {
+            "type": "string"
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional client-supplied run identifier so the caller can cancel an in-flight investigation."
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlannedStep"
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "visualizations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnalysisVisualization"
+            }
+          }
+        }
+      },
+      "SaveChartToPageRequest": {
+        "type": "object",
+        "properties": {
+          "chartSpec": {
+            "description": "Optional explicit chart specification JSON (e.g. after refining in Cabinet's Chart Editor)."
+          },
+          "heading": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional section heading or page title (defaults to chart title)."
+          },
+          "mode": {
+            "type": "string",
+            "description": "`\"create\"` (new page with frontmatter) or `\"append\"` (append chart section to an existing page)."
+          },
+          "targetPath": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional target virtual Markdown path inside the active room (defaults to `<room>/charts/<slug>.md`)."
+          },
+          "visualizationId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Visualization ID inside the session to save (optional when `chartSpec` is supplied)."
+          }
+        }
+      },
+      "SaveChartToPageResponse": {
+        "type": "object",
+        "required": [
+          "path",
+          "mode",
+          "bytesWritten",
+          "chartTitle"
+        ],
+        "properties": {
+          "bytesWritten": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "chartTitle": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
           }
         }
       },
@@ -4939,6 +11003,159 @@
           "tasks"
         ]
       },
+      "SecretStoreStatus": {
+        "type": "object",
+        "required": [
+          "backend",
+          "osKeychainAvailable",
+          "fallbackEnvPath",
+          "storedKeysCount"
+        ],
+        "properties": {
+          "backend": {
+            "type": "string"
+          },
+          "fallbackEnvPath": {
+            "type": "string"
+          },
+          "osKeychainAvailable": {
+            "type": "boolean"
+          },
+          "storedKeysCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "SecurityPolicy": {
+        "type": "object",
+        "required": [
+          "defaultMode",
+          "approvedProviderIds"
+        ],
+        "properties": {
+          "approvedProviderIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "blockUnscannedPickle": {
+            "type": "boolean"
+          },
+          "defaultMode": {
+            "$ref": "#/components/schemas/PrivacyRoutingMode"
+          },
+          "enforceLoopbackLocalRuntimes": {
+            "type": "boolean"
+          },
+          "leastPrivilegeCliEnv": {
+            "type": "boolean"
+          },
+          "roomOverrides": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PrivacyRoutingMode"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "SecurityPostureSummary": {
+        "type": "object",
+        "required": [
+          "policy",
+          "secretStore",
+          "exposureFindings",
+          "modelscanInstalled",
+          "cosignInstalled",
+          "garakInstalled",
+          "recentScans"
+        ],
+        "properties": {
+          "cosignInstalled": {
+            "type": "boolean"
+          },
+          "exposureFindings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LocalExposureFinding"
+            }
+          },
+          "garakInstalled": {
+            "type": "boolean"
+          },
+          "modelscanInstalled": {
+            "type": "boolean"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/SecurityPolicy"
+          },
+          "recentScans": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArtifactScanResult"
+            }
+          },
+          "secretStore": {
+            "$ref": "#/components/schemas/SecretStoreStatus"
+          }
+        }
+      },
+      "SelectionPreset": {
+        "type": "string",
+        "enum": [
+          "balanced",
+          "lowest_cost",
+          "highest_quality",
+          "local_first",
+          "fastest"
+        ]
+      },
+      "SetCredentialRequest": {
+        "type": "object",
+        "required": [
+          "key",
+          "value"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "providerId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "type": "string"
+          }
+        }
+      },
+      "SnapshotRetentionPolicy": {
+        "type": "object",
+        "description": "Configurable retention policy and storage bounds for mandatory historical graph snapshots.",
+        "required": [
+          "maxSnapshots",
+          "maxTotalBytes"
+        ],
+        "properties": {
+          "maxSnapshots": {
+            "type": "integer",
+            "description": "Maximum number of snapshots retained per cabinet (always >= 1).",
+            "minimum": 0
+          },
+          "maxTotalBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Maximum total compressed storage bytes retained per cabinet (safe pruning never deletes the last valid snapshot).",
+            "minimum": 0
+          }
+        }
+      },
       "SpawnPtyRequest": {
         "type": "object",
         "properties": {
@@ -5125,6 +11342,34 @@
           }
         }
       },
+      "StructuralObservation": {
+        "type": "object",
+        "description": "Deterministic structural or statistical observation emitted by an engine\n(explicitly separated from LLM semantic interpretation).",
+        "required": [
+          "id",
+          "category",
+          "statement"
+        ],
+        "properties": {
+          "category": {
+            "type": "string",
+            "description": "`\"tabular\" | \"graph_structure\" | \"document_match\" | \"caveat\"`"
+          },
+          "evidenceIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "metrics": {},
+          "statement": {
+            "type": "string"
+          }
+        }
+      },
       "SystemInfoResponse": {
         "type": "object",
         "required": [
@@ -5230,6 +11475,89 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "TaskProfile": {
+        "type": "string",
+        "enum": [
+          "quick_classification",
+          "deep_research_writing",
+          "coding_and_tools",
+          "vision_and_documents",
+          "embeddings",
+          "private_sensitive"
+        ]
+      },
+      "TestProviderResponse": {
+        "type": "object",
+        "required": [
+          "providerId",
+          "ok",
+          "latencyMs",
+          "status",
+          "message",
+          "discoveredModels"
+        ],
+        "properties": {
+          "discoveredModels": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "latencyMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "message": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "providerId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "ToggleProviderRequest": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ToolDescriptor": {
+        "type": "object",
+        "description": "Transport-agnostic tool descriptor suitable for both `AiManager` tool calling\nand future MCP stdio exposure.",
+        "required": [
+          "name",
+          "category",
+          "description",
+          "readOnly",
+          "inputSchema"
+        ],
+        "properties": {
+          "category": {
+            "type": "string",
+            "description": "`\"tabular\" | \"graph\" | \"document\"`"
+          },
+          "description": {
+            "type": "string"
+          },
+          "inputSchema": {},
+          "name": {
+            "type": "string"
+          },
+          "readOnly": {
+            "type": "boolean"
           }
         }
       },
@@ -5355,6 +11683,12 @@
       "UpdateConversationRequest": {
         "type": "object",
         "properties": {
+          "archivedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "awaitingInput": {
             "type": [
               "boolean",
@@ -5367,7 +11701,22 @@
               "null"
             ]
           },
+          "clearArchivedAt": {
+            "type": "boolean"
+          },
+          "clearDoneAt": {
+            "type": "boolean"
+          },
+          "clearError": {
+            "type": "boolean"
+          },
           "completedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "doneAt": {
             "type": [
               "string",
               "null"
@@ -5405,6 +11754,20 @@
           }
         }
       },
+      "UpdateFallbacksRequest": {
+        "type": "object",
+        "required": [
+          "chains"
+        ],
+        "properties": {
+          "chains": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FallbackChain"
+            }
+          }
+        }
+      },
       "UpdateRoomRequest": {
         "type": "object",
         "required": [
@@ -5437,6 +11800,196 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "UpdateSecurityPolicyRequest": {
+        "type": "object",
+        "properties": {
+          "approvedProviderIds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "blockUnscannedPickle": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "defaultMode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PrivacyRoutingMode"
+              }
+            ]
+          },
+          "enforceLoopbackLocalRuntimes": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "leastPrivilegeCliEnv": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "roomOverrides": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PrivacyRoutingMode"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "UpdateVisualizationRequest": {
+        "type": "object",
+        "required": [
+          "echartsOption"
+        ],
+        "properties": {
+          "chartType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "echartsOption": {
+            "description": "Updated Cabinet ChartInput / ResolvedChart JSON produced by Cabinet's Chart Editor."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpsertApiProviderRequest": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "apiBaseUrl"
+        ],
+        "properties": {
+          "apiBaseUrl": {
+            "type": "string"
+          },
+          "apiKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "apiKeyEnvVar": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dataPolicy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "executionKind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ExecutionKind"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "protocol": {
+            "type": "string"
+          }
+        }
+      },
+      "UpsertBudgetPolicyRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "actionOnExhausted": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "fallbackDeploymentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lowCreditThresholdUsd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "monthlyLimitUsd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          },
+          "requireConfirmation": {
+            "type": "boolean"
+          },
+          "scopeId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scopeType": {
+            "type": "string"
+          },
+          "warningPct": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
           }
         }
       },
@@ -5512,6 +12065,140 @@
           }
         }
       },
+      "UsageGroupRow": {
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "requests",
+          "inputTokens",
+          "outputTokens",
+          "cachedInputTokens",
+          "totalTokens",
+          "estimatedCostUsd",
+          "actualCostUsd"
+        ],
+        "properties": {
+          "actualCostUsd": {
+            "type": "number",
+            "format": "double"
+          },
+          "cachedInputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "estimatedCostUsd": {
+            "type": "number",
+            "format": "double"
+          },
+          "inputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "outputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "requests": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "totalTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "UsageSummaryResponse": {
+        "type": "object",
+        "required": [
+          "range",
+          "totalRequests",
+          "totalInputTokens",
+          "totalOutputTokens",
+          "totalCachedTokens",
+          "totalTokens",
+          "totalEstimatedCostUsd",
+          "totalActualCostUsd",
+          "byProvider",
+          "byModel",
+          "byAgent",
+          "byRoom"
+        ],
+        "properties": {
+          "byAgent": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageGroupRow"
+            }
+          },
+          "byModel": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageGroupRow"
+            }
+          },
+          "byProvider": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageGroupRow"
+            }
+          },
+          "byRoom": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageGroupRow"
+            }
+          },
+          "range": {
+            "type": "string"
+          },
+          "totalActualCostUsd": {
+            "type": "number",
+            "format": "double"
+          },
+          "totalCachedTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "totalEstimatedCostUsd": {
+            "type": "number",
+            "format": "double"
+          },
+          "totalInputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "totalOutputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "totalRequests": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "totalTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "ValidateTabUrlRequest": {
         "type": "object",
         "required": [
@@ -5572,6 +12259,113 @@
           }
         }
       },
+      "WikiGraph": {
+        "type": "object",
+        "required": [
+          "schemaVersion",
+          "kind",
+          "cabinetId",
+          "generatedAt",
+          "jobId",
+          "inventoryFingerprint",
+          "nodes",
+          "edges"
+        ],
+        "properties": {
+          "cabinetId": {
+            "type": "string"
+          },
+          "edges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GraphEdge"
+            }
+          },
+          "generatedAt": {
+            "type": "string"
+          },
+          "inventoryFingerprint": {
+            "type": "string"
+          },
+          "jobId": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "layers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GraphLayer"
+            }
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GraphNode"
+            }
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "stats": {
+            "$ref": "#/components/schemas/WikiGraphStats"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "WikiGraphStats": {
+        "type": "object",
+        "properties": {
+          "byEdgeType": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "byNodeType": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "edges": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "explicitEdges": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "inferredEdges": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "nodes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unresolvedLinks": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "WritePageRequest": {
         "type": "object",
         "required": [
@@ -5624,6 +12418,60 @@
           }
         }
       },
+      "XlsxSheetInfo": {
+        "type": "object",
+        "required": [
+          "index",
+          "id",
+          "name",
+          "rowCount",
+          "columnCount",
+          "hidden",
+          "tableCount",
+          "pivotTableCount",
+          "sparklineCount",
+          "cellImageCount"
+        ],
+        "properties": {
+          "cellImageCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "columnCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "hidden": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "pivotTableCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rowCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sparklineCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tableCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "XlsxSidecarRequest": {
         "type": "object",
         "required": [
@@ -5660,6 +12508,52 @@
           "tookMs": {
             "type": "integer",
             "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "XlsxWorkbookInfo": {
+        "type": "object",
+        "required": [
+          "path",
+          "isMacroEnabled",
+          "hasVbaProject",
+          "activeTab",
+          "date1904",
+          "visualCount",
+          "sheets"
+        ],
+        "properties": {
+          "activeTab": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "caveats": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "date1904": {
+            "type": "boolean"
+          },
+          "hasVbaProject": {
+            "type": "boolean"
+          },
+          "isMacroEnabled": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "sheets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/XlsxSheetInfo"
+            }
+          },
+          "visualCount": {
+            "type": "integer",
             "minimum": 0
           }
         }

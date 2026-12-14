@@ -1,3 +1,6 @@
+mod ai_routes;
+mod analysis_routes;
+mod library_routes;
 mod spa_compat;
 
 use std::convert::Infallible;
@@ -18,12 +21,43 @@ use tokio::sync::broadcast::error::RecvError;
 use tower_http::trace::TraceLayer;
 use utoipa::{IntoParams, OpenApi, ToSchema};
 
+use cabinet_analysis::{
+    AnalysisArtifact, AnalysisCell, AnalysisConclusion, AnalysisInput, AnalysisOrchestrator,
+    AnalysisSessionSummary, AnalysisStatusResponse, AnalysisStep, AnalysisTable,
+    AnalysisVisualization, EmbeddingBudgetConfig, EmbeddingIndexSpec, EmbeddingJobStatus,
+    EmbeddingProviderInfo, EmbeddingProviderKind, EmbeddingProviderSelection,
+    EmbeddingStatusResponse, EmbeddingSyncRequest, EntityTypeOverrideEntry, EvidenceRef,
+    ExecuteToolRequest, ExecuteToolResponse, ExportNotebookRequest, ExportNotebookResponse,
+    ExportReportRequest, ExportReportResponse, GraphBudgetConfig, GraphContradictionCascadeRequest,
+    GraphEdge, GraphEvidence, GraphIndexMeta, GraphKCoreRequest, GraphLayer, GraphNode,
+    GraphPersonalizedPageRankRequest, GraphScopeFilter, GraphSemanticBridgesRequest,
+    GraphSemanticClustersRequest, GraphSnapshotDiff, GraphSnapshotEntry, GraphSyncReport,
+    GraphSyncRequest, NotebookDriftCheckRequest, NotebookDriftReport, NotebookInputDriftStatus,
+    NotebookInputProvenance, NotebookProvenanceMetadata, PlannedStep, RecoveredGraphSnapshot,
+    ResearchChatRequest, ResearchChatResponse, RunInvestigationRequest, SaveChartToPageRequest,
+    SaveChartToPageResponse, SnapshotRetentionPolicy, StructuralObservation, ToolDescriptor,
+    UpdateVisualizationRequest, WikiGraph, WikiGraphStats, XlsxSheetInfo, XlsxWorkbookInfo,
+};
 use cabinet_core::agents::{
     AgentOkResponse, AppendTurnRequest, ConversationDetail, ConversationSummary, ConversationTurn,
     CreateConversationRequest, PersonaDetail, PersonaSummary, UpdateConversationRequest,
     WritePersonaRequest, append_conversation_turn, create_conversation, delete_conversation,
     delete_persona, get_conversation, list_conversations, list_personas, read_persona,
     update_conversation_meta, write_persona_atomic,
+};
+use cabinet_core::ai_manager::{
+    AiManager, AiManagerConfigFile, AiManagerOverview, AiProviderConfig, AiUsageRecord, AlertEvent,
+    ArtifactScanRequest, ArtifactScanResult, BillingTier, BudgetPolicy, CanonicalModel,
+    CatalogResponse, CredentialEntry, ExecutionKind, FallbackChain, FitStatus, GarakProbeRequest,
+    GarakProbeResult, GatewayCompleteRequest, GatewayCompleteResponse, HardwareBenchmarkRecord,
+    HardwareBenchmarkRequest, HardwareFitResponse, HardwareProfile, LocalExposureFinding,
+    LocalRuntimeStatus, ModelCapabilities, ModelDeployment, ModelFitAssessment, ModelPricing,
+    ModelRecommendation, ModelRecommendationRequest, ModelRecommendationResponse,
+    PrivacyRoutingMode, ProviderQuotaSnapshot, QuotaScope, QuotaVerificationState,
+    RecordUsageRequest, RegisterHardwareProfileRequest, SecretStoreStatus, SecurityPolicy,
+    SecurityPostureSummary, SelectionPreset, SetCredentialRequest, TaskProfile,
+    TestProviderResponse, UpdateFallbacksRequest, UpdateSecurityPolicyRequest,
+    UpsertApiProviderRequest, UpsertBudgetPolicyRequest, UsageGroupRow, UsageSummaryResponse,
 };
 use cabinet_core::assets::{
     AssetDeleteResponse, AssetWriteResponse, delete_asset, mime_type_for_path, parse_byte_range,
@@ -83,6 +117,8 @@ use cabinet_core::watcher::{FileWatcherHandle, WatcherStatus};
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<CoreConfig>,
+    pub ai_manager: AiManager,
+    pub analysis: AnalysisOrchestrator,
     pub auth: KbAuthGate,
     pub browser_runs: AutomationRunRegistry,
     pub chromium: ChromiumHostManager,
@@ -262,7 +298,7 @@ pub struct CabinetHintQuery {
 #[openapi(
     info(
         title = "Cabinet Application Core API",
-        version = "0.8.0",
+        version = "1.0.0",
         description = "OpenAPI-first native Rust core API (`cabinetd`) for Cabinet file management, sidebar tree, persistent SQLite FTS5 search, `.cabinet.db` migrations, native PTY sessions, native OS file watching, SSE event bus, and security guards."
     ),
     paths(
@@ -327,6 +363,63 @@ pub struct CabinetHintQuery {
         documents_xlsx_v1,
         browser_host_status_v1,
         browser_host_launch_v1,
+        ai_routes::ai_overview_v1,
+        ai_routes::ai_config_get_v1,
+        ai_routes::ai_config_put_v1,
+        ai_routes::ai_catalog_v1,
+        ai_routes::ai_catalog_refresh_v1,
+        ai_routes::ai_providers_upsert_v1,
+        ai_routes::ai_provider_toggle_v1,
+        ai_routes::ai_provider_test_v1,
+        ai_routes::ai_hardware_profiles_v1,
+        ai_routes::ai_hardware_profiles_create_v1,
+        ai_routes::ai_hardware_profiles_delete_v1,
+        ai_routes::ai_hardware_fit_v1,
+        ai_routes::ai_hardware_benchmark_v1,
+        ai_routes::ai_security_posture_v1,
+        ai_routes::ai_security_policy_put_v1,
+        ai_routes::ai_security_scan_artifact_v1,
+        ai_routes::ai_security_run_garak_v1,
+        ai_routes::ai_credentials_list_v1,
+        ai_routes::ai_credentials_set_v1,
+        ai_routes::ai_credentials_delete_v1,
+        ai_routes::ai_usage_summary_v1,
+        ai_routes::ai_usage_records_v1,
+        ai_routes::ai_usage_record_create_v1,
+        ai_routes::ai_quotas_list_v1,
+        ai_routes::ai_quotas_sync_v1,
+        ai_routes::ai_budgets_list_v1,
+        ai_routes::ai_budgets_upsert_v1,
+        ai_routes::ai_budgets_delete_v1,
+        ai_routes::ai_alerts_list_v1,
+        ai_routes::ai_alerts_ack_v1,
+        ai_routes::ai_gateway_complete_v1,
+        ai_routes::ai_fallbacks_get_v1,
+        ai_routes::ai_fallbacks_put_v1,
+        ai_routes::ai_recommend_v1,
+        analysis_routes::analysis_status_v1,
+        analysis_routes::analysis_tools_v1,
+        analysis_routes::analysis_graph_sync_v1,
+        analysis_routes::analysis_graph_snapshots_list_v1,
+        analysis_routes::analysis_graph_snapshots_diff_v1,
+        analysis_routes::analysis_graph_snapshot_recover_v1,
+        analysis_routes::analysis_execute_v1,
+        analysis_routes::analysis_cancel_run_v1,
+        analysis_routes::analysis_run_investigation_v1,
+        analysis_routes::analysis_chat_v1,
+        analysis_routes::analysis_list_sessions_v1,
+        analysis_routes::analysis_get_session_v1,
+        analysis_routes::analysis_delete_session_v1,
+        analysis_routes::analysis_export_report_v1,
+        analysis_routes::analysis_export_ipynb_v1,
+        analysis_routes::analysis_check_notebook_drift_v1,
+        analysis_routes::analysis_xlsx_sheets_v1,
+        analysis_routes::analysis_save_chart_v1,
+        analysis_routes::analysis_update_visualization_v1,
+        analysis_routes::analysis_embeddings_status_v1,
+        analysis_routes::analysis_embeddings_sync_v1,
+        analysis_routes::analysis_embeddings_job_v1,
+        analysis_routes::analysis_embeddings_job_cancel_v1,
     ),
     components(schemas(
         ApiErrorBody,
@@ -409,6 +502,122 @@ pub struct CabinetHintQuery {
         XlsxSidecarResponse,
         ChromiumHostStatus,
         LaunchChromiumRequest,
+        ai_routes::AiOkResponse,
+        ai_routes::ToggleProviderRequest,
+        ExecutionKind,
+        BillingTier,
+        ModelCapabilities,
+        ModelPricing,
+        ModelDeployment,
+        CanonicalModel,
+        AiProviderConfig,
+        UpsertApiProviderRequest,
+        CatalogResponse,
+        FitStatus,
+        HardwareProfile,
+        RegisterHardwareProfileRequest,
+        ModelFitAssessment,
+        LocalRuntimeStatus,
+        HardwareFitResponse,
+        HardwareBenchmarkRequest,
+        HardwareBenchmarkRecord,
+        PrivacyRoutingMode,
+        SecurityPolicy,
+        UpdateSecurityPolicyRequest,
+        LocalExposureFinding,
+        SecretStoreStatus,
+        CredentialEntry,
+        SetCredentialRequest,
+        ArtifactScanRequest,
+        ArtifactScanResult,
+        GarakProbeRequest,
+        GarakProbeResult,
+        SecurityPostureSummary,
+        QuotaVerificationState,
+        QuotaScope,
+        AiUsageRecord,
+        RecordUsageRequest,
+        UsageGroupRow,
+        UsageSummaryResponse,
+        ProviderQuotaSnapshot,
+        FallbackChain,
+        UpdateFallbacksRequest,
+        GatewayCompleteRequest,
+        GatewayCompleteResponse,
+        TestProviderResponse,
+        TaskProfile,
+        SelectionPreset,
+        ModelRecommendationRequest,
+        ModelRecommendation,
+        ModelRecommendationResponse,
+        BudgetPolicy,
+        UpsertBudgetPolicyRequest,
+        AlertEvent,
+        AiManagerConfigFile,
+        AiManagerOverview,
+        analysis_routes::AnalysisOkResponse,
+        analysis_routes::GraphSnapshotDiffRequest,
+        AnalysisStatusResponse,
+        ToolDescriptor,
+        GraphIndexMeta,
+        GraphBudgetConfig,
+        SnapshotRetentionPolicy,
+        EntityTypeOverrideEntry,
+        GraphSyncRequest,
+        GraphSyncReport,
+        GraphSnapshotEntry,
+        RecoveredGraphSnapshot,
+        GraphSnapshotDiff,
+        GraphScopeFilter,
+        GraphEvidence,
+        GraphNode,
+        GraphEdge,
+        GraphLayer,
+        WikiGraphStats,
+        WikiGraph,
+        AnalysisCell,
+        AnalysisTable,
+        EvidenceRef,
+        StructuralObservation,
+        AnalysisConclusion,
+        AnalysisVisualization,
+        AnalysisInput,
+        AnalysisStep,
+        AnalysisArtifact,
+        AnalysisSessionSummary,
+        ExecuteToolRequest,
+        ExecuteToolResponse,
+        PlannedStep,
+        RunInvestigationRequest,
+        ResearchChatRequest,
+        ResearchChatResponse,
+        ExportReportRequest,
+        ExportReportResponse,
+        ExportNotebookRequest,
+        ExportNotebookResponse,
+        NotebookInputProvenance,
+        NotebookProvenanceMetadata,
+        NotebookDriftCheckRequest,
+        NotebookInputDriftStatus,
+        NotebookDriftReport,
+        XlsxSheetInfo,
+        XlsxWorkbookInfo,
+        SaveChartToPageRequest,
+        SaveChartToPageResponse,
+        UpdateVisualizationRequest,
+        EmbeddingProviderKind,
+        EmbeddingIndexSpec,
+        EmbeddingBudgetConfig,
+        EmbeddingProviderSelection,
+        EmbeddingProviderInfo,
+        EmbeddingStatusResponse,
+        EmbeddingSyncRequest,
+        EmbeddingJobStatus,
+        GraphSemanticBridgesRequest,
+        GraphSemanticClustersRequest,
+        GraphPersonalizedPageRankRequest,
+        GraphContradictionCascadeRequest,
+        GraphKCoreRequest,
     ))
 )]
 pub struct ApiDoc;
@@ -533,6 +742,11 @@ pub fn build_router(state: AppState) -> Router {
         // Drop-in compatibility alias for legacy daemon `/search`
         .route("/search", get(search_v1))
         // Browser-facing `/api/*` compatibility router for standalone Vite SPA mode
+        .merge(ai_routes::v1_router())
+        .merge(ai_routes::spa_router())
+        .merge(analysis_routes::v1_router())
+        .merge(analysis_routes::spa_router())
+        .merge(library_routes::router())
         .merge(spa_compat::router())
         .fallback(static_spa_fallback)
         .layer(TraceLayer::new_for_http())
@@ -563,7 +777,7 @@ impl IntoResponse for ApiError {
     }
 }
 
-fn require_auth(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+pub(crate) fn require_auth(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
     let auth = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
@@ -2247,7 +2461,7 @@ mod tests {
     use tempfile::TempDir;
     use tower::ServiceExt;
 
-    fn test_app(token: Option<&str>) -> (TempDir, Router) {
+    fn test_state(token: Option<&str>) -> (TempDir, AppState) {
         let tmp = TempDir::new().unwrap();
         let data_dir = tmp.path().to_path_buf();
         let config = CoreConfig {
@@ -2270,8 +2484,18 @@ mod tests {
         let scheduler = JobScheduler::new(events.clone()).with_runner(runner.clone());
         let rss = RssManager::new(config.data_dir.clone());
         let chromium = ChromiumHostManager::from_env(&config.data_parent_dir);
+        let config = Arc::new(config);
+        let ai_manager = AiManager::new(config.clone(), db.clone(), events.clone());
+        let analysis = AnalysisOrchestrator::new(
+            config.data_dir.clone(),
+            db.clone(),
+            search.clone(),
+            events.clone(),
+        );
         let state = AppState {
-            config: Arc::new(config),
+            config,
+            ai_manager,
+            analysis,
             auth: KbAuthGate::new(),
             browser_runs: AutomationRunRegistry::new(),
             chromium,
@@ -2286,6 +2510,11 @@ mod tests {
             watcher: Arc::new(FileWatcherHandle::disabled()),
             started_at: Instant::now(),
         };
+        (tmp, state)
+    }
+
+    fn test_app(token: Option<&str>) -> (TempDir, Router) {
+        let (tmp, state) = test_state(token);
         (tmp, build_router(state))
     }
 
@@ -2303,7 +2532,7 @@ mod tests {
             &axum::body::to_bytes(res.into_body(), 1024 * 1024).await.unwrap(),
         )
         .unwrap();
-        assert_eq!(health.db_schema_version, 7);
+        assert_eq!(health.db_schema_version, 12);
 
         let db_res = app
             .clone()
@@ -2599,5 +2828,787 @@ mod tests {
         )
         .unwrap();
         assert!(opml.contains("https://example.org/new.xml"));
+    }
+
+    #[tokio::test]
+    async fn clip_endpoint_saves_articles_and_emits_tree_changed() {
+        let (tmp, state) = test_state(None);
+        let mut rx = state.events.subscribe();
+        let app = build_router(state);
+
+        // 1. Direct { file, markdown } clip (what cabinet-clipper sends)
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/clip")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "file": "Inbox/Clipper Native Test",
+                            "markdown": "---\ntitle: \"Clipper Native Test\"\nsource: \"https://example.com/article\"\ntags:\n  - clippings\n---\n# Hello\n\nClipped body."
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["path"], "Inbox/Clipper Native Test");
+        assert_eq!(body["title"], "Clipper Native Test");
+        assert_eq!(body["silent"], false);
+
+        let disk = std::fs::read_to_string(tmp.path().join("Inbox/Clipper Native Test.md")).unwrap();
+        assert!(disk.contains("source: https://example.com/article"));
+        assert!(disk.contains("Clipped body."));
+
+        // Verify tree_changed SSE event was published on agents channel
+        let mut saw_tree_changed = false;
+        while let Ok(evt) = rx.try_recv() {
+            if evt.channel == "agents" && evt.event_type == "tree_changed" {
+                saw_tree_changed = true;
+            }
+        }
+        assert!(saw_tree_changed, "expected agents/tree_changed event");
+
+        // 2. Duplicate path uniquifies to "... 1"
+        let dup_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/clip")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "file": "Inbox/Clipper Native Test",
+                            "markdown": "# Second copy"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dup_res.status(), StatusCode::OK);
+        let dup_body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(dup_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(dup_body["path"], "Inbox/Clipper Native Test 1");
+
+        // 3. cabinet://new URI with content= & silent=true
+        let uri_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/clip")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "uri": "cabinet://new?file=Clips%2FUri+Clip&content=%23+From+URI&silent=true"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(uri_res.status(), StatusCode::OK);
+        let uri_body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(uri_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(uri_body["path"], "Clips/Uri Clip");
+        assert_eq!(uri_body["silent"], true);
+
+        // 4. Rejects bad URI, empty markdown, and invalid body
+        let bad_uri = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/clip")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"uri":"obsidian://new?file=Clips/No&content=x"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_uri.status(), StatusCode::BAD_REQUEST);
+
+        let empty_md = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/clip")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"file":"Inbox/Empty","markdown":"   "}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_md.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let bad_body = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/clip")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"nope":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_body.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn conversation_endpoints_return_wrapped_meta_and_turns() {
+        let (_tmp, state) = test_state(None);
+        let app = build_router(state);
+
+        // Create a draft conversation with active browser tab context
+        let create_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/agents/conversations")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "agentSlug": "editor",
+                            "userMessage": "Summarize this article",
+                            "draftOnly": true,
+                            "browserContext": {
+                                "url": "https://example.com/article",
+                                "title": "Example Article",
+                                "text": "Key point one and key point two."
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_res.status(), StatusCode::OK);
+        let create_body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(create_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(create_body["ok"], true);
+        let conv_id = create_body["conversation"]["id"]
+            .as_str()
+            .expect("conversation.id present")
+            .to_string();
+        assert_eq!(create_body["conversation"]["agentSlug"], "editor");
+
+        // GET /api/agents/conversations/{id} must wrap `meta` + `turns` for TaskConversationPage
+        let get_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!(
+                        "/api/agents/conversations/{conv_id}?cabinetPath=.&withTurns=1"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_res.status(), StatusCode::OK);
+        let detail: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(get_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(detail["meta"]["id"], conv_id);
+        assert_eq!(detail["meta"]["agentSlug"], "editor");
+        assert!(detail["meta"]["startedAt"].is_string());
+        assert!(detail["prompt"]
+            .as_str()
+            .unwrap_or("")
+            .contains("<active_browser_tab url=\"https://example.com/article\""));
+        assert!(detail["turns"].as_array().map(|a| !a.is_empty()).unwrap_or(false));
+
+        // PATCH /api/agents/conversations/{id} must return { ok: true, meta: { ... } }
+        let patch_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/agents/conversations/{conv_id}?cabinetPath=."))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"title":"Renamed Chat","done":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(patch_res.status(), StatusCode::OK);
+        let patch_body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(patch_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(patch_body["ok"], true);
+        assert_eq!(patch_body["meta"]["title"], "Renamed Chat");
+        assert_eq!(patch_body["meta"]["status"], "completed");
+        assert!(patch_body["meta"]["doneAt"].is_string());
+
+        // PATCH { action: "stop" } must cancel and mark conversation stopped/cancelled
+        let stop_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/agents/conversations/{conv_id}?cabinetPath=."))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"action":"stop"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stop_res.status(), StatusCode::OK);
+        let stop_body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(stop_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stop_body["ok"], true);
+        assert_eq!(stop_body["meta"]["status"], "cancelled");
+    }
+
+    #[tokio::test]
+    async fn ai_manager_v1_and_spa_routes_end_to_end() {
+        let (_tmp, app) = test_app(Some("ai-token"));
+
+        // 1. Overview (v1 + SPA)
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/ai/overview")
+                    .header("authorization", "Bearer ai-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let overview: AiManagerOverview = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), 1024 * 1024).await.unwrap(),
+        )
+        .unwrap();
+        assert!(overview.catalog_models_count >= 10);
+
+        let spa_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/ai/manager/overview")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(spa_res.status(), StatusCode::OK);
+
+        // 2. Hardware fit
+        let fit_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/ai/hardware/fit?profileId=local&contextLength=8192")
+                    .header("authorization", "Bearer ai-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fit_res.status(), StatusCode::OK);
+        let fit: HardwareFitResponse = serde_json::from_slice(
+            &axum::body::to_bytes(fit_res.into_body(), 1024 * 1024).await.unwrap(),
+        )
+        .unwrap();
+        assert!(!fit.assessments.is_empty());
+
+        // 3. Budget + usage recording + alert check
+        let budget_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/ai/budgets")
+                    .header("authorization", "Bearer ai-token")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"name":"Monthly Guard","scopeType":"global","monthlyLimitUsd":1.0,"warningPct":50,"actionOnExhausted":"warn"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(budget_res.status(), StatusCode::OK);
+
+        let usage_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/ai/usage/records")
+                    .header("authorization", "Bearer ai-token")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"providerId":"anthropic-api","modelId":"claude-sonnet-4-6","agentSlug":"writer","inputTokens":500000,"outputTokens":100000}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(usage_res.status(), StatusCode::OK);
+
+        let alerts_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/ai/alerts")
+                    .header("authorization", "Bearer ai-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(alerts_res.status(), StatusCode::OK);
+        let alerts: Vec<AlertEvent> = serde_json::from_slice(
+            &axum::body::to_bytes(alerts_res.into_body(), 1024 * 1024).await.unwrap(),
+        )
+        .unwrap();
+        assert!(!alerts.is_empty());
+
+        // 4. Intelligent recommendation
+        let rec_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/ai/recommend")
+                    .header("authorization", "Bearer ai-token")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"taskProfile":"coding_and_tools","preset":"balanced"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rec_res.status(), StatusCode::OK);
+        let rec: ModelRecommendationResponse = serde_json::from_slice(
+            &axum::body::to_bytes(rec_res.into_body(), 1024 * 1024).await.unwrap(),
+        )
+        .unwrap();
+        assert!(rec.recommended.is_some());
+    }
+
+    #[tokio::test]
+    async fn spa_export_typst_compile_handles_validation_and_pdf_generation() {
+        let (_tmp, app) = test_app(None);
+
+        let missing_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/export/typst/compile")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_res.status(), StatusCode::BAD_REQUEST);
+        let missing_body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(missing_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(missing_body["error"], "Missing code parameter");
+
+        if cabinet_core::runner::find_executable_on_path("typst").is_none() {
+            return;
+        }
+
+        let ok_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/export/typst/compile")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "code": "#set page(width: 100pt, height: 100pt)\nHello Typst"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_res.status(), StatusCode::OK);
+        assert_eq!(
+            ok_res.headers().get("content-type").and_then(|v| v.to_str().ok()),
+            Some("application/pdf")
+        );
+        assert_eq!(
+            ok_res
+                .headers()
+                .get("content-disposition")
+                .and_then(|v| v.to_str().ok()),
+            Some("inline; filename=\"document.pdf\"")
+        );
+        let pdf_bytes = axum::body::to_bytes(ok_res.into_body(), 10 * 1024 * 1024)
+            .await
+            .unwrap();
+        assert!(
+            pdf_bytes.starts_with(b"%PDF"),
+            "expected compiled PDF header, got {:?}",
+            &pdf_bytes[..pdf_bytes.len().min(16)]
+        );
+
+        let err_res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/export/typst/compile")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "code": "#let =" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(err_res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let err_body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(err_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let err_msg = err_body["error"].as_str().unwrap_or("");
+        assert!(err_msg.contains("Typst compilation failed"), "got: {err_msg}");
+        assert!(err_msg.contains("Details:"), "got: {err_msg}");
+    }
+
+    #[tokio::test]
+    async fn threejs_editor_proxy_rejects_traversal_and_never_falls_back_to_spa_index() {
+        let (_tmp, app) = test_app(None);
+
+        let traversal_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/threejs-editor/../etc/passwd")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(traversal_res.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn library_upload_and_index_epub_end_to_end() {
+        let (_tmp, app) = test_app(None);
+
+        // Build a minimal valid EPUB ZIP in memory.
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            use std::io::Write;
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("META-INF/container.xml", opts).unwrap();
+            zw.write_all(
+                br#"<container version="1.0"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#,
+            )
+            .unwrap();
+            zw.start_file("OEBPS/content.opf", opts).unwrap();
+            zw.write_all(
+                br#"<package><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:title>Enchiridion</dc:title>
+                    <dc:creator>Epictetus</dc:creator>
+                </metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+                <spine><itemref idref="c1"/></spine></package>"#,
+            )
+            .unwrap();
+            zw.start_file("OEBPS/ch1.xhtml", opts).unwrap();
+            zw.write_all(b"<html><body><p>Some things are in our control.</p></body></html>")
+                .unwrap();
+            zw.finish().unwrap();
+        }
+        let epub_bytes = cursor.into_inner();
+
+        // 1. PUT /api/upload?name=Enchiridion.epub (root cabinet upload)
+        let up_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/upload?name=Enchiridion.epub&type=application%2Fepub%2Bzip")
+                    .body(Body::from(epub_bytes))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(up_res.status(), StatusCode::OK);
+        let up_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(up_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(up_json["ok"], true);
+        let uploaded_path = up_json["path"].as_str().unwrap();
+        assert_eq!(uploaded_path, "Enchiridion.epub");
+
+        // 2. POST /api/library/index
+        let idx_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/library/index")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "path": uploaded_path }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(idx_res.status(), StatusCode::OK);
+
+        // 3. GET /api/library (root cabinet) -> returns Enchiridion
+        let list_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/library?sync=1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_res.status(), StatusCode::OK);
+        let list_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(list_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let items = list_json["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["title"], "Enchiridion");
+        assert_eq!(items[0]["author"], "Epictetus");
+        assert_eq!(items[0]["kind"], "epub");
+        let item_id = items[0]["id"].as_str().unwrap().to_string();
+
+        // 4. PATCH /api/pages/Enchiridion.epub { toParent: "Books" } -> moves file + preserves Library ID
+        let move_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/api/pages/Enchiridion.epub")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "toParent": "Books" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(move_res.status(), StatusCode::OK);
+        let move_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(move_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(move_json["newPath"], "Books/Enchiridion.epub");
+
+        // Verify Library preserved the same item ID at the new path
+        let list2_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/library?sync=1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list2_res.status(), StatusCode::OK);
+        let list2_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(list2_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let items2 = list2_json["items"].as_array().unwrap();
+        assert_eq!(items2.len(), 1);
+        assert_eq!(items2[0]["id"], item_id);
+        assert_eq!(items2[0]["virtualPath"], "Books/Enchiridion.epub");
+
+        // 5. GET /api/ebooks/prefetch?path=Books/Enchiridion.epub
+        let pre_res = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/ebooks/prefetch?path=Books%2FEnchiridion.epub")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pre_res.status(), StatusCode::OK);
+        let pre_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(pre_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(pre_json["opf_path"], "OEBPS/content.opf");
+    }
+
+    #[tokio::test]
+    async fn analysis_v1_routes_execute_tools_and_persist_sessions() {
+        let (tmp, app) = test_app(None);
+        std::fs::create_dir_all(tmp.path().join("datasets")).unwrap();
+        std::fs::write(
+            tmp.path().join("datasets/sales.csv"),
+            "region,revenue\nEU,120.5\nUS,240.0\nEU,79.5\n",
+        )
+        .unwrap();
+
+        // 1. GET /v1/analysis/status
+        let status_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/analysis/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status_res.status(), StatusCode::OK);
+        let status_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(status_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(status_json["tabularEngine"], "polars");
+        assert_eq!(status_json["defaultGraphEngine"], "petgraph");
+        assert!(status_json["toolCount"].as_u64().unwrap() >= 14);
+
+        // 2. GET /v1/analysis/tools
+        let tools_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/analysis/tools")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tools_res.status(), StatusCode::OK);
+
+        // 3. POST /v1/analysis/investigations (Polars groupBy aggregation)
+        let inv_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/analysis/investigations")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "title": "Revenue by region",
+                            "roomPath": "",
+                            "steps": [{
+                                "id": "by_region",
+                                "tool": "tabular_query",
+                                "params": {
+                                    "source": { "path": "datasets/sales.csv" },
+                                    "groupBy": ["region"],
+                                    "aggregates": [{ "op": "sum", "column": "revenue", "as": "total_revenue" }],
+                                    "sort": [{ "column": "total_revenue", "direction": "desc" }]
+                                }
+                            }]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(inv_res.status(), StatusCode::OK);
+        let inv_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(inv_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let session_id = inv_json["id"].as_str().unwrap().to_string();
+        assert_eq!(inv_json["steps"][0]["table"]["totalRows"], 2);
+
+        // 4. GET /v1/analysis/sessions/{id}
+        let get_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/v1/analysis/sessions/{session_id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_res.status(), StatusCode::OK);
+
+        // 5. OpenAPI spec contains /v1/analysis/investigations
+        let spec: serde_json::Value = serde_json::from_str(&openapi_json_pretty()).unwrap();
+        assert!(spec["paths"]["/v1/analysis/investigations"].is_object());
     }
 }

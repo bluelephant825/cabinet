@@ -1748,7 +1748,7 @@
     },
     "tabs": {
       "profile": "Profile",
-      "providers": "AI Providers",
+      "providers": "AI Manager",
       "skills": "Skills",
       "storage": "Storage",
       "integrations": "Integrations",
@@ -1796,7 +1796,7 @@
       "checking": "Checking for Cabinet updates…"
     },
     "providers": {
-      "title": "Agent Providers",
+      "title": "AI Manager",
       "defaultModel": "Default Model",
       "setupGuide": "Setup guide",
       "troubleshoot": "Troubleshoot AI providers",

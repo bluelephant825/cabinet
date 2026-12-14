@@ -400,6 +400,9 @@ export function RecentTasks({
                           task.cabinetPath
                         );
                         focusPath(treePath);
+                        if (useAppStore.getState().appMode === "browse") {
+                          useAppStore.getState().setAppMode("edit");
+                        }
                         setSection({
                           type: "page",
                           cabinetPath: task.cabinetPath,

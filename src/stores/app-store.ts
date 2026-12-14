@@ -23,6 +23,7 @@ export type SectionType =
   | "registry"
   | "integrations"
   | "rss"
+  | "library"
   | "help";
 
 const CABINET_VISIBILITY_STORAGE_KEY = "cabinet.visibility.modes";
@@ -50,13 +51,19 @@ function loadTerminalPosition(): "bottom" | "right" {
   return "bottom";
 }
 
-export type SidebarDrawer = "data" | "agents" | "tasks";
+export type SidebarDrawer = "data" | "agents" | "tasks" | "tabs" | "bookmarks";
 
 function loadSidebarDrawer(): SidebarDrawer {
   if (typeof window === "undefined") return "data";
   try {
     const stored = window.localStorage.getItem(SIDEBAR_DRAWER_STORAGE_KEY);
-    if (stored === "data" || stored === "agents" || stored === "tasks") {
+    if (
+      stored === "data" ||
+      stored === "agents" ||
+      stored === "tasks" ||
+      stored === "tabs" ||
+      stored === "bookmarks"
+    ) {
       return stored;
     }
   } catch {
@@ -74,6 +81,8 @@ export interface SelectedSection {
   taskId?: string; // task id when type === "task"
   /** Sub-tab key when type === "agents" (e.g. "routines", "heartbeats"). */
   agentsTab?: "agents" | "routines" | "heartbeats" | "schedule" | "channels";
+  /** Sub-view when type === "library". */
+  libraryTab?: "library" | "shelves" | "workbench" | "discover";
   /**
    * The integration card actually clicked, when it differs from `slug` (the
    * suite it connects through). E.g. clicking "Microsoft Teams" sets
@@ -90,11 +99,18 @@ export interface SelectedSection {
  */
 export type TaskPanelMode = "conversation" | "compose";
 
+export interface TaskPanelBrowserTabContext {
+  tabId: string;
+  url: string;
+  title: string;
+}
+
 export interface TaskPanelComposeContext {
   pinnedPagePath?: string | null;
   pinnedPagePaths?: string[];
   defaultAgentSlug?: string;
-  source?: "editor" | "agent";
+  source?: "editor" | "agent" | "browser";
+  browserTab?: TaskPanelBrowserTabContext | null;
   greeting?: string;
 }
 
@@ -159,6 +175,8 @@ interface AppState {
   browseUrl: string | null;
   browseNavigationVersion: number;
   browseNavigationRequest: { version: number; url: string } | null;
+  pendingEpubCfi: string | null;
+  setPendingEpubCfi: (cfi: string | null) => void;
   completeBrowseNavigation: (version: number) => void;
   syncBrowseUrl: (url: string) => void;
   setAppMode: (mode: "edit" | "browse" | "canvas", url?: string | null) => void;
@@ -286,6 +304,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   browseUrl: null,
   browseNavigationVersion: 0,
   browseNavigationRequest: null,
+  pendingEpubCfi: null,
+  setPendingEpubCfi: (cfi) => set({ pendingEpubCfi: cfi }),
   completeBrowseNavigation: (version) => set((state) => state.browseNavigationRequest?.version === version ? { browseNavigationRequest: null } : {}),
   syncBrowseUrl: (url) => set((state) => state.browseNavigationRequest ? {} : { browseUrl: url }),
   setAppMode: (mode, url) =>

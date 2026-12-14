@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+base64 = "0.22"
 chrono = { workspace = true }
 notify = { workspace = true }
 notify-debouncer-mini = { workspace = true }
@@ -21,6 +22,9 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 utoipa = { workspace = true }
 uuid = { workspace = true }
+zip = { workspace = true }
+quick-xml = { workspace = true }
+image = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

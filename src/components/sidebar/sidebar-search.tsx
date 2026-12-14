@@ -122,6 +122,17 @@ export function SidebarSearch({ children }: { children: ReactNode }) {
       // the Cmd+K palette path relies on.
       focusPath(hit.path);
       void loadPage(hit.path);
+      const appState = useAppStore.getState();
+      if (appState.appMode === "browse") {
+        appState.setAppMode("edit");
+      }
+      if (appState.section.type !== "page") {
+        appState.setSection(
+          appState.section.cabinetPath
+            ? { type: "page", cabinetPath: appState.section.cabinetPath }
+            : { type: "page" }
+        );
+      }
       clear();
       inputRef.current?.blur();
     },

@@ -400,6 +400,15 @@ async function applyCleanRoute(route: CleanRoute): Promise<void> {
       selectPage(null);
       clear();
       return;
+    case "library":
+      setSection({
+        type: "library",
+        cabinetPath: route.cabinetPath,
+        libraryTab: route.libraryTab,
+      });
+      selectPage(null);
+      clear();
+      return;
     case "agents":
       setSection({ type: "agents", cabinetPath: route.cabinetPath, agentsTab: route.agentsTab });
       return scopeTo(route.cabinetPath);

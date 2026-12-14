@@ -36,6 +36,14 @@ const PptxViewer = dynamic(
   () => import("@/components/editor/office/pptx-viewer").then((m) => m.PptxViewer),
   { ssr: false }
 );
+const EpubViewer = dynamic(
+  () => import("@/components/editor/epub-viewer").then((m) => m.EpubViewer),
+  { ssr: false }
+);
+const LibraryView = dynamic(
+  () => import("@/components/library/library-view").then((m) => m.LibraryView),
+  { ssr: false }
+);
 const Model3dViewer = dynamic(
   () => import("@/components/editor/model3d-viewer").then((m) => m.Model3dViewer),
 );
@@ -54,6 +62,7 @@ import { HomeScreen } from "@/components/home/home-screen";
 import type { ConversationMeta } from "@/types/conversations";
 import { TerminalTabs } from "@/components/terminal/terminal-tabs";
 import { TaskDetailPanel } from "@/components/tasks/task-detail-panel";
+import { ResearchAnalysisDrawer } from "@/components/analysis/research-analysis-drawer";
 import { TaskRail } from "@/components/tasks/rail/task-rail";
 import { TaskRailProvider } from "@/components/tasks/rail/task-rail-context";
 import { SearchPalette } from "@/components/search/search-palette";
@@ -62,6 +71,7 @@ import { KeyboardShortcutsModal } from "@/components/help/keyboard-shortcuts-mod
 import { WhatsNewCard } from "@/components/help/whats-new-card";
 import { NarrowViewportHint } from "@/components/layout/narrow-viewport-hint";
 import { ConfirmDialogHost } from "@/components/ui/confirm-dialog-host";
+import { openReadingFileInCabinet } from "@/lib/library/cabinet-reader-adapters";
 import { useGlobalHotkeys } from "@/hooks/use-global-hotkeys";
 import { dedupFetch } from "@/lib/api/dedup-fetch";
 import { subscribeConversationEvents } from "@/lib/agents/conversation-events-client";
@@ -480,10 +490,36 @@ export function AppShell() {
     return () => window.clearTimeout(id);
   }, [selectedPath, section.cabinetPath]);
 
-  // Browse mode only makes sense over a page/cabinet/home/settings surface;
-  // leaving those sections (help, etc.) drops back to the editor.
+  // Canvas mode only makes sense over a page/cabinet/home/settings surface;
+  // Browse mode is available from any section (so Tabs/Bookmarks work even
+  // when the user was previously viewing Tasks, Team, Help, etc.).
+  // If the user navigates to a different non-browse section while in browse
+  // mode (e.g. clicking Help or Integrations), drop back to edit mode.
+  const prevSectionTypeRef = useRef(section.type);
   useEffect(() => {
-    if (section.type !== "page" && section.type !== "cabinet" && section.type !== "home" && section.type !== "settings" && !(section.type === "rss" && appMode === "browse") && appMode !== "edit") {
+    const prevType = prevSectionTypeRef.current;
+    prevSectionTypeRef.current = section.type;
+    if (
+      appMode === "canvas" &&
+      section.type !== "page" &&
+      section.type !== "cabinet" &&
+      section.type !== "home" &&
+      section.type !== "settings"
+    ) {
+      setAppMode("edit");
+      return;
+    }
+    if (
+      appMode === "browse" &&
+      prevType !== section.type &&
+      (section.type === "help" ||
+        section.type === "integrations" ||
+        section.type === "registry" ||
+        section.type === "tasks" ||
+        section.type === "task" ||
+        section.type === "agents" ||
+        section.type === "agent")
+    ) {
       setAppMode("edit");
     }
   }, [section.type, appMode, setAppMode]);
@@ -767,12 +803,14 @@ export function AppShell() {
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent).detail as
-        | { pagePath?: string; fileName?: string }
+        | { pagePath?: string; fileName?: string; initialPrompt?: string }
         | undefined;
       const fileName = detail?.fileName || "this file";
-      const greeting = userFirstName
-        ? `Hi ${userFirstName}, what would you like to do in ${fileName}?`
-        : `What would you like to do in ${fileName}?`;
+      const greeting =
+        detail?.initialPrompt ||
+        (userFirstName
+          ? `Hi ${userFirstName}, what would you like to do in ${fileName}?`
+          : `What would you like to do in ${fileName}?`);
       useAppStore.getState().openTaskPanelCompose({
         source: "editor",
         pinnedPagePath: detail?.pagePath ?? null,
@@ -781,7 +819,40 @@ export function AppShell() {
       });
     };
     window.addEventListener("cabinet:open-editor-chat", handler);
-    return () => window.removeEventListener("cabinet:open-editor-chat", handler);
+
+    // Intercept `cabinet-read://<virtual-path>#<cfi>` links inside Markdown notes
+    // so clicking any exported highlight link opens the exact EPUB passage.
+    const handleReadingLink = (e: MouseEvent) => {
+      const anchor = (e.target as Element | null)?.closest?.("a[href^='cabinet-read://']");
+      if (!anchor) return;
+      const href = anchor.getAttribute("href") || "";
+      if (!href.startsWith("cabinet-read://")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rest = href.slice("cabinet-read://".length);
+      const hashIdx = rest.indexOf("#");
+      const rawPath = hashIdx === -1 ? rest : rest.slice(0, hashIdx);
+      const cfi = hashIdx === -1 ? undefined : decodeURIComponent(rest.slice(hashIdx + 1));
+      const vpath = rawPath
+        .split("/")
+        .map((seg) => {
+          try {
+            return decodeURIComponent(seg);
+          } catch {
+            return seg;
+          }
+        })
+        .join("/");
+      if (vpath) {
+        openReadingFileInCabinet(vpath, cfi);
+      }
+    };
+    document.addEventListener("click", handleReadingLink, true);
+
+    return () => {
+      window.removeEventListener("cabinet:open-editor-chat", handler);
+      document.removeEventListener("click", handleReadingLink, true);
+    };
   }, [userFirstName]);
 
   const handleWizardComplete = useCallback(() => {
@@ -847,6 +918,7 @@ export function AppShell() {
         const lower = selectedPath.toLowerCase();
         if (lower.endsWith(".csv")) return "csv";
         if (lower.endsWith(".pdf")) return "pdf";
+        if (lower.endsWith(".epub")) return "epub";
         if (lower.endsWith(".docx")) return "docx";
         if (lower.endsWith(".xlsx") || lower.endsWith(".xlsm")) return "xlsx";
         if (lower.endsWith(".pptx")) return "pptx";
@@ -892,6 +964,7 @@ export function AppShell() {
   const isDocx = nodeType === "docx";
   const isXlsx = nodeType === "xlsx";
   const isPptx = nodeType === "pptx";
+  const isEpub = nodeType === "epub";
   const isModel3d = nodeType === "model3d";
   const isUnknown = nodeType === "unknown";
   const googleFrontmatter = selectedNode?.frontmatter?.google;
@@ -1003,14 +1076,7 @@ export function AppShell() {
 
   // Determine what to render in the main area
   const renderContent = () => {
-    // System sections (non-page views)
-    if (section.type === "home" && appMode === "browse") return <BrowserView />;
-    if (section.type === "home" && appMode === "canvas") return <CanvasView />;
-    if (section.type === "home") return <HomeScreen />;
-    if (section.type === "registry") return <RegistryBrowser />;
-    if (section.type === "settings" && appMode === "browse") return <BrowserView />;
-    if (section.type === "settings" && appMode === "canvas") return <CanvasView />;
-    if (section.type === "settings") return <SettingsPage />;
+    // Keep RssReader mounted while browsing an RSS link so returning preserves scroll.
     if (section.type === "rss") {
       return (
         <div className="flex flex-1 min-h-0 flex-col">
@@ -1019,11 +1085,24 @@ export function AppShell() {
         </div>
       );
     }
+    if (section.type === "library") {
+      return (
+        <div className="flex flex-1 min-h-0 flex-col">
+          <div className={appMode === "browse" ? "hidden" : "contents"}><LibraryView /></div>
+          {appMode === "browse" && <BrowserView onReturnToSource={() => setAppMode("edit")} />}
+        </div>
+      );
+    }
+    if (appMode === "browse") return <BrowserView />;
+
+    // System sections (non-page views)
+    if (section.type === "home" && appMode === "canvas") return <CanvasView />;
+    if (section.type === "home") return <HomeScreen />;
+    if (section.type === "registry") return <RegistryBrowser />;
+    if (section.type === "settings" && appMode === "canvas") return <CanvasView />;
+    if (section.type === "settings") return <SettingsPage />;
     if (section.type === "integrations") return <IntegrationsHubPage />;
     if (section.type === "help") return <HelpPage />;
-    if ((section.type === "cabinet" || section.type === "page") && appMode === "browse") {
-      return <BrowserView />;
-    }
     if ((section.type === "cabinet" || section.type === "page") && appMode === "canvas") {
       return <CanvasView />;
     }
@@ -1253,6 +1332,12 @@ export function AppShell() {
       return <PptxViewer path={p} title={t} />;
     }
 
+    if (isEpub && (selectedNode || selectedPath)) {
+      const p = selectedNode?.path || selectedPath!;
+      const t = selectedNode?.frontmatter?.title || selectedNode?.name || p.split("/").pop() || "Ebook";
+      return <EpubViewer key={p} path={p} title={t} />;
+    }
+
     // Google-linked markdown page: frontmatter.google.url flips the page to the
     // Google viewer in place of the normal editor.
     if (googleFrontmatter?.url && selectedNode) {
@@ -1307,7 +1392,7 @@ export function AppShell() {
     !driveLoading &&
     !isApp && !isCsv && !isPdf && !isWebsite && !isNotebook && !isCode &&
     !isImage && !isVideo && !isAudio && !isMermaid && !isLatex && !isDocx &&
-    !isXlsx && !isPptx && !isModel3d && !isUnknown && !googleFrontmatter?.url;
+    !isXlsx && !isPptx && !isEpub && !isModel3d && !isUnknown && !googleFrontmatter?.url;
 
   // Viewers migrated to ViewerLayout put their toolbar on the desk and wrap
   // only their body in a ContentSheet — so they, like the editor, opt out of
@@ -1315,22 +1400,24 @@ export function AppShell() {
   const isSelfSheetedViewer =
     isCsv || isCode || isImage || isMermaid ||
     isPdf || isVideo || isAudio || isUnknown || isLatex || isWikiGraph ||
-    isWebsite || isApp || isDocx || isXlsx || isPptx || isNotebook ||
+    isWebsite || isApp || isDocx || isXlsx || isPptx || isEpub || isNotebook ||
     isModel3d || !!googleFrontmatter?.url;
 
   // Views that place their controls on the desk and their body in a
   // ContentSheet manage their own layout — skip the app-shell sheet wrapper.
+  // In browse mode (except RSS which wraps its own BrowserView), hand off to
+  // the standard app-shell ContentSheet so the browser frame is consistent.
   const bareLayout =
-    isDefaultEditor ||
-    isSelfSheetedViewer ||
-    section.type === "tasks" ||
     section.type === "rss" ||
-    section.type === "agents" ||
-    (section.type === "settings" && appMode === "edit") ||
-    // The room/cabinet dashboard puts its header on the desk and wraps its body
-    // in a ContentSheet, like agents/tasks — but only in edit mode; browse mode
-    // hands off to BrowserView, which still wants the app-shell sheet.
-    ((section.type === "home" || section.type === "cabinet") && appMode !== "browse");
+    section.type === "library" ||
+    (appMode !== "browse" &&
+      (isDefaultEditor ||
+        isSelfSheetedViewer ||
+        section.type === "tasks" ||
+        section.type === "agents" ||
+        (section.type === "settings" && appMode === "edit") ||
+        section.type === "home" ||
+        section.type === "cabinet"));
 
   return (
     <TaskRailProvider>
@@ -1418,6 +1505,7 @@ export function AppShell() {
         </div>
       )}
       <TaskDetailPanel />
+      <ResearchAnalysisDrawer />
       <SearchPalette />
       <FileHistoryPanel />
       <KeyboardShortcutsModal />

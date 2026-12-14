@@ -215,7 +215,7 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
       assert.equal(health.status, "ok");
       assert.equal(health.indexReady, true);
       assert.equal(health.indexedPages, 4);
-      assert.equal(health.dbSchemaVersion, 7);
+      assert.equal(health.dbSchemaVersion, 9);
       assert.equal(health.watcher.active, true);
       if (process.platform === "darwin") {
         assert.equal(health.watcher.backend, "fsevents");
@@ -228,8 +228,8 @@ describe("Rust core (cabinetd) OpenAPI-first integration", () => {
       assert.ok(sysInfo.os.length > 0);
 
       const dbStatus = await client.dbStatus();
-      assert.equal(dbStatus.schemaVersion, 7);
-      assert.deepEqual(dbStatus.appliedVersions, [1, 2, 3, 4, 5, 6, 7]);
+      assert.equal(dbStatus.schemaVersion, 9);
+      assert.deepEqual(dbStatus.appliedVersions, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
       assert.equal(dbStatus.journalMode.toLowerCase(), "wal");
       assert.ok(dbStatus.tableCount >= 6);
 
