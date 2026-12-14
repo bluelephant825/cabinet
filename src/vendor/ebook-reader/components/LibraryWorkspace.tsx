@@ -40,6 +40,10 @@ import type {
   VocabularyRecord,
 } from "../types";
 import { resolveHighlightAccent } from "../foliate/styles";
+import {
+  createLibraryLoadCoordinator,
+  type LibrarySyncIssue,
+} from "../library-loader";
 
 export type LibrarySubView = "library" | "shelves" | "workbench" | "discover";
 type WorkbenchTab = "highlights" | "notes" | "vocabulary" | "bookmarks";
@@ -126,9 +130,23 @@ export function LibraryWorkspace({
   const [annotations, setAnnotations] = useState<ReadingAnnotation[]>([]);
   const [words, setWords] = useState<VocabularyRecord[]>([]);
   const [loading, setLoading] = useState(true);
-  const [syncIssue, setSyncIssue] = useState<"incomplete" | "failed" | null>(null);
-  const loadGeneration = useRef(0);
-  const invalidateLoads = useCallback(() => { loadGeneration.current++; }, []);
+  const [syncIssue, setSyncIssue] = useState<LibrarySyncIssue>(null);
+  const coordinator = useMemo(
+    () =>
+      createLibraryLoadCoordinator(adapter, {
+        onItems: (nextItems, nextShelves) => {
+          setItems(nextItems);
+          setShelves(nextShelves);
+        },
+        onSyncIssue: setSyncIssue,
+        onLoadingChange: setLoading,
+        onWorkbenchData: (nextAnns, nextWords) => {
+          setAnnotations(nextAnns);
+          setWords(nextWords);
+        },
+      }),
+    [adapter]
+  );
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -290,34 +308,30 @@ export function LibraryWorkspace({
 
   const loadAll = useCallback(
     async (sync = false) => {
-      const generation = ++loadGeneration.current;
-      setLoading(true);
-      try {
-        const [{ items: nextItems, shelves: nextShelves, sync: outcome }, nextAnns, nextWords] =
-          await Promise.all([
-            adapter.listLibrary({ room: roomPath, sync }),
-            adapter.listAnnotations({ room: roomPath }),
-            adapter.listVocabulary(roomPath),
-          ]);
-        if (loadGeneration.current !== generation) return;
-        setSyncIssue(outcome?.complete === false ? "incomplete" : null);
-        setItems(nextItems);
-        setShelves(nextShelves);
-        setAnnotations(nextAnns);
-        setWords(nextWords);
-      } catch {
-        if (loadGeneration.current === generation) setSyncIssue("failed");
-      } finally {
-        if (loadGeneration.current === generation) setLoading(false);
+      await coordinator.loadLibrary(roomPath, { forceSyncOnly: sync });
+      if (subView === "workbench") {
+        await coordinator.loadWorkbench(roomPath, true);
       }
     },
-    [adapter, roomPath]
+    [coordinator, roomPath, subView]
   );
 
+  // Cached-first mount (`sync=0`) followed by one background sync (`sync=1`) per room.
   useEffect(() => {
-    void loadAll(true);
-    return invalidateLoads;
-  }, [loadAll, invalidateLoads]);
+    setItems([]);
+    setShelves([]);
+    setAnnotations([]);
+    setWords([]);
+    setSyncIssue(null);
+    void coordinator.loadLibrary(roomPath);
+    return () => coordinator.invalidate();
+  }, [coordinator, roomPath]);
+
+  // Defer Workbench (annotations + vocabulary) fetches until the Workbench tab is opened.
+  useEffect(() => {
+    if (subView !== "workbench") return;
+    void coordinator.loadWorkbench(roomPath);
+  }, [coordinator, roomPath, subView]);
 
   const handleFilesSelected = useCallback(
     async (files: FileList | File[]) => {

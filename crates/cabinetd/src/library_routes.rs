@@ -1,5 +1,7 @@
 //! Browser-facing `/api/library/*` and `/api/ebooks/*` HTTP routes for `cabinetd`.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::{Mutex, OnceLock};
 
@@ -11,18 +13,20 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, json};
+use tokio::sync::broadcast;
 
+use cabinet_core::db::CabinetDb;
 use cabinet_core::epub::{prefetch_epub_zip, read_epub_entry_bytes, search_epub_content};
 use cabinet_core::error::CoreError;
 use cabinet_core::library::{
-    CreateVocabularyRequest, LibraryListQuery, SaveRssArticleRequest, UpdateLibraryItemPatch,
-    UpsertAnnotationRequest, UpsertProgressRequest, convert_epub_to_markdown_file, create_shelf,
-    create_vocabulary, delete_annotation, delete_shelf, delete_vocabulary, get_library_item,
-    get_locations_blob, get_saved_rss_article, index_file_item, list_annotations,
-    list_library_items, list_shelves, list_vocabulary, lookup_dictionary_word, read_cached_cover,
-    rename_shelf, save_rss_article_to_library, set_locations_blob, set_shelf_membership,
-    sync_annotations_to_markdown, sync_room_library, update_library_item, upsert_annotation,
-    upsert_reading_progress,
+    CreateVocabularyRequest, LibraryListQuery, LibraryScanOutcome, SaveRssArticleRequest,
+    UpdateLibraryItemPatch, UpsertAnnotationRequest, UpsertProgressRequest,
+    convert_epub_to_markdown_file, create_shelf, create_vocabulary, delete_annotation,
+    delete_shelf, delete_vocabulary, get_library_item, get_locations_blob, get_saved_rss_article,
+    index_file_item, list_annotations, list_library_items, list_shelves, list_vocabulary,
+    lookup_dictionary_word, read_cached_cover, rename_shelf, save_rss_article_to_library,
+    set_locations_blob, set_shelf_membership, sync_annotations_to_markdown, sync_room_library,
+    update_library_item, upsert_annotation, upsert_reading_progress,
 };
 use cabinet_core::opds::{
     add_opds_catalog, delete_opds_catalog, download_opds_epub_to_room, fetch_opds_feed,
@@ -31,6 +35,80 @@ use cabinet_core::opds::{
 use cabinet_core::path_policy::resolve_content_path;
 
 static NATIVE_TTS_CHILD: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
+
+type InFlightScanSender = broadcast::Sender<Result<LibraryScanOutcome, String>>;
+static IN_FLIGHT_LIBRARY_SCANS: OnceLock<tokio::sync::Mutex<HashMap<String, InFlightScanSender>>> =
+    OnceLock::new();
+
+fn in_flight_scans() -> &'static tokio::sync::Mutex<HashMap<String, InFlightScanSender>> {
+    IN_FLIGHT_LIBRARY_SCANS.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
+}
+
+fn scan_coalesce_key(data_dir: &std::path::Path, room: Option<&str>) -> String {
+    let norm_room = room
+        .map(str::trim)
+        .filter(|r| !r.is_empty() && *r != "." && *r != "__root__")
+        .unwrap_or("");
+    format!("{}::{}", data_dir.display(), norm_room)
+}
+
+/// Coalesces concurrent room library scans so multiple simultaneous opens of
+/// the same room share a single disk walk instead of duplicating work.
+async fn run_coalesced_room_sync(
+    data_dir: PathBuf,
+    db: CabinetDb,
+    room: Option<String>,
+) -> Result<LibraryScanOutcome, ApiError> {
+    let key = scan_coalesce_key(&data_dir, room.as_deref());
+    let mut existing_rx = None;
+    let tx = {
+        let mut map = in_flight_scans().lock().await;
+        if let Some(sender) = map.get(&key) {
+            existing_rx = Some(sender.subscribe());
+            None
+        } else {
+            let (sender, _) = broadcast::channel(1);
+            map.insert(key.clone(), sender.clone());
+            Some(sender)
+        }
+    };
+
+    if let Some(mut rx) = existing_rx {
+        return match rx.recv().await {
+            Ok(Ok(outcome)) => Ok(outcome),
+            Ok(Err(msg)) => Err(CoreError::Internal(msg).into()),
+            Err(_) => Err(CoreError::Internal("shared library scan cancelled".into()).into()),
+        };
+    }
+
+    let sender = tx.expect("sender created for leader scan");
+    let room_clone = room.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        sync_room_library(&data_dir, &db, room_clone.as_deref())
+    })
+    .await;
+
+    {
+        let mut map = in_flight_scans().lock().await;
+        map.remove(&key);
+    }
+
+    match res {
+        Ok(Ok(outcome)) => {
+            let _ = sender.send(Ok(outcome.clone()));
+            Ok(outcome)
+        }
+        Ok(Err(err)) => {
+            let _ = sender.send(Err(err.to_string()));
+            Err(err.into())
+        }
+        Err(join_err) => {
+            let msg = format!("library scan worker failed: {join_err}");
+            let _ = sender.send(Err(msg.clone()));
+            Err(CoreError::Internal(msg).into())
+        }
+    }
+}
 
 fn native_tts_slot() -> &'static Mutex<Option<Child>> {
     NATIVE_TTS_CHILD.get_or_init(|| Mutex::new(None))
@@ -145,9 +223,7 @@ async fn api_library_list(
     let db = state.db.clone();
     let room_for_sync = params.room.clone();
     let sync = if should_sync {
-        Some(tokio::task::spawn_blocking(move || {
-            sync_room_library(&data_dir, &db, room_for_sync.as_deref())
-        }).await.map_err(|error| CoreError::Internal(error.to_string()))??)
+        Some(run_coalesced_room_sync(data_dir, db, room_for_sync).await?)
     } else {
         None
     };
@@ -165,8 +241,15 @@ async fn api_library_list(
         shelf_id: params.shelf_id,
         q: params.q,
     };
-    let items = list_library_items(&state.db, &query)?;
-    let shelves = list_shelves(&state.db, params.room.as_deref())?;
+    let db_read = state.db.clone();
+    let room_read = params.room.clone();
+    let (items, shelves) = tokio::task::spawn_blocking(move || {
+        let items = list_library_items(&db_read, &query)?;
+        let shelves = list_shelves(&db_read, room_read.as_deref())?;
+        Ok::<_, CoreError>((items, shelves))
+    })
+    .await
+    .map_err(|e| CoreError::Internal(e.to_string()))??;
     Ok(Json(json!({ "items": items, "shelves": shelves, "sync": sync })))
 }
 
@@ -192,11 +275,7 @@ async fn api_library_index(
         return Ok(Json(json!({ "item": item })));
     }
     let room = body.room;
-    let indexed = tokio::task::spawn_blocking(move || {
-        sync_room_library(&data_dir, &db, room.as_deref())
-    })
-    .await
-    .map_err(|e| CoreError::Internal(e.to_string()))??;
+    let indexed = run_coalesced_room_sync(data_dir, db, room).await?;
     Ok(Json(json!({ "indexed": indexed.indexed, "sync": indexed })))
 }
 

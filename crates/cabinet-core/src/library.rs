@@ -584,51 +584,68 @@ fn hydrate_items(db: &CabinetDb, rows: Vec<RawItemRow>) -> CoreResult<Vec<Librar
     if rows.is_empty() {
         return Ok(Vec::new());
     }
+    const CHUNK_SIZE: usize = 500;
     db.with_conn(|conn| {
         let mut progress_map: HashMap<String, ReadingProgressDto> = HashMap::new();
-        {
-            let mut stmt = conn.prepare(
-                "SELECT item_id, cfi, fraction, chapter_href, chapter_title, current_page, total_pages, updated_at
-                 FROM reading_progress",
-            )?;
-            let mapped = stmt.query_map([], |row| {
-                Ok(ReadingProgressDto {
-                    item_id: row.get(0)?,
-                    cfi: row.get(1)?,
-                    fraction: row.get(2)?,
-                    chapter_href: row.get(3)?,
-                    chapter_title: row.get(4)?,
-                    current_page: row.get(5)?,
-                    total_pages: row.get(6)?,
-                    updated_at: row.get(7)?,
-                })
-            })?;
-            for p in mapped.flatten() {
-                progress_map.insert(p.item_id.clone(), p);
-            }
-        }
-
         let mut shelves_map: HashMap<String, Vec<String>> = HashMap::new();
-        {
-            let mut stmt = conn.prepare("SELECT item_id, shelf_id FROM library_shelf_items")?;
-            let mapped = stmt.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?;
-            for (item_id, shelf_id) in mapped.flatten() {
-                shelves_map.entry(item_id).or_default().push(shelf_id);
-            }
-        }
-
         let mut ann_counts: HashMap<String, i64> = HashMap::new();
-        {
-            let mut stmt = conn.prepare(
-                "SELECT item_id, COUNT(*) FROM reading_annotations GROUP BY item_id",
-            )?;
-            let mapped = stmt.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })?;
-            for (item_id, cnt) in mapped.flatten() {
-                ann_counts.insert(item_id, cnt);
+
+        for chunk in rows.chunks(CHUNK_SIZE) {
+            let placeholders = (1..=chunk.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let id_params: Vec<&dyn rusqlite::ToSql> =
+                chunk.iter().map(|r| &r.id as &dyn rusqlite::ToSql).collect();
+
+            {
+                let sql = format!(
+                    "SELECT item_id, cfi, fraction, chapter_href, chapter_title, current_page, total_pages, updated_at
+                     FROM reading_progress
+                     WHERE item_id IN ({placeholders})"
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let mapped = stmt.query_map(id_params.as_slice(), |row| {
+                    Ok(ReadingProgressDto {
+                        item_id: row.get(0)?,
+                        cfi: row.get(1)?,
+                        fraction: row.get(2)?,
+                        chapter_href: row.get(3)?,
+                        chapter_title: row.get(4)?,
+                        current_page: row.get(5)?,
+                        total_pages: row.get(6)?,
+                        updated_at: row.get(7)?,
+                    })
+                })?;
+                for p in mapped.flatten() {
+                    progress_map.insert(p.item_id.clone(), p);
+                }
+            }
+
+            {
+                let sql = format!(
+                    "SELECT item_id, shelf_id FROM library_shelf_items WHERE item_id IN ({placeholders})"
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let mapped = stmt.query_map(id_params.as_slice(), |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
+                for (item_id, shelf_id) in mapped.flatten() {
+                    shelves_map.entry(item_id).or_default().push(shelf_id);
+                }
+            }
+
+            {
+                let sql = format!(
+                    "SELECT item_id, COUNT(*) FROM reading_annotations WHERE item_id IN ({placeholders}) GROUP BY item_id"
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let mapped = stmt.query_map(id_params.as_slice(), |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?;
+                for (item_id, cnt) in mapped.flatten() {
+                    ann_counts.insert(item_id, cnt);
+                }
             }
         }
 
@@ -2439,5 +2456,91 @@ mod tests {
         assert_eq!(ch_count, 1);
         let md_body = fs::read_to_string(dir.path().join("study/books/seneca.md")).unwrap();
         assert!(md_body.contains("Own your time."));
+    }
+
+    #[test]
+    fn hydrate_items_scopes_queries_to_returned_ids_across_chunks() {
+        let dir = TempDir::new().unwrap();
+        let db = CabinetDb::open(dir.path()).unwrap();
+        let now = Utc::now().to_rfc3339();
+        let shelf = create_shelf(&db, "room-a", "Favorites").unwrap();
+
+        // Seed 550 items in room-a (> 500 chunk boundary) and 50 items in room-b.
+        db.with_conn(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            for i in 0..550 {
+                let id = format!("item-a-{i:04}");
+                tx.execute(
+                    "INSERT INTO library_items (id, kind, room_path, virtual_path, title, author, status, favorite, tags_json, added_at, updated_at)
+                     VALUES (?1, 'epub', 'room-a', ?2, ?3, 'Author', 'unread', 0, '[]', ?4, ?4)",
+                    params![id, format!("room-a/book-{i}.epub"), format!("Book A {i}"), now],
+                )?;
+                if i == 0 || i == 549 {
+                    tx.execute(
+                        "INSERT INTO reading_progress (item_id, cfi, fraction, updated_at) VALUES (?1, 'cfi-a', 0.42, ?2)",
+                        params![id, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO library_shelf_items (shelf_id, item_id, added_at) VALUES (?1, ?2, ?3)",
+                        params![shelf.id, id, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO reading_annotations (id, item_id, kind, cfi, quote, created_at, updated_at)
+                         VALUES (?1, ?2, 'highlight', 'cfi-a', 'quote', ?3, ?3)",
+                        params![format!("ann-{i}"), id, now],
+                    )?;
+                }
+            }
+            for i in 0..50 {
+                let id = format!("item-b-{i:04}");
+                tx.execute(
+                    "INSERT INTO library_items (id, kind, room_path, virtual_path, title, author, status, favorite, tags_json, added_at, updated_at)
+                     VALUES (?1, 'epub', 'room-b', ?2, ?3, 'Author', 'unread', 0, '[]', ?4, ?4)",
+                    params![id, format!("room-b/book-{i}.epub"), format!("Book B {i}"), now],
+                )?;
+                tx.execute(
+                    "INSERT INTO reading_progress (item_id, cfi, fraction, updated_at) VALUES (?1, 'cfi-b', 0.9, ?2)",
+                    params![id, now],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .unwrap();
+
+        let room_a_items = list_library_items(
+            &db,
+            &LibraryListQuery {
+                room: Some("room-a".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(room_a_items.len(), 550);
+        let first = room_a_items.iter().find(|x| x.id == "item-a-0000").unwrap();
+        let last = room_a_items.iter().find(|x| x.id == "item-a-0549").unwrap();
+        assert_eq!(first.progress.as_ref().unwrap().fraction, 0.42);
+        assert_eq!(first.shelf_ids, vec![shelf.id.clone()]);
+        assert_eq!(first.annotation_count, 1);
+        assert_eq!(last.progress.as_ref().unwrap().fraction, 0.42);
+        assert_eq!(last.shelf_ids, vec![shelf.id.clone()]);
+        assert_eq!(last.annotation_count, 1);
+
+        // Verify query plan uses primary-key/index lookup for reading_progress IN (...)
+        let plan: Vec<String> = db
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "EXPLAIN QUERY PLAN SELECT item_id, cfi FROM reading_progress WHERE item_id IN (?1, ?2)",
+                )?;
+                let rows = stmt.query_map(params!["item-a-0000", "item-a-0549"], |r| {
+                    r.get::<_, String>(3)
+                })?;
+                Ok(rows.flatten().collect())
+            })
+            .unwrap();
+        assert!(
+            plan.iter().any(|p| p.contains("SEARCH reading_progress")),
+            "expected indexed SEARCH plan, got {plan:?}"
+        );
     }
 }
