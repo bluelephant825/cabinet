@@ -1,0 +1,82 @@
+name: PR Checks
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  typescript-and-spa:
+    name: TypeScript, Focused Tests & SPA Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Type check
+        run: npx tsc --noEmit
+
+      - name: Run focused reliability & performance tests
+        run: |
+          npx tsx --test \
+            test/editor-store.test.ts \
+            test/markdown-coalesce.test.ts \
+            test/csv-document.test.ts \
+            test/csv-virtual-and-sharing.test.ts \
+            test/sidebar-search.test.ts \
+            test/visible-poller.test.ts \
+            test/library-first-paint.test.ts \
+            test/slice10-navigation-drawer.test.ts \
+            test/ebook-library.test.ts
+
+      - name: Build production SPA
+        run: npm run spa:build
+
+      - name: Report SPA chunk footprint vs packaged public assets
+        run: |
+          echo "=== SPA JS/CSS chunks (dist/spa/assets) ==="
+          du -sh dist/spa/assets
+          echo "=== Packaged static assets (public/, disk footprint only) ==="
+          du -sh public public/drawio || true
+
+  rust-workspace:
+    name: Rust Core & Daemon Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
