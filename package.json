@@ -28,6 +28,7 @@
     "test": "node scripts/run-unit-tests.mjs",
     "test:e2e": "playwright test",
     "test:e2e:desktop": "playwright test --config playwright.desktop.config.ts",
+    "smoke:desktop-baseline": "tsx scripts/smoke-desktop-baseline.ts",
     "bench:desktop": "tsx scripts/bench-desktop-baseline.ts",
     "test:xberg": "tsx --test test/xberg.smoke.ts",
     "i18n:extract": "node scripts/i18n-extract.mjs",
