@@ -1,0 +1,24 @@
+{
+  "agentRun": {
+    "id": "run-agent-001",
+    "conversationId": "conv-001",
+    "agent": "editor",
+    "provider": "claude",
+    "cabinet": "research",
+    "status": "cancelled",
+    "startedAt": "2026-12-16T12:00:00Z",
+    "completedAt": "2026-12-16T12:00:05Z",
+    "exitCode": null,
+    "stdout": "",
+    "stderr": "",
+    "errorKind": null,
+    "errorHint": null
+  },
+  "automationRun": {
+    "runId": "run-agent-001",
+    "capabilityId": "cap_0123456789abcdef",
+    "hiddenOrigin": "http://127.0.0.1:3000",
+    "ownedTargets": ["TARGET_ALPHA"],
+    "createdAt": "2026-12-16T12:00:00Z"
+  }
+}

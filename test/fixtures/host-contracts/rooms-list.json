@@ -1,0 +1,28 @@
+{
+  "defaultRoom": "research",
+  "home": {
+    "activeCabinet": "research",
+    "defaultRoom": "research",
+    "lastActivePath": "research/index",
+    "lastActiveRoom": "research"
+  },
+  "rooms": [
+    {
+      "path": "research",
+      "name": "Research",
+      "icon": "book-open",
+      "color": "#3b82f6",
+      "theme": "default",
+      "isRoot": false
+    },
+    {
+      "path": "work",
+      "name": "Work",
+      "icon": "briefcase",
+      "color": null,
+      "theme": null,
+      "isRoot": false
+    }
+  ],
+  "_futureFlag": true
+}

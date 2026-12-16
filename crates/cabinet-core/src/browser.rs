@@ -494,6 +494,114 @@ pub struct BrowserTab {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct BrowserTabsResponse {
+    pub tabs: Vec<BrowserTab>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserTabResponse {
+    pub tab: BrowserTab,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenTabRequest {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NavigateTabRequest {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserOkResponse {
+    pub ok: bool,
+}
+
+fn strip_ephemeral_tab_id(item: Value) -> Value {
+    match item {
+        Value::Object(mut map) => {
+            map.remove("tabId");
+            Value::Object(map)
+        }
+        other => other,
+    }
+}
+
+/// Normalize a durable per-room `browser-workspace.json` document while stripping
+/// ephemeral CDP `tabId` / `targetId` fields and preserving additive unknown fields.
+pub fn sanitize_durable_browser_workspace(raw: Option<&Value>) -> Value {
+    let obj = raw.and_then(Value::as_object);
+    let favorites: Vec<Value> = obj
+        .and_then(|o| o.get("favorites"))
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().cloned().map(strip_ephemeral_tab_id).collect())
+        .unwrap_or_default();
+    let folders: Vec<Value> = obj
+        .and_then(|o| o.get("folders"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .cloned()
+                .map(|folder| match folder {
+                    Value::Object(mut f) => {
+                        let items = f
+                            .get("items")
+                            .and_then(Value::as_array)
+                            .map(|items| {
+                                items.iter().cloned().map(strip_ephemeral_tab_id).collect()
+                            })
+                            .unwrap_or_else(Vec::new);
+                        f.insert("items".to_string(), Value::Array(items));
+                        Value::Object(f)
+                    }
+                    other => other,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let open_tabs: Vec<Value> = obj
+        .and_then(|o| o.get("openTabs"))
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().cloned().map(strip_ephemeral_tab_id).collect())
+        .unwrap_or_default();
+    let last_active_url = obj
+        .and_then(|o| o.get("lastActiveUrl"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    let mut out = serde_json::Map::new();
+    if let Some(o) = obj {
+        for (k, v) in o {
+            if !matches!(
+                k.as_str(),
+                "version" | "favorites" | "folders" | "openTabs" | "lastActiveUrl" | "room"
+            ) {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    out.insert("version".to_string(), json!(1));
+    out.insert("favorites".to_string(), Value::Array(favorites));
+    out.insert("folders".to_string(), Value::Array(folders));
+    out.insert("openTabs".to_string(), Value::Array(open_tabs));
+    out.insert(
+        "lastActiveUrl".to_string(),
+        last_active_url.map(Value::String).unwrap_or(Value::Null),
+    );
+    Value::Object(out)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct TabNavigationEntry {
     pub id: i64,
     pub url: String,
@@ -3170,5 +3278,47 @@ mod tests {
                 "hidden dot-prefixed system fonts must be filtered out"
             );
         }
+    }
+
+    #[test]
+    fn sanitizes_durable_browser_workspace_stripping_ephemeral_tab_ids() {
+        let input = json!({
+            "version": 1,
+            "room": "research",
+            "futureFlag": true,
+            "favorites": [
+                { "id": "fav-1", "url": "https://example.com", "title": "Example", "tabId": "CDP_1", "customTag": "a" }
+            ],
+            "folders": [
+                {
+                    "id": "fold-1",
+                    "name": "Papers",
+                    "collapsed": false,
+                    "items": [
+                        { "id": "item-1", "url": "https://arxiv.org", "title": "arXiv", "tabId": "CDP_2" }
+                    ]
+                }
+            ],
+            "openTabs": [
+                { "url": "https://rust-lang.org", "title": "Rust", "tabId": "CDP_3" }
+            ],
+            "lastActiveUrl": "https://rust-lang.org"
+        });
+        let sanitized = sanitize_durable_browser_workspace(Some(&input));
+        assert_eq!(sanitized["version"], 1);
+        assert_eq!(sanitized["futureFlag"], true);
+        assert!(sanitized.get("room").is_none());
+        assert!(sanitized["favorites"][0].get("tabId").is_none());
+        assert_eq!(sanitized["favorites"][0]["customTag"], "a");
+        assert!(sanitized["folders"][0]["items"][0].get("tabId").is_none());
+        assert!(sanitized["openTabs"][0].get("tabId").is_none());
+        assert_eq!(sanitized["lastActiveUrl"], "https://rust-lang.org");
+
+        let fallback = sanitize_durable_browser_workspace(Some(&json!("malformed")));
+        assert_eq!(fallback["version"], 1);
+        assert_eq!(fallback["favorites"], json!([]));
+        assert_eq!(fallback["folders"], json!([]));
+        assert_eq!(fallback["openTabs"], json!([]));
+        assert!(fallback["lastActiveUrl"].is_null());
     }
 }

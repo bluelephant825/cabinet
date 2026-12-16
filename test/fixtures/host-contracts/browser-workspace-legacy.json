@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "room": "research",
+  "_futureWorkspaceField": "keep-me",
+  "favorites": [
+    {
+      "id": "fav-1",
+      "url": "https://example.org/",
+      "title": "Example",
+      "tabId": "EPHEMERAL_CDP_TARGET_1",
+      "faviconUrl": "https://example.org/favicon.ico"
+    }
+  ],
+  "folders": [
+    {
+      "id": "folder-1",
+      "name": "Reading",
+      "collapsed": false,
+      "items": [
+        {
+          "id": "item-1",
+          "url": "https://arxiv.org/abs/2401.00001",
+          "title": "Sample Paper",
+          "tabId": "EPHEMERAL_CDP_TARGET_2"
+        }
+      ]
+    }
+  ],
+  "openTabs": [
+    {
+      "tabId": "EPHEMERAL_CDP_TARGET_3",
+      "url": "https://doc.rust-lang.org/book/",
+      "title": "The Rust Book",
+      "faviconUrl": "https://doc.rust-lang.org/favicon.ico"
+    }
+  ],
+  "lastActiveUrl": "https://doc.rust-lang.org/book/"
+}

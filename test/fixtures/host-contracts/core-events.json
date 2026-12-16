@@ -1,0 +1,31 @@
+[
+  {
+    "channel": "files",
+    "eventType": "file:written",
+    "path": "research/notes/overview",
+    "timestamp": "2026-12-16T12:00:01Z"
+  },
+  {
+    "channel": "files",
+    "eventType": "file:written",
+    "path": "research/notes/overview",
+    "timestamp": "2026-12-16T12:00:01Z"
+  },
+  {
+    "channel": "tree",
+    "eventType": "tree:invalidated",
+    "path": null,
+    "timestamp": "2026-12-16T12:00:01.100Z"
+  },
+  {
+    "channel": "browser",
+    "eventType": "browser:tab",
+    "timestamp": "2026-12-16T12:00:02Z"
+  },
+  {
+    "channel": "agents",
+    "eventType": "run:cancelled",
+    "path": "run-agent-001",
+    "timestamp": "2026-12-16T12:00:05Z"
+  }
+]

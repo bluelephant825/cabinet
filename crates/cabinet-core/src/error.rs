@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use utoipa::ToSchema;
 
@@ -12,6 +12,9 @@ pub enum CoreError {
 
     #[error("not found: {0}")]
     NotFound(String),
+
+    #[error("conflict: {0}")]
+    Conflict(String),
 
     #[error("unauthorized")]
     Unauthorized,
@@ -31,7 +34,7 @@ pub enum CoreError {
 
 pub type CoreResult<T> = Result<T, CoreError>;
 
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiErrorBody {
     pub error: String,
@@ -44,6 +47,7 @@ impl CoreError {
             CoreError::PathTraversal(_) => "path_traversal",
             CoreError::InvalidPath(_) => "invalid_path",
             CoreError::NotFound(_) => "not_found",
+            CoreError::Conflict(_) => "conflict",
             CoreError::Unauthorized => "unauthorized",
             CoreError::Io(_) => "io_error",
             CoreError::Sqlite(_) => "sqlite_error",

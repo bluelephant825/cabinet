@@ -68,10 +68,11 @@ use cabinet_core::auth::{
     AuthStatusResponse, AuthVerifyRequest, AuthVerifyResponse, KbAuthGate,
 };
 use cabinet_core::browser::{
-    AutomationRunInfo, AutomationRunRegistry, ChromiumHostManager, ChromiumHostStatus,
-    CreateAutomationRunRequest, LaunchChromiumRequest, RegisterOwnedTargetRequest,
-    TargetPolicyCheckResponse, ValidateTabUrlRequest, ValidateTabUrlResponse, is_loopback_origin,
-    validate_tab_url,
+    AutomationRunInfo, AutomationRunRegistry, BrowserOkResponse, BrowserTab, BrowserTabResponse,
+    BrowserTabsResponse, ChromiumHostManager, ChromiumHostStatus, CreateAutomationRunRequest,
+    ExtractedTabContent, LaunchChromiumRequest, NavigateTabRequest, OpenTabRequest,
+    RegisterOwnedTargetRequest, TabNavigationEntry, TabNavigationHistory, TargetPolicyCheckResponse,
+    ValidateTabUrlRequest, ValidateTabUrlResponse, is_loopback_origin, validate_tab_url,
 };
 use cabinet_core::config::CoreConfig;
 use cabinet_core::db::{CabinetDb, DbStatus};
@@ -84,7 +85,7 @@ use cabinet_core::events::{CoreEvent, EventBus};
 use cabinet_core::files::{
     DeletePageResponse, DirectoryEntry, DirectoryListing, MovePageRequest, MovePageResponse,
     PageDocument, WritePageRequest, WritePageResponse, delete_page, list_directory, move_page,
-    read_page, write_page_atomic,
+    read_page, write_page_atomic_checked,
 };
 use cabinet_core::git::{
     GitCommitEntry, GitCommitRequest, GitCommitResponse, GitDiffResponse, GitStatusEntry,
@@ -364,6 +365,12 @@ pub struct CabinetHintQuery {
         documents_xlsx_v1,
         browser_host_status_v1,
         browser_host_launch_v1,
+        list_browser_tabs_v1,
+        open_browser_tab_v1,
+        activate_browser_tab_v1,
+        close_browser_tab_v1,
+        navigate_browser_tab_v1,
+        extract_browser_tab_v1,
         ai_routes::ai_overview_v1,
         ai_routes::ai_config_get_v1,
         ai_routes::ai_config_put_v1,
@@ -503,6 +510,15 @@ pub struct CabinetHintQuery {
         XlsxSidecarResponse,
         ChromiumHostStatus,
         LaunchChromiumRequest,
+        BrowserTab,
+        BrowserTabsResponse,
+        BrowserTabResponse,
+        OpenTabRequest,
+        NavigateTabRequest,
+        BrowserOkResponse,
+        TabNavigationEntry,
+        TabNavigationHistory,
+        ExtractedTabContent,
         ai_routes::AiOkResponse,
         ai_routes::ToggleProviderRequest,
         ExecutionKind,
@@ -738,6 +754,20 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/documents/xlsx", post(documents_xlsx_v1))
         .route("/v1/browser/host/status", get(browser_host_status_v1))
         .route("/v1/browser/host/launch", post(browser_host_launch_v1))
+        .route(
+            "/v1/browser/tabs",
+            get(list_browser_tabs_v1).post(open_browser_tab_v1),
+        )
+        .route(
+            "/v1/browser/tabs/{id}/activate",
+            post(activate_browser_tab_v1),
+        )
+        .route("/v1/browser/tabs/{id}/close", post(close_browser_tab_v1))
+        .route(
+            "/v1/browser/tabs/{id}/navigate",
+            post(navigate_browser_tab_v1),
+        )
+        .route("/v1/browser/tabs/{id}/extract", get(extract_browser_tab_v1))
         .route("/browser/launch", post(browser_host_launch_compat))
         .route("/v1/events", get(events_sse_v1))
         // Drop-in compatibility alias for legacy daemon `/search`
@@ -769,6 +799,7 @@ impl IntoResponse for ApiError {
             CoreError::PathTraversal(_) => StatusCode::FORBIDDEN,
             CoreError::InvalidPath(_) => StatusCode::BAD_REQUEST,
             CoreError::NotFound(_) => StatusCode::NOT_FOUND,
+            CoreError::Conflict(_) => StatusCode::CONFLICT,
             CoreError::Io(_)
             | CoreError::Sqlite(_)
             | CoreError::Watcher(_)
@@ -1017,7 +1048,8 @@ async fn read_page_v1(
     responses(
         (status = 200, description = "Markdown page written atomically and synced to search index", body = WritePageResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorBody),
-        (status = 403, description = "Path traversal rejected", body = ApiErrorBody)
+        (status = 403, description = "Path traversal rejected", body = ApiErrorBody),
+        (status = 409, description = "Concurrent modification conflict", body = ApiErrorBody)
     )
 )]
 async fn write_page_v1(
@@ -1026,7 +1058,12 @@ async fn write_page_v1(
     Json(payload): Json<WritePageRequest>,
 ) -> Result<Json<WritePageResponse>, ApiError> {
     require_auth(&state, &headers)?;
-    let result = write_page_atomic(&state.config.data_dir, &payload.path, &payload.content)?;
+    let result = write_page_atomic_checked(
+        &state.config.data_dir,
+        &payload.path,
+        &payload.content,
+        payload.expected_modified.as_deref(),
+    )?;
     sync_md_vpath(&state, &result.path);
     state.tree.invalidate();
     state
@@ -2310,6 +2347,145 @@ async fn browser_host_launch_v1(
 ) -> Result<Json<ChromiumHostStatus>, ApiError> {
     require_auth(&state, &headers)?;
     Ok(Json(state.chromium.launch(payload)?))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/browser/tabs",
+    responses(
+        (status = 200, description = "List live browser tabs from the daemon-owned Chromium host", body = BrowserTabsResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn list_browser_tabs_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<BrowserTabsResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let tabs = match state.chromium.list_tabs().await {
+        Ok(list) => list,
+        Err(_) => Vec::new(),
+    };
+    Ok(Json(BrowserTabsResponse { tabs }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/tabs",
+    request_body = OpenTabRequest,
+    responses(
+        (status = 200, description = "Open a new browser tab for a validated URL", body = BrowserTabResponse),
+        (status = 400, description = "Invalid or disallowed tab URL", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn open_browser_tab_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<OpenTabRequest>,
+) -> Result<Json<BrowserTabResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let url = payload.url.trim();
+    if url.is_empty() {
+        return Err(CoreError::InvalidPath("url is required".into()).into());
+    }
+    validate_tab_url(url).map_err(|reason| CoreError::InvalidPath(reason.to_string()))?;
+    let tab = state.chromium.open_tab(url).await?;
+    let _ = state
+        .db
+        .record_browser_history(&tab.url, &tab.title, payload.room.as_deref());
+    state.events.publish("browser", "browser:tab", None);
+    Ok(Json(BrowserTabResponse { tab }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/tabs/{id}/activate",
+    params(("id" = String, Path, description = "Ephemeral browser tab ID")),
+    responses(
+        (status = 200, description = "Activate/focus a live browser tab", body = BrowserTabResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn activate_browser_tab_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<BrowserTabResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let tab = state.chromium.activate_tab(&id).await?;
+    state.events.publish("browser", "browser:tab", None);
+    Ok(Json(BrowserTabResponse { tab }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/tabs/{id}/close",
+    params(("id" = String, Path, description = "Ephemeral browser tab ID")),
+    responses(
+        (status = 200, description = "Close a live browser tab (last tab resets to about:blank)", body = BrowserOkResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn close_browser_tab_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<BrowserOkResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    state.chromium.close_tab(&id).await?;
+    state.events.publish("browser", "browser:tab", None);
+    Ok(Json(BrowserOkResponse { ok: true }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/tabs/{id}/navigate",
+    params(("id" = String, Path, description = "Ephemeral browser tab ID")),
+    request_body = NavigateTabRequest,
+    responses(
+        (status = 200, description = "Navigate a live browser tab to a validated URL", body = BrowserTabResponse),
+        (status = 400, description = "Invalid or disallowed tab URL", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn navigate_browser_tab_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(payload): Json<NavigateTabRequest>,
+) -> Result<Json<BrowserTabResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let url = payload.url.trim();
+    if url.is_empty() {
+        return Err(CoreError::InvalidPath("url is required".into()).into());
+    }
+    validate_tab_url(url).map_err(|reason| CoreError::InvalidPath(reason.to_string()))?;
+    let tab = state.chromium.navigate_tab(&id, url).await?;
+    let _ = state
+        .db
+        .record_browser_history(&tab.url, &tab.title, payload.room.as_deref());
+    state.events.publish("browser", "browser:tab", None);
+    Ok(Json(BrowserTabResponse { tab }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/browser/tabs/{id}/extract",
+    params(("id" = String, Path, description = "Ephemeral browser tab ID")),
+    responses(
+        (status = 200, description = "Extract readable text and metadata from a live browser tab", body = ExtractedTabContent),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn extract_browser_tab_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<ExtractedTabContent>, ApiError> {
+    require_auth(&state, &headers)?;
+    let extracted = state.chromium.extract_tab(&id).await?;
+    Ok(Json(extracted))
 }
 
 async fn browser_host_launch_compat(
@@ -3945,5 +4121,199 @@ mod tests {
         )
         .unwrap();
         assert_eq!(code_body["path"], "My Study/Guides/Latex Guide-1.tex");
+    }
+
+    #[tokio::test]
+    async fn shared_host_contract_fixtures_deserialize_and_v1_browser_tabs_and_conflict_work() {
+        let fixtures_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test/fixtures/host-contracts");
+
+        let rooms: RoomsListResponse = serde_json::from_str(
+            &std::fs::read_to_string(fixtures_dir.join("rooms-list.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(rooms.rooms.len(), 2);
+        assert_eq!(rooms.default_room.as_deref(), Some("research"));
+
+        let page: PageDocument = serde_json::from_str(
+            &std::fs::read_to_string(fixtures_dir.join("page-document.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(page.path, "research/notes/overview");
+        assert_eq!(page.modified.as_deref(), Some("2026-12-16T12:00:00Z"));
+
+        let tabs: BrowserTabsResponse = serde_json::from_str(
+            &std::fs::read_to_string(fixtures_dir.join("browser-tabs.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(tabs.tabs.len(), 2);
+        assert!(tabs.tabs[0].active);
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct AgentRunPair {
+            agent_run: AgentRunInfo,
+            automation_run: AutomationRunInfo,
+        }
+        let runs: AgentRunPair = serde_json::from_str(
+            &std::fs::read_to_string(fixtures_dir.join("agent-run.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(runs.agent_run.status, "cancelled");
+        assert_eq!(runs.automation_run.owned_targets, vec!["TARGET_ALPHA"]);
+
+        let events: Vec<CoreEvent> = serde_json::from_str(
+            &std::fs::read_to_string(fixtures_dir.join("core-events.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(events.len(), 5);
+
+        let conflict: ApiErrorBody = serde_json::from_str(
+            &std::fs::read_to_string(fixtures_dir.join("error-conflict.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(conflict.code, "conflict");
+
+        let legacy_ws: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(fixtures_dir.join("browser-workspace-legacy.json")).unwrap(),
+        )
+        .unwrap();
+        let cleaned_ws = cabinet_core::browser::sanitize_durable_browser_workspace(Some(&legacy_ws));
+        assert!(cleaned_ws["favorites"][0].get("tabId").is_none());
+        assert!(cleaned_ws["folders"][0]["items"][0].get("tabId").is_none());
+        assert!(cleaned_ws["openTabs"][0].get("tabId").is_none());
+        assert_eq!(cleaned_ws["_futureWorkspaceField"], "keep-me");
+
+        let (_tmp, app) = test_app(Some("p1-secret"));
+
+        // 1. Unauthenticated /v1/browser/tabs is rejected
+        let unauth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/browser/tabs")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Authenticated GET /v1/browser/tabs returns empty list when Chromium is stopped
+        let tabs_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/browser/tabs")
+                    .header("authorization", "Bearer p1-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tabs_res.status(), StatusCode::OK);
+        let tabs_body: BrowserTabsResponse = serde_json::from_slice(
+            &axum::body::to_bytes(tabs_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(tabs_body.tabs.is_empty());
+
+        // 3. Disallowed URL scheme rejected on POST /v1/browser/tabs
+        let bad_tab = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/browser/tabs")
+                    .header("authorization", "Bearer p1-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"url":"javascript:alert(1)"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_tab.status(), StatusCode::BAD_REQUEST);
+
+        // 4. PUT /v1/files/page conflict detection with expectedModified
+        let write1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/v1/files/page")
+                    .header("authorization", "Bearer p1-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "path": "notes/p1-conflict",
+                            "content": "initial\n"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(write1.status(), StatusCode::OK);
+        let w1: WritePageResponse = serde_json::from_slice(
+            &axum::body::to_bytes(write1.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let mod1 = w1.modified.expect("expected modified timestamp");
+
+        let stale = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/v1/files/page")
+                    .header("authorization", "Bearer p1-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "path": "notes/p1-conflict",
+                            "content": "stale overwrite\n",
+                            "expectedModified": "1999-01-01T00:00:00Z"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        let stale_err: ApiErrorBody = serde_json::from_slice(
+            &axum::body::to_bytes(stale.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stale_err.code, "conflict");
+
+        let ok_update = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/v1/files/page")
+                    .header("authorization", "Bearer p1-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "path": "notes/p1-conflict",
+                            "content": "updated\n",
+                            "expectedModified": mod1
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_update.status(), StatusCode::OK);
     }
 }

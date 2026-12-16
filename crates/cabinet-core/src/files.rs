@@ -50,6 +50,8 @@ pub struct PageDocument {
 pub struct WritePageRequest {
     pub path: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_modified: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -58,6 +60,8 @@ pub struct WritePageResponse {
     pub ok: bool,
     pub path: String,
     pub bytes_written: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modified: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -208,6 +212,17 @@ pub fn write_page_atomic(
     virtual_path: &str,
     content: &str,
 ) -> CoreResult<WritePageResponse> {
+    write_page_atomic_checked(data_dir, virtual_path, content, None)
+}
+
+/// Atomically write a markdown page inside `data_dir`, optionally verifying `expected_modified`
+/// (from an earlier `PageDocument.modified` / `WritePageResponse.modified`) to reject stale saves.
+pub fn write_page_atomic_checked(
+    data_dir: &Path,
+    virtual_path: &str,
+    content: &str,
+    expected_modified: Option<&str>,
+) -> CoreResult<WritePageResponse> {
     let normalized = normalize_virtual_path(virtual_path);
     if normalized.is_empty() {
         return Err(CoreError::InvalidPath("page path cannot be empty".into()));
@@ -218,6 +233,17 @@ pub fn write_page_atomic(
         format!("{normalized}.md")
     };
     let fs_path = resolve_content_path(data_dir, &target_vpath)?;
+    if let Some(expected) = expected_modified.map(str::trim).filter(|s| !s.is_empty()) {
+        let current_modified = fs::metadata(&fs_path)
+            .ok()
+            .as_ref()
+            .and_then(format_mtime);
+        if current_modified.as_deref() != Some(expected) {
+            return Err(CoreError::Conflict(format!(
+                "page {normalized} was modified concurrently"
+            )));
+        }
+    }
     let parent = fs_path
         .parent()
         .ok_or_else(|| CoreError::InvalidPath(target_vpath.clone()))?;
@@ -236,10 +262,12 @@ pub fn write_page_atomic(
     tmp.persist(&fs_path)
         .map_err(|e| CoreError::Io(e.error))?;
 
+    let modified = fs::metadata(&fs_path).ok().as_ref().and_then(format_mtime);
     Ok(WritePageResponse {
         ok: true,
         path: normalized,
         bytes_written: content.len(),
+        modified,
     })
 }
 
@@ -583,5 +611,28 @@ mod tests {
         let del = delete_page_or_dir(tmp.path(), "Books/My Book.epub").unwrap();
         assert!(del.ok);
         assert!(!tmp.path().join("Books/My Book.epub").exists());
+    }
+
+    #[test]
+    fn write_page_atomic_checked_rejects_stale_modified_and_accepts_current() {
+        let tmp = TempDir::new().unwrap();
+        let first = write_page_atomic(tmp.path(), "notes/conflict", "v1\n").unwrap();
+        let m1 = first.modified.expect("expected initial modified timestamp");
+
+        let stale = write_page_atomic_checked(
+            tmp.path(),
+            "notes/conflict",
+            "v2-stale\n",
+            Some("1999-01-01T00:00:00Z"),
+        )
+        .unwrap_err();
+        assert_eq!(stale.code(), "conflict");
+        assert_eq!(read_page(tmp.path(), "notes/conflict").unwrap().raw, "v1\n");
+
+        let second =
+            write_page_atomic_checked(tmp.path(), "notes/conflict", "v2\n", Some(&m1)).unwrap();
+        assert!(second.ok);
+        assert!(second.modified.is_some());
+        assert_eq!(read_page(tmp.path(), "notes/conflict").unwrap().raw, "v2\n");
     }
 }

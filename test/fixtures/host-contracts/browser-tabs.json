@@ -1,0 +1,19 @@
+{
+  "tabs": [
+    {
+      "id": "TARGET_ALPHA",
+      "targetId": "TARGET_ALPHA",
+      "url": "https://example.org/paper",
+      "title": "Example Paper",
+      "active": true
+    },
+    {
+      "id": "TARGET_BETA",
+      "targetId": "TARGET_BETA",
+      "url": "https://rust-lang.org/",
+      "title": "Rust Programming Language",
+      "active": false
+    }
+  ],
+  "_futureBrowserMeta": { "host": "chromium" }
+}

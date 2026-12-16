@@ -216,21 +216,45 @@ export async function fetchBrowserWorkspace(room?: string): Promise<BrowserWorks
   return (await res.json()) as BrowserWorkspace;
 }
 
+function omitTabId<T extends { tabId?: string }>(item: T): Omit<T, "tabId"> {
+  const { tabId: _omitted, ...rest } = item;
+  void _omitted;
+  return rest;
+}
+
+/**
+ * Strip ephemeral CDP `tabId` / `targetId` fields before writing a room
+ * `browser-workspace.json` snapshot to disk so durable state never persists
+ * transient process target identifiers.
+ */
+export function stripTransientTabIds(workspace: BrowserWorkspace): BrowserWorkspace {
+  return {
+    ...workspace,
+    favorites: (workspace.favorites ?? []).map(omitTabId),
+    folders: (workspace.folders ?? []).map((folder) => ({
+      ...folder,
+      items: (folder.items ?? []).map(omitTabId),
+    })),
+    openTabs: (workspace.openTabs ?? []).map(omitTabId),
+  };
+}
+
 export async function saveBrowserWorkspace(
   workspace: BrowserWorkspace,
   room?: string,
   opts?: { keepalive?: boolean },
 ): Promise<BrowserWorkspace> {
+  const sanitized = stripTransientTabIds(workspace);
   const qs = room ? `?room=${encodeURIComponent(room)}` : "";
   const res = await fetch(`/api/browser/workspace${qs}`, {
     method: "PUT",
     headers: JSON_HEADERS,
-    body: JSON.stringify(room ? { ...workspace, room } : workspace),
+    body: JSON.stringify(room ? { ...sanitized, room } : sanitized),
     ...(opts?.keepalive ? { keepalive: true } : {}),
   });
-  if (!res.ok) return workspace;
+  if (!res.ok) return sanitized;
   const data = (await res.json()) as { workspace?: BrowserWorkspace };
-  return data.workspace ?? workspace;
+  return data.workspace ?? sanitized;
 }
 
 export async function fetchBrowserHistory(opts?: {

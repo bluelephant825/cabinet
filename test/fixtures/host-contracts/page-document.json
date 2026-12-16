@@ -1,0 +1,13 @@
+{
+  "path": "research/notes/overview",
+  "raw": "---\ntitle: Overview\ntags:\n  - baseline\n---\n\n# Overview\n\nContract fixture body.\n",
+  "content": "\n# Overview\n\nContract fixture body.\n",
+  "frontmatter": {
+    "title": "Overview",
+    "tags": ["baseline"]
+  },
+  "assetBase": "research/notes",
+  "size": 78,
+  "modified": "2026-12-16T12:00:00Z",
+  "_futurePageHint": "ignored"
+}

@@ -287,6 +287,26 @@ export interface AutomationRunInfo {
 
 export type BillingTier = "free_tier" | "prepaid" | "pay_as_you_go" | "subscription" | "local" | "unknown";
 
+export interface BrowserOkResponse {
+  ok: boolean;
+}
+
+export interface BrowserTab {
+  active: boolean;
+  id: string;
+  targetId: string;
+  title: string;
+  url: string;
+}
+
+export interface BrowserTabResponse {
+  tab: BrowserTab;
+}
+
+export interface BrowserTabsResponse {
+  tabs: BrowserTab[];
+}
+
 export interface BudgetPolicy {
   actionOnExhausted: string;
   createdAt: string;
@@ -621,6 +641,14 @@ export interface ExportReportResponse {
   bytesWritten: number;
   markdown: string;
   path: string;
+}
+
+export interface ExtractedTabContent {
+  metaDescription?: string | null;
+  selection?: string | null;
+  text: string;
+  title: string;
+  url: string;
 }
 
 export interface FallbackChain {
@@ -1104,6 +1132,11 @@ export interface MovePageResponse {
   toPath: string;
 }
 
+export interface NavigateTabRequest {
+  room?: string | null;
+  url: string;
+}
+
 export interface NotebookDriftCheckRequest {
   path: string;
 }
@@ -1162,6 +1195,11 @@ export interface OcrResponse {
   path: string;
   text: string;
   tookMs: number;
+}
+
+export interface OpenTabRequest {
+  room?: string | null;
+  url: string;
 }
 
 export interface PageDocument {
@@ -1534,6 +1572,19 @@ export interface SystemInfoResponse {
   watcherBackend: string;
 }
 
+export interface TabNavigationEntry {
+  id: number;
+  title: string;
+  url: string;
+}
+
+export interface TabNavigationHistory {
+  canGoBack: boolean;
+  canGoForward: boolean;
+  currentIndex: number;
+  entries: TabNavigationEntry[];
+}
+
 export interface TargetPolicyCheckResponse {
   canClose: boolean;
   runId: string;
@@ -1754,11 +1805,13 @@ export interface WikiGraphStats {
 
 export interface WritePageRequest {
   content: string;
+  expectedModified?: string | null;
   path: string;
 }
 
 export interface WritePageResponse {
   bytesWritten: number;
+  modified?: string | null;
   ok: boolean;
   path: string;
 }
@@ -1803,4 +1856,4 @@ export interface XlsxWorkbookInfo {
   visualCount: number;
 }
 
-export type CoreApiPath = "/health" | "/v1/agents/conversations" | "/v1/agents/conversations/{id}" | "/v1/agents/conversations/{id}/turns" | "/v1/agents/personas" | "/v1/agents/personas/{slug}" | "/v1/agents/providers" | "/v1/agents/runs" | "/v1/agents/runs/{id}" | "/v1/agents/runs/{id}/cancel" | "/v1/ai/alerts" | "/v1/ai/alerts/{id}/ack" | "/v1/ai/budgets" | "/v1/ai/budgets/{id}" | "/v1/ai/catalog" | "/v1/ai/catalog/refresh" | "/v1/ai/config" | "/v1/ai/credentials" | "/v1/ai/credentials/{key}" | "/v1/ai/gateway/complete" | "/v1/ai/hardware/benchmark" | "/v1/ai/hardware/fit" | "/v1/ai/hardware/profiles" | "/v1/ai/hardware/profiles/{id}" | "/v1/ai/overview" | "/v1/ai/providers" | "/v1/ai/providers/{id}/test" | "/v1/ai/providers/{id}/toggle" | "/v1/ai/quotas" | "/v1/ai/quotas/sync" | "/v1/ai/recommend" | "/v1/ai/routing/fallbacks" | "/v1/ai/security/policy" | "/v1/ai/security/posture" | "/v1/ai/security/run-garak" | "/v1/ai/security/scan-artifact" | "/v1/ai/usage/records" | "/v1/ai/usage/summary" | "/v1/analysis/chat" | "/v1/analysis/embeddings/jobs/{id}" | "/v1/analysis/embeddings/jobs/{id}/cancel" | "/v1/analysis/embeddings/status" | "/v1/analysis/embeddings/sync" | "/v1/analysis/execute" | "/v1/analysis/graph/snapshots" | "/v1/analysis/graph/snapshots/diff" | "/v1/analysis/graph/snapshots/{id}" | "/v1/analysis/graph/sync" | "/v1/analysis/investigations" | "/v1/analysis/notebooks/check-drift" | "/v1/analysis/runs/{id}/cancel" | "/v1/analysis/sessions" | "/v1/analysis/sessions/{id}" | "/v1/analysis/sessions/{id}/export-ipynb" | "/v1/analysis/sessions/{id}/export-report" | "/v1/analysis/sessions/{id}/save-chart" | "/v1/analysis/sessions/{id}/visualizations/{viz_id}" | "/v1/analysis/status" | "/v1/analysis/tools" | "/v1/analysis/xlsx/sheets" | "/v1/assets/{path}" | "/v1/auth/status" | "/v1/auth/verify" | "/v1/browser/automation/runs" | "/v1/browser/automation/runs/{run_id}" | "/v1/browser/automation/runs/{run_id}/targets" | "/v1/browser/automation/runs/{run_id}/targets/{target_id}/can-close" | "/v1/browser/host/launch" | "/v1/browser/host/status" | "/v1/browser/policy/validate-url" | "/v1/db/status" | "/v1/documents/ocr" | "/v1/documents/status" | "/v1/documents/xlsx" | "/v1/files/list" | "/v1/files/page" | "/v1/files/page/move" | "/v1/git/commit" | "/v1/git/diff" | "/v1/git/log" | "/v1/git/status" | "/v1/pty/sessions" | "/v1/pty/sessions/{id}" | "/v1/pty/sessions/{id}/input" | "/v1/pty/sessions/{id}/output" | "/v1/pty/sessions/{id}/resize" | "/v1/rooms" | "/v1/scheduler/jobs" | "/v1/scheduler/jobs/{id}" | "/v1/scheduler/jobs/{id}/trigger" | "/v1/search" | "/v1/search/reindex" | "/v1/security/ssrf-check" | "/v1/system/info" | "/v1/tree";
+export type CoreApiPath = "/health" | "/v1/agents/conversations" | "/v1/agents/conversations/{id}" | "/v1/agents/conversations/{id}/turns" | "/v1/agents/personas" | "/v1/agents/personas/{slug}" | "/v1/agents/providers" | "/v1/agents/runs" | "/v1/agents/runs/{id}" | "/v1/agents/runs/{id}/cancel" | "/v1/ai/alerts" | "/v1/ai/alerts/{id}/ack" | "/v1/ai/budgets" | "/v1/ai/budgets/{id}" | "/v1/ai/catalog" | "/v1/ai/catalog/refresh" | "/v1/ai/config" | "/v1/ai/credentials" | "/v1/ai/credentials/{key}" | "/v1/ai/gateway/complete" | "/v1/ai/hardware/benchmark" | "/v1/ai/hardware/fit" | "/v1/ai/hardware/profiles" | "/v1/ai/hardware/profiles/{id}" | "/v1/ai/overview" | "/v1/ai/providers" | "/v1/ai/providers/{id}/test" | "/v1/ai/providers/{id}/toggle" | "/v1/ai/quotas" | "/v1/ai/quotas/sync" | "/v1/ai/recommend" | "/v1/ai/routing/fallbacks" | "/v1/ai/security/policy" | "/v1/ai/security/posture" | "/v1/ai/security/run-garak" | "/v1/ai/security/scan-artifact" | "/v1/ai/usage/records" | "/v1/ai/usage/summary" | "/v1/analysis/chat" | "/v1/analysis/embeddings/jobs/{id}" | "/v1/analysis/embeddings/jobs/{id}/cancel" | "/v1/analysis/embeddings/status" | "/v1/analysis/embeddings/sync" | "/v1/analysis/execute" | "/v1/analysis/graph/snapshots" | "/v1/analysis/graph/snapshots/diff" | "/v1/analysis/graph/snapshots/{id}" | "/v1/analysis/graph/sync" | "/v1/analysis/investigations" | "/v1/analysis/notebooks/check-drift" | "/v1/analysis/runs/{id}/cancel" | "/v1/analysis/sessions" | "/v1/analysis/sessions/{id}" | "/v1/analysis/sessions/{id}/export-ipynb" | "/v1/analysis/sessions/{id}/export-report" | "/v1/analysis/sessions/{id}/save-chart" | "/v1/analysis/sessions/{id}/visualizations/{viz_id}" | "/v1/analysis/status" | "/v1/analysis/tools" | "/v1/analysis/xlsx/sheets" | "/v1/assets/{path}" | "/v1/auth/status" | "/v1/auth/verify" | "/v1/browser/automation/runs" | "/v1/browser/automation/runs/{run_id}" | "/v1/browser/automation/runs/{run_id}/targets" | "/v1/browser/automation/runs/{run_id}/targets/{target_id}/can-close" | "/v1/browser/host/launch" | "/v1/browser/host/status" | "/v1/browser/policy/validate-url" | "/v1/browser/tabs" | "/v1/browser/tabs/{id}/activate" | "/v1/browser/tabs/{id}/close" | "/v1/browser/tabs/{id}/extract" | "/v1/browser/tabs/{id}/navigate" | "/v1/db/status" | "/v1/documents/ocr" | "/v1/documents/status" | "/v1/documents/xlsx" | "/v1/files/list" | "/v1/files/page" | "/v1/files/page/move" | "/v1/git/commit" | "/v1/git/diff" | "/v1/git/log" | "/v1/git/status" | "/v1/pty/sessions" | "/v1/pty/sessions/{id}" | "/v1/pty/sessions/{id}/input" | "/v1/pty/sessions/{id}/output" | "/v1/pty/sessions/{id}/resize" | "/v1/rooms" | "/v1/scheduler/jobs" | "/v1/scheduler/jobs/{id}" | "/v1/scheduler/jobs/{id}/trigger" | "/v1/search" | "/v1/search/reindex" | "/v1/security/ssrf-check" | "/v1/system/info" | "/v1/tree";

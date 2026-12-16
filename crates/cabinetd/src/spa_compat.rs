@@ -2621,33 +2621,7 @@ fn room_workspace_file_path(state: &AppState, room: Option<&str>) -> std::path::
 }
 
 fn sanitize_browser_workspace(raw: Option<&JsonValue>) -> JsonValue {
-    let obj = raw.and_then(|v| v.as_object());
-    let favorites = obj
-        .and_then(|o| o.get("favorites"))
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let folders = obj
-        .and_then(|o| o.get("folders"))
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let open_tabs = obj
-        .and_then(|o| o.get("openTabs"))
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let last_active_url = obj
-        .and_then(|o| o.get("lastActiveUrl"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    json!({
-        "version": 1,
-        "favorites": favorites,
-        "folders": folders,
-        "openTabs": open_tabs,
-        "lastActiveUrl": last_active_url,
-    })
+    cabinet_core::browser::sanitize_durable_browser_workspace(raw)
 }
 
 async fn api_browser_workspace_get(

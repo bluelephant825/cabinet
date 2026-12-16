@@ -191,11 +191,13 @@ The `clipboard=true` read happens server-side (`pbpaste` / PowerShell
 scheme is registered via `CFBundleURLTypes` in the fork's `app-Info.plist`,
 which the packaged `Cabinet.app` inherits.
 
-Known limitation: cold start. When Cabinet is not running, LaunchServices
-launches the bundle's executable (the Node launcher), which cannot receive
-the Apple Event, so that first URL is dropped; clip again once the window is
-up. Windows/Linux second-instance forwarding
-(`StartupBrowserCreator::ProcessCommandLineAlreadyRunning`) is a follow-up.
+Cold-start `cabinet://` deep links on macOS are captured before launch by
+the native AppKit wrapper (`launcher/cabinet-protocol-bridge.swift`, compiled into
+`Contents/MacOS/Cabinet`), which listens for `kAEGetURL` Apple Events and pipes
+them to `CabinetSupervisor` (`CABINET_PROTOCOL_BRIDGE=1`) until Chromium is
+ready. Windows/Linux second-instance forwarding
+(`StartupBrowserCreator::ProcessCommandLineAlreadyRunning`) is supported via patch
+`0014`.
 
 ## Roadmap
 

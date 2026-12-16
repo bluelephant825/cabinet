@@ -9,6 +9,9 @@ import type {
   AuthVerifyRequest,
   AuthVerifyResponse,
   AutomationRunInfo,
+  BrowserOkResponse,
+  BrowserTabResponse,
+  BrowserTabsResponse,
   ChromiumHostStatus,
   ConversationDetail,
   ConversationSummary,
@@ -21,6 +24,7 @@ import type {
   DeleteRoomResponse,
   DirectoryListing,
   DocumentSidecarStatus,
+  ExtractedTabContent,
   GitCommitEntry,
   GitCommitRequest,
   GitCommitResponse,
@@ -30,8 +34,10 @@ import type {
   LaunchChromiumRequest,
   MovePageRequest,
   MovePageResponse,
+  NavigateTabRequest,
   OcrRequest,
   OcrResponse,
+  OpenTabRequest,
   PageDocument,
   PersonaDetail,
   PersonaSummary,
@@ -657,6 +663,50 @@ export class CabinetCoreClient {
       method: "POST",
       body: JSON.stringify(payload),
     });
+  }
+
+  listBrowserTabs(): Promise<BrowserTabsResponse> {
+    return this.request<BrowserTabsResponse>("/v1/browser/tabs");
+  }
+
+  openBrowserTab(payload: OpenTabRequest): Promise<BrowserTabResponse> {
+    return this.request<BrowserTabResponse>("/v1/browser/tabs", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  activateBrowserTab(id: string): Promise<BrowserTabResponse> {
+    return this.request<BrowserTabResponse>(
+      `/v1/browser/tabs/${encodeURIComponent(id)}/activate`,
+      { method: "POST" },
+    );
+  }
+
+  closeBrowserTab(id: string): Promise<BrowserOkResponse> {
+    return this.request<BrowserOkResponse>(
+      `/v1/browser/tabs/${encodeURIComponent(id)}/close`,
+      { method: "POST" },
+    );
+  }
+
+  navigateBrowserTab(
+    id: string,
+    payload: NavigateTabRequest,
+  ): Promise<BrowserTabResponse> {
+    return this.request<BrowserTabResponse>(
+      `/v1/browser/tabs/${encodeURIComponent(id)}/navigate`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    );
+  }
+
+  extractBrowserTab(id: string): Promise<ExtractedTabContent> {
+    return this.request<ExtractedTabContent>(
+      `/v1/browser/tabs/${encodeURIComponent(id)}/extract`,
+    );
   }
 
   // ===== Cabinet AI Manager (`/v1/ai/*`) =====

@@ -3222,6 +3222,256 @@
         }
       }
     },
+    "/v1/browser/tabs": {
+      "get": {
+        "tags": [],
+        "operationId": "list_browser_tabs_v1",
+        "responses": {
+          "200": {
+            "description": "List live browser tabs from the daemon-owned Chromium host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserTabsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "open_browser_tab_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenTabRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Open a new browser tab for a validated URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserTabResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or disallowed tab URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/browser/tabs/{id}/activate": {
+      "post": {
+        "tags": [],
+        "operationId": "activate_browser_tab_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Ephemeral browser tab ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Activate/focus a live browser tab",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserTabResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/browser/tabs/{id}/close": {
+      "post": {
+        "tags": [],
+        "operationId": "close_browser_tab_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Ephemeral browser tab ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Close a live browser tab (last tab resets to about:blank)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserOkResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/browser/tabs/{id}/extract": {
+      "get": {
+        "tags": [],
+        "operationId": "extract_browser_tab_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Ephemeral browser tab ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Extract readable text and metadata from a live browser tab",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtractedTabContent"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/browser/tabs/{id}/navigate": {
+      "post": {
+        "tags": [],
+        "operationId": "navigate_browser_tab_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Ephemeral browser tab ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NavigateTabRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Navigate a live browser tab to a validated URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserTabResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or disallowed tab URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/db/status": {
       "get": {
         "tags": [],
@@ -3549,6 +3799,16 @@
           },
           "403": {
             "description": "Path traversal rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Concurrent modification conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -6049,6 +6309,69 @@
           "unknown"
         ]
       },
+      "BrowserOkResponse": {
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "BrowserTab": {
+        "type": "object",
+        "required": [
+          "id",
+          "targetId",
+          "url",
+          "title",
+          "active"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "targetId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "BrowserTabResponse": {
+        "type": "object",
+        "required": [
+          "tab"
+        ],
+        "properties": {
+          "tab": {
+            "$ref": "#/components/schemas/BrowserTab"
+          }
+        }
+      },
+      "BrowserTabsResponse": {
+        "type": "object",
+        "required": [
+          "tabs"
+        ],
+        "properties": {
+          "tabs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BrowserTab"
+            }
+          }
+        }
+      },
       "BudgetPolicy": {
         "type": "object",
         "required": [
@@ -7486,6 +7809,37 @@
             "type": "string"
           },
           "path": {
+            "type": "string"
+          }
+        }
+      },
+      "ExtractedTabContent": {
+        "type": "object",
+        "required": [
+          "url",
+          "title",
+          "text"
+        ],
+        "properties": {
+          "metaDescription": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "selection": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
             "type": "string"
           }
         }
@@ -9511,6 +9865,23 @@
           }
         }
       },
+      "NavigateTabRequest": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "room": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
       "NotebookDriftCheckRequest": {
         "type": "object",
         "required": [
@@ -9756,6 +10127,23 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "OpenTabRequest": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "room": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": "string"
           }
         }
       },
@@ -11409,6 +11797,53 @@
           }
         }
       },
+      "TabNavigationEntry": {
+        "type": "object",
+        "required": [
+          "id",
+          "url",
+          "title"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "TabNavigationHistory": {
+        "type": "object",
+        "required": [
+          "currentIndex",
+          "canGoBack",
+          "canGoForward",
+          "entries"
+        ],
+        "properties": {
+          "canGoBack": {
+            "type": "boolean"
+          },
+          "canGoForward": {
+            "type": "boolean"
+          },
+          "currentIndex": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TabNavigationEntry"
+            }
+          }
+        }
+      },
       "TargetPolicyCheckResponse": {
         "type": "object",
         "required": [
@@ -12376,6 +12811,12 @@
           "content": {
             "type": "string"
           },
+          "expectedModified": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "path": {
             "type": "string"
           }
@@ -12392,6 +12833,12 @@
           "bytesWritten": {
             "type": "integer",
             "minimum": 0
+          },
+          "modified": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "ok": {
             "type": "boolean"
