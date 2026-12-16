@@ -18,6 +18,10 @@ import fsp from "node:fs/promises";
 import { dirname } from "node:path";
 import type { CDPClient } from "./cdp-client";
 import { isOwnedTarget } from "./owned-targets";
+import {
+  buildReaderDistillerInjectScript,
+  type ReaderStylePayload,
+} from "../../src/lib/browser/reader-appearance";
 import { BrowserError, type BrowserTab } from "./types";
 import { browserStatePath } from "./paths";
 import { WEBSTORE_HOOK_SCRIPT } from "./webstore-hook";
@@ -83,6 +87,8 @@ function isInternalTarget(info: TargetInfo): boolean {
 export class BrowserSession extends EventEmitter {
   private readonly targets = new Map<string, TargetInfo>();
   private readonly sessions = new Map<string, string>(); // targetId -> sessionId
+  private readonly readerScriptIds = new Map<string, string>(); // sessionId -> addScript id
+  private readerStyleScript: string | null = null;
   private readonly fitWidthTargets = new Map<string, FitWidthState>();
   private activeTargetId: string | null = null;
   private persistTimer: NodeJS.Timeout | null = null;
@@ -144,10 +150,30 @@ export class BrowserSession extends EventEmitter {
       }
       if (!targetId) return;
       const info = this.targets.get(targetId);
+      if (info && frame.url.startsWith("chrome-distiller://") && this.readerStyleScript) {
+        void this.cdp
+          .send("Runtime.evaluate", { expression: this.readerStyleScript }, sessionId)
+          .catch(() => {});
+      }
       if (!info || info.url === frame.url) return;
       info.url = frame.url;
       info.title = "";
       this.emitTab("tab-updated", targetId);
+    });
+    this.cdp.onEvent("Page.domContentEventFired", (event) => {
+      const sessionId = event.sessionId;
+      if (!sessionId || !this.readerStyleScript) return;
+      for (const [tid, sid] of this.sessions) {
+        if (sid === sessionId) {
+          const info = this.targets.get(tid);
+          if (info?.url.startsWith("chrome-distiller://")) {
+            void this.cdp
+              .send("Runtime.evaluate", { expression: this.readerStyleScript }, sessionId)
+              .catch(() => {});
+          }
+          break;
+        }
+      }
     });
     this.cdp.onEvent("Page.navigatedWithinDocument", (event) => {
       const sessionId = event.sessionId;
@@ -196,8 +222,10 @@ export class BrowserSession extends EventEmitter {
     const info = this.targets.get(targetId);
     if (!info) return;
     const tab = this.toTab(info);
+    const removedSid = this.sessions.get(targetId);
     this.targets.delete(targetId);
     this.sessions.delete(targetId);
+    if (removedSid) this.readerScriptIds.delete(removedSid);
     this.fitWidthTargets.delete(targetId);
     if (this.activeTargetId === targetId) this.activeTargetId = null;
     if (tab) this.emit("tab-closed", tab);
@@ -253,6 +281,62 @@ export class BrowserSession extends EventEmitter {
     await this.cdp
       .send("Runtime.addBinding", { name: "cabinetInstallExtension" }, sessionId)
       .catch(() => {});
+    if (this.readerStyleScript) {
+      const added = (await this.cdp
+        .send(
+          "Page.addScriptToEvaluateOnNewDocument",
+          { source: this.readerStyleScript },
+          sessionId,
+        )
+        .catch(() => undefined)) as { identifier?: string } | undefined;
+      if (added?.identifier) {
+        this.readerScriptIds.set(sessionId, added.identifier);
+      }
+      for (const [tid, sid] of this.sessions) {
+        if (sid === sessionId && this.targets.get(tid)?.url.startsWith("chrome-distiller://")) {
+          await this.cdp
+            .send("Runtime.evaluate", { expression: this.readerStyleScript }, sessionId)
+            .catch(() => {});
+          break;
+        }
+      }
+    }
+  }
+
+  async setReaderStyle(style: Partial<ReaderStylePayload>): Promise<number> {
+    const script = buildReaderDistillerInjectScript(style);
+    this.readerStyleScript = script;
+
+    for (const sessionId of [...this.sessions.values()]) {
+      const prevIdent = this.readerScriptIds.get(sessionId);
+      if (prevIdent) {
+        await this.cdp
+          .send(
+            "Page.removeScriptToEvaluateOnNewDocument",
+            { identifier: prevIdent },
+            sessionId,
+          )
+          .catch(() => {});
+        this.readerScriptIds.delete(sessionId);
+      }
+      const added = (await this.cdp
+        .send("Page.addScriptToEvaluateOnNewDocument", { source: script }, sessionId)
+        .catch(() => undefined)) as { identifier?: string } | undefined;
+      if (added?.identifier) {
+        this.readerScriptIds.set(sessionId, added.identifier);
+      }
+    }
+
+    let applied = 0;
+    for (const info of [...this.targets.values()]) {
+      if (!info.url.startsWith("chrome-distiller://")) continue;
+      try {
+        const sessionId = await this.sessionFor(info.targetId);
+        await this.cdp.send("Runtime.evaluate", { expression: script }, sessionId);
+        applied += 1;
+      } catch {}
+    }
+    return applied;
   }
 
   private requireTarget(id: string): TargetInfo {
@@ -275,33 +359,80 @@ export class BrowserSession extends EventEmitter {
   /**
    * Chrome's own tab strip changes the active tab without any Target event we
    * can rely on, so the tracked activeTargetId goes stale. The ground truth is
-   * each page's document.visibilityState: exactly one page target is "visible"
-   * (the frontmost tab of a non-minimized window). If several report visible
-   * (multi-window) we keep the current active when it is among them.
+   * each page's document.visibilityState + document.hasFocus(): prefer the
+   * focused visible tab (handles foreground link clicks and multi-window
+   * transitions), fall back to a visible tab (keeping the current active when
+   * focus is in the Cabinet shell), or a newer unavailable tab if the previous
+   * active tab has become hidden while a newly opened tab is still navigating.
    */
   async refreshActiveTab(): Promise<void> {
-    const checks = [...this.targets.values()]
-      .filter((info) => !isInternalTarget(info))
-      .map(async (info) => {
-        try {
-          const sessionId = await this.sessionFor(info.targetId);
-          const result = (await this.cdp.send(
+    const candidates = [...this.targets.values()].filter((info) => !isInternalTarget(info));
+    if (candidates.length === 0) return;
+
+    type Probe = { id: string; order: number; state: "known"; visible: boolean; focused: boolean } | { id: string; order: number; state: "unavailable" };
+
+    const checks = candidates.map(async (info, order): Promise<Probe> => {
+      try {
+        const sessionId = await this.sessionFor(info.targetId);
+        const result = (await Promise.race([
+          this.cdp.send(
             "Runtime.evaluate",
-            { expression: "document.visibilityState", returnByValue: true },
+            {
+              expression: "({ v: document.visibilityState === 'visible', f: document.hasFocus() })",
+              returnByValue: true,
+            },
             sessionId,
-          )) as { result?: { value?: unknown } } | undefined;
-          return result?.result?.value === "visible" ? info.targetId : null;
-        } catch {
-          return null;
+          ),
+          new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 300)),
+        ])) as { result?: { value?: { v?: unknown; f?: unknown } } } | undefined;
+        const val = result?.result?.value;
+        if (val && typeof val.v === "boolean") {
+          return {
+            id: info.targetId,
+            order,
+            state: "known",
+            visible: val.v,
+            focused: Boolean(val.f),
+          };
         }
-      });
-    const visible = (await Promise.all(checks)).filter(
-      (id): id is string => id !== null,
-    );
-    if (visible.length === 0) return;
+        return { id: info.targetId, order, state: "unavailable" };
+      } catch {
+        return { id: info.targetId, order, state: "unavailable" };
+      }
+    });
+
+    const probes = await Promise.all(checks);
     const previous = this.activeTargetId;
-    const next = previous && visible.includes(previous) ? previous : visible[0];
-    if (next === previous) return;
+
+    const focusedVisible = probes.filter((p) => p.state === "known" && p.visible && p.focused);
+    const visible = probes.filter((p) => p.state === "known" && p.visible);
+
+    let next: string | null = null;
+    if (focusedVisible.length > 0) {
+      next =
+        previous && focusedVisible.some((p) => p.id === previous)
+          ? previous
+          : focusedVisible[focusedVisible.length - 1].id;
+    } else if (visible.length > 0) {
+      next =
+        previous && visible.some((p) => p.id === previous)
+          ? previous
+          : visible[visible.length - 1].id;
+    } else {
+      const prevProbe = previous ? probes.find((p) => p.id === previous) : undefined;
+      const prevKnownHidden = !prevProbe || (prevProbe.state === "known" && !prevProbe.visible);
+      if (prevKnownHidden) {
+        const minOrder = prevProbe ? prevProbe.order : -1;
+        const newerUnavailable = probes.filter(
+          (p) => p.state === "unavailable" && p.id !== previous && p.order > minOrder,
+        );
+        if (newerUnavailable.length > 0) {
+          next = newerUnavailable[newerUnavailable.length - 1].id;
+        }
+      }
+    }
+
+    if (!next || next === previous) return;
     this.activeTargetId = next;
     const prevTab = previous ? this.toTab(this.targets.get(previous)) : null;
     const nextTab = this.toTab(this.targets.get(next));
@@ -1046,13 +1177,22 @@ export class BrowserSession extends EventEmitter {
     // Ephemeral pages aren't worth restoring: about:blank launch debris and
     // chrome-extension:// pages (welcome/onboarding, options, the host
     // side-panel) are transient UI, not content the user browsed to.
-    const restorable = (tabUrl: string) =>
-      tabUrl !== "about:blank" && !tabUrl.startsWith("chrome-extension://");
+    const restorableUrl = (tabUrl: string): string | null => {
+      if (tabUrl === "about:blank" || tabUrl.startsWith("chrome-extension://")) return null;
+      if (tabUrl.startsWith("chrome-distiller://")) {
+        try {
+          const inner = new URL(tabUrl).searchParams.get("url");
+          if (inner && /^https?:\/\//i.test(inner)) return inner;
+        } catch {}
+        return null;
+      }
+      return tabUrl;
+    };
     const tabs = this.listTabs()
-      .map((tab) => tab.url)
-      .filter(restorable);
-    const active = this.listTabs().find((tab) => tab.active)?.url;
-    const activeTab = active && restorable(active) ? active : undefined;
+      .map((tab) => restorableUrl(tab.url))
+      .filter((u): u is string => u !== null);
+    const activeRaw = this.listTabs().find((tab) => tab.active)?.url;
+    const activeTab = activeRaw ? (restorableUrl(activeRaw) ?? undefined) : undefined;
     const bounds = this.pendingBounds ?? (existing.bounds as Record<string, unknown> | undefined);
     const next = {
       ...existing,

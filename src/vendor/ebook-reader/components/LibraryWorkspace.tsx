@@ -165,6 +165,19 @@ export function LibraryWorkspace({
   const [newShelfName, setNewShelfName] = useState("");
   const [shelfMenuBookId, setShelfMenuBookId] = useState<string | null>(null);
 
+  // Permanent book deletion confirmation dialog
+  const [deleteTarget, setDeleteTarget] = useState<LibraryItemRecord | null>(null);
+  const [deletingBook, setDeletingBook] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const deleteDialogRef = useRef<HTMLDialogElement | null>(null);
+
+  // Background AI cover resolution for coverless ebooks
+  const [resolvingCoverIds, setResolvingCoverIds] = useState<Record<string, boolean>>({});
+  const attemptedCoverIdsRef = useRef<Set<string>>(new Set());
+  const coverQueueRef = useRef<string[]>([]);
+  const activeCoverWorkersRef = useRef(0);
+  const coverGenRef = useRef(0);
+
   // Workbench state
   const [workbenchTab, setWorkbenchTab] = useState<WorkbenchTab>("highlights");
   const [workbenchQuery, setWorkbenchQuery] = useState("");
@@ -318,14 +331,119 @@ export function LibraryWorkspace({
 
   // Cached-first mount (`sync=0`) followed by one background sync (`sync=1`) per room.
   useEffect(() => {
+    const coverGen = coverGenRef;
+    coverGen.current++;
+    coverQueueRef.current = [];
+    attemptedCoverIdsRef.current.clear();
+    setResolvingCoverIds({});
     setItems([]);
     setShelves([]);
     setAnnotations([]);
     setWords([]);
     setSyncIssue(null);
     void coordinator.loadLibrary(roomPath);
-    return () => coordinator.invalidate();
+    return () => {
+      coverGen.current++;
+      coordinator.invalidate();
+    };
   }, [coordinator, roomPath]);
+
+  // Automatically ask the default AI agent to find or generate covers for ebooks
+  // that have no embedded cover, bounded to 2 concurrent requests.
+  useEffect(() => {
+    const resolveCover = adapter.resolveItemCover;
+    if (!resolveCover) return;
+    const gen = coverGenRef.current;
+
+    let enqueued = false;
+    for (const item of items) {
+      if (
+        (item.kind === "epub" || item.kind === "pdf") &&
+        !item.coverUrl &&
+        !attemptedCoverIdsRef.current.has(item.id)
+      ) {
+        attemptedCoverIdsRef.current.add(item.id);
+        coverQueueRef.current.push(item.id);
+        enqueued = true;
+      }
+    }
+    if (!enqueued) return;
+
+    const drain = () => {
+      while (activeCoverWorkersRef.current < 2 && coverQueueRef.current.length > 0) {
+        const nextId = coverQueueRef.current.shift();
+        if (!nextId) break;
+        activeCoverWorkersRef.current++;
+        setResolvingCoverIds((prev) => ({ ...prev, [nextId]: true }));
+        void resolveCover(nextId)
+          .then((updated) => {
+            if (coverGenRef.current !== gen || !updated?.coverUrl) return;
+            setItems((prev) =>
+              prev.map((it) =>
+                it.id === updated.id
+                  ? { ...it, coverUrl: updated.coverUrl, updatedAt: updated.updatedAt }
+                  : it
+              )
+            );
+          })
+          .catch(() => {
+            // Keep fallback cover silently on failure.
+          })
+          .finally(() => {
+            activeCoverWorkersRef.current = Math.max(0, activeCoverWorkersRef.current - 1);
+            if (coverGenRef.current === gen) {
+              setResolvingCoverIds((prev) => {
+                if (!prev[nextId]) return prev;
+                const copy = { ...prev };
+                delete copy[nextId];
+                return copy;
+              });
+              drain();
+            }
+          });
+      }
+    };
+
+    drain();
+  }, [adapter, items]);
+
+  // Sync native confirmation <dialog> open state with deleteTarget.
+  useEffect(() => {
+    const dlg = deleteDialogRef.current;
+    if (!dlg) return;
+    if (deleteTarget) {
+      if (!dlg.open) {
+        if (typeof dlg.showModal === "function") dlg.showModal();
+        else dlg.setAttribute("open", "");
+      }
+    } else if (dlg.open) {
+      if (typeof dlg.close === "function") dlg.close();
+      else dlg.removeAttribute("open");
+    }
+  }, [deleteTarget]);
+
+  const handleConfirmDeleteBook = useCallback(async () => {
+    if (!deleteTarget || !adapter.deleteItem || deletingBook) return;
+    setDeletingBook(true);
+    setDeleteError(null);
+    const targetId = deleteTarget.id;
+    try {
+      await adapter.deleteItem(targetId);
+      setItems((prev) => prev.filter((it) => it.id !== targetId));
+      setShelves((prev) =>
+        prev.map((sh) => ({
+          ...sh,
+          itemIds: sh.itemIds.filter((id) => id !== targetId),
+        }))
+      );
+      setAnnotations((prev) => prev.filter((a) => a.itemId !== targetId));
+      setDeleteTarget(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : "Failed to delete book");
+    } finally {
+      setDeletingBook(false);
+    }
+  }, [adapter, deleteTarget, deletingBook]);
 
   // Defer Workbench (annotations + vocabulary) fetches until the Workbench tab is opened.
   useEffect(() => {
@@ -774,22 +892,50 @@ export function LibraryWorkspace({
                           />
                         )}
 
-                        {/* Top-right favorite badge (Theorem style) */}
-                        <button
-                          type="button"
-                          aria-label={item.favorite ? "Remove from favorites" : "Add to favorites"}
-                          onClick={(e) => void handleToggleFavorite(item, e)}
-                          className={`absolute end-2 top-2 z-10 inline-flex h-6 w-6 items-center justify-center rounded-xs shadow-xs transition-opacity ${
-                            item.favorite
-                              ? "bg-primary text-primary-foreground opacity-100"
-                              : "bg-background/90 text-foreground opacity-0 group-hover:opacity-100"
-                          }`}
-                        >
-                          <Heart
-                            className="h-3.5 w-3.5"
-                            fill={item.favorite ? "currentColor" : "none"}
-                          />
-                        </button>
+                        {/* Top-right hover actions (delete + favorite) */}
+                        <div className="absolute end-2 top-2 z-10 flex items-center gap-1">
+                          {adapter.deleteItem && (
+                            <button
+                              type="button"
+                              title="Delete book"
+                              aria-label={`Delete ${item.title}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setDeleteError(null);
+                                setDeleteTarget(item);
+                              }}
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-xs bg-background/90 text-foreground opacity-0 shadow-xs transition-opacity hover:bg-destructive hover:text-destructive-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            aria-label={item.favorite ? "Remove from favorites" : "Add to favorites"}
+                            onClick={(e) => void handleToggleFavorite(item, e)}
+                            className={`inline-flex h-6 w-6 items-center justify-center rounded-xs shadow-xs transition-opacity focus-visible:opacity-100 ${
+                              item.favorite
+                                ? "bg-primary text-primary-foreground opacity-100"
+                                : "bg-background/90 text-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                            }`}
+                          >
+                            <Heart
+                              className="h-3.5 w-3.5"
+                              fill={item.favorite ? "currentColor" : "none"}
+                            />
+                          </button>
+                        </div>
+
+                        {/* Subtle cover-fetching indicator while default AI agent resolves cover */}
+                        {!item.coverUrl && resolvingCoverIds[item.id] && (
+                          <span
+                            role="status"
+                            className="absolute bottom-2 end-2 z-10 inline-flex items-center gap-1 rounded-xs bg-zinc-900/80 px-1.5 py-0.5 text-[10px] font-medium text-stone-100 shadow-xs backdrop-blur-xs"
+                          >
+                            <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                            <span>Finding cover…</span>
+                          </span>
+                        )}
 
                         {/* Bottom-left quick resume badge */}
                         {pct > 0 && pct < 98 && (
@@ -875,11 +1021,15 @@ export function LibraryWorkspace({
                     <article
                       key={item.id}
                       onClick={() => adapter.openItem(item)}
-                      className="flex cursor-pointer items-center gap-3 p-3 transition-colors hover:bg-accent/50"
+                      className="group flex cursor-pointer items-center gap-3 p-3 transition-colors hover:bg-accent/50"
                     >
-                      <div className="h-12 w-8 shrink-0 overflow-hidden rounded border bg-muted">
+                      <div className="relative h-12 w-8 shrink-0 overflow-hidden rounded border bg-muted">
                         {item.coverUrl ? (
                           <img src={item.coverUrl} alt="" className="h-full w-full object-cover" />
+                        ) : resolvingCoverIds[item.id] ? (
+                          <div className="flex h-full w-full items-center justify-center text-muted-foreground">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          </div>
                         ) : (
                           <div className="flex h-full w-full items-center justify-center text-[9px] font-semibold uppercase text-muted-foreground">
                             {item.kind}
@@ -898,8 +1048,24 @@ export function LibraryWorkspace({
                         {item.annotationCount > 0 && (
                           <span>{item.annotationCount} highlights</span>
                         )}
+                        {adapter.deleteItem && (
+                          <button
+                            type="button"
+                            title="Delete book"
+                            aria-label={`Delete ${item.title}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDeleteError(null);
+                              setDeleteTarget(item);
+                            }}
+                            className="rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
+                          aria-label={item.favorite ? "Remove from favorites" : "Add to favorites"}
                           onClick={(e) => void handleToggleFavorite(item, e)}
                           className={item.favorite ? "text-primary" : "hover:text-foreground"}
                         >
@@ -1660,6 +1826,77 @@ export function LibraryWorkspace({
           </div>
         )}
       </div>
+
+      {/* Permanent deletion confirmation dialog */}
+      <dialog
+        ref={deleteDialogRef}
+        aria-labelledby="library-delete-dialog-title"
+        aria-describedby="library-delete-dialog-desc"
+        onCancel={(e) => {
+          if (deletingBook) {
+            e.preventDefault();
+            return;
+          }
+          setDeleteTarget(null);
+        }}
+        onClick={(e) => {
+          if (e.target === deleteDialogRef.current && !deletingBook) {
+            setDeleteTarget(null);
+          }
+        }}
+        className="m-auto w-full max-w-sm rounded-xl border bg-background p-5 text-foreground shadow-xl backdrop:bg-black/45 backdrop:backdrop-blur-xs"
+      >
+        {deleteTarget && (
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <h2 id="library-delete-dialog-title" className="text-sm font-semibold">
+                Delete from Library?
+              </h2>
+              <p id="library-delete-dialog-desc" className="text-xs leading-relaxed text-muted-foreground">
+                {deleteTarget.virtualPath
+                  ? "This permanently deletes the file from your room and removes its reading progress and highlights from the Library."
+                  : "This permanently removes this item and its reading progress and highlights from the Library."}
+              </p>
+            </div>
+            <div className="rounded-md border bg-muted/40 px-3 py-2 text-xs">
+              <div className="font-medium text-foreground break-words">{deleteTarget.title}</div>
+              {deleteTarget.virtualPath && (
+                <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+                  {deleteTarget.virtualPath}
+                </div>
+              )}
+            </div>
+            {deleteError && (
+              <p role="alert" className="text-xs text-destructive">
+                {deleteError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deletingBook}
+                onClick={() => setDeleteTarget(null)}
+                className="inline-flex h-8 items-center rounded-md border bg-background px-3 text-xs font-medium text-foreground hover:bg-accent disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingBook}
+                onClick={() => void handleConfirmDeleteBook()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-destructive px-3 text-xs font-semibold text-destructive-foreground hover:opacity-90 disabled:opacity-50"
+              >
+                {deletingBook ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" />
+                )}
+                <span>{deletingBook ? "Deleting…" : "Delete Permanently"}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </dialog>
     </div>
   );
 }

@@ -45,28 +45,99 @@ pub fn covers_cache_dir(data_dir: &Path) -> PathBuf {
     data_dir.join(".cache").join("library").join("covers")
 }
 
-pub fn read_cached_cover(data_dir: &Path, sha: &str) -> CoreResult<Vec<u8>> {
+pub fn sniff_cover_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return "image/png";
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return "image/jpeg";
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return "image/webp";
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return "image/gif";
+    }
+    let head = std::str::from_utf8(&bytes[..bytes.len().min(512)])
+        .unwrap_or("")
+        .trim_start();
+    if head.starts_with("<svg") || (head.starts_with("<?xml") && head.contains("<svg")) {
+        return "image/svg+xml";
+    }
+    "image/jpeg"
+}
+
+fn cover_ext_for_mime(mime: &str) -> &'static str {
+    match mime {
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/svg+xml" => "svg",
+        _ => "jpg",
+    }
+}
+
+pub fn read_cached_cover_with_mime(data_dir: &Path, sha: &str) -> CoreResult<(Vec<u8>, &'static str)> {
     if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(CoreError::InvalidPath("Invalid cover hash".to_string()));
     }
-    let path = covers_cache_dir(data_dir).join(format!("{sha}.jpg"));
-    if !path.is_file() {
-        return Err(CoreError::NotFound("Cover not found".to_string()));
+    let dir = covers_cache_dir(data_dir);
+    for ext in ["jpg", "png", "webp", "svg"] {
+        let path = dir.join(format!("{sha}.{ext}"));
+        if path.is_file() {
+            let bytes = fs::read(path)?;
+            let mime = sniff_cover_mime(&bytes);
+            return Ok((bytes, mime));
+        }
     }
-    Ok(fs::read(path)?)
+    Err(CoreError::NotFound("Cover not found".to_string()))
 }
 
-fn write_cached_cover(data_dir: &Path, jpeg: &[u8]) -> CoreResult<String> {
-    let hash = sha256_hex(jpeg);
+pub fn read_cached_cover(data_dir: &Path, sha: &str) -> CoreResult<Vec<u8>> {
+    read_cached_cover_with_mime(data_dir, sha).map(|(bytes, _)| bytes)
+}
+
+pub(crate) fn write_cached_cover_with_mime(
+    data_dir: &Path,
+    bytes: &[u8],
+    mime: &str,
+) -> CoreResult<String> {
+    let hash = sha256_hex(bytes);
     let dir = covers_cache_dir(data_dir);
     fs::create_dir_all(&dir)?;
-    let target = dir.join(format!("{hash}.jpg"));
+    let ext = cover_ext_for_mime(mime);
+    let target = dir.join(format!("{hash}.{ext}"));
     if !target.exists() {
         let mut tmp = NamedTempFile::new_in(&dir)?;
-        std::io::Write::write_all(&mut tmp, jpeg)?;
+        std::io::Write::write_all(&mut tmp, bytes)?;
         tmp.persist(&target).map_err(|e| CoreError::Io(e.error))?;
     }
     Ok(hash)
+}
+
+fn write_cached_cover(data_dir: &Path, jpeg: &[u8]) -> CoreResult<String> {
+    write_cached_cover_with_mime(data_dir, jpeg, "image/jpeg")
+}
+
+fn remove_cached_cover_if_unused(data_dir: &Path, db: &CabinetDb, sha: &str) {
+    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return;
+    }
+    let refs: i64 = db
+        .with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM library_items WHERE cover_sha256 = ?1",
+                params![sha],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap_or(1);
+    if refs > 0 {
+        return;
+    }
+    let dir = covers_cache_dir(data_dir);
+    for ext in ["jpg", "png", "webp", "svg"] {
+        let _ = fs::remove_file(dir.join(format!("{sha}.{ext}")));
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -915,6 +986,116 @@ pub fn update_library_item(
         Ok(())
     })?;
 
+    get_library_item(db, id)?.ok_or_else(|| CoreError::NotFound(id.to_string()))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeletedLibraryItemDto {
+    pub id: String,
+    pub kind: String,
+    pub virtual_path: Option<String>,
+}
+
+/// Permanently remove an item from the Library: deletes the underlying `.epub`/`.pdf`
+/// file (or saved RSS snapshot) from disk, deletes the `library_items` record (cascading
+/// progress, annotations, and shelf memberships), and cleans up any unreferenced cached cover.
+/// Sibling `.notes.md` files are preserved so user-written reading notes are never lost.
+pub fn delete_library_item(
+    data_dir: &Path,
+    db: &CabinetDb,
+    id: &str,
+) -> CoreResult<DeletedLibraryItemDto> {
+    let _guard = db.lock_library_mutations();
+    let existing: Option<(String, String, Option<String>, Option<String>)> = db.with_conn(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT kind, room_path, virtual_path, cover_sha256 FROM library_items WHERE id = ?1",
+                params![id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?)
+    })?;
+
+    let (kind, room_path, virtual_path, cover_sha) = existing
+        .ok_or_else(|| CoreError::NotFound(format!("Library item not found: {id}")))?;
+
+    if matches!(kind.as_str(), "epub" | "pdf") {
+        if let Some(ref vpath) = virtual_path {
+            let abs = resolve_content_path(data_dir, vpath)?;
+            match fs::symlink_metadata(&abs) {
+                Ok(meta) if meta.is_file() || meta.file_type().is_symlink() => {
+                    fs::remove_file(&abs)?;
+                }
+                Ok(_) => {
+                    return Err(CoreError::InvalidPath(format!(
+                        "Refusing to delete non-file path: {vpath}"
+                    )));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(CoreError::Io(err)),
+            }
+        }
+    } else if kind == "rss_article" {
+        if let Ok(snap_path) = rss_article_snapshot_path(data_dir, &room_path, id) {
+            if snap_path.is_file() {
+                let _ = fs::remove_file(&snap_path);
+            }
+        }
+    }
+
+    db.with_conn(|conn| {
+        conn.execute("DELETE FROM library_items WHERE id = ?1", params![id])?;
+        Ok(())
+    })?;
+
+    if let Some(ref sha) = cover_sha {
+        remove_cached_cover_if_unused(data_dir, db, sha);
+    }
+
+    Ok(DeletedLibraryItemDto {
+        id: id.to_string(),
+        kind,
+        virtual_path,
+    })
+}
+
+pub fn set_library_item_cover(
+    data_dir: &Path,
+    db: &CabinetDb,
+    id: &str,
+    cover_bytes: &[u8],
+    cover_mime: &str,
+) -> CoreResult<LibraryItemDto> {
+    let _guard = db.lock_library_mutations();
+    let old_sha: Option<String> = db.with_conn(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT cover_sha256 FROM library_items WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    })?;
+    // Ensure item still exists
+    if get_library_item(db, id)?.is_none() {
+        return Err(CoreError::NotFound(format!("Library item not found: {id}")));
+    }
+    let sha = write_cached_cover_with_mime(data_dir, cover_bytes, cover_mime)?;
+    let now = now_iso();
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE library_items SET cover_sha256 = ?2, cover_mime = ?3, updated_at = ?4 WHERE id = ?1",
+            params![id, sha, cover_mime, now],
+        )?;
+        Ok(())
+    })?;
+    if let Some(prev) = old_sha {
+        if prev != sha {
+            remove_cached_cover_if_unused(data_dir, db, &prev);
+        }
+    }
     get_library_item(db, id)?.ok_or_else(|| CoreError::NotFound(id.to_string()))
 }
 
@@ -2542,5 +2723,103 @@ mod tests {
             plan.iter().any(|p| p.contains("SEARCH reading_progress")),
             "expected indexed SEARCH plan, got {plan:?}"
         );
+    }
+
+    #[test]
+    fn delete_library_item_removes_file_db_rows_and_unused_cover_while_keeping_notes() {
+        let dir = TempDir::new().unwrap();
+        let db = CabinetDb::open(dir.path()).unwrap();
+        let pdf_path = dir.path().join("study/books/guide.pdf");
+        fs::create_dir_all(pdf_path.parent().unwrap()).unwrap();
+        fs::write(&pdf_path, b"%PDF-1.4\n%fake\n").unwrap();
+
+        let indexed = index_file_item(dir.path(), &db, "study/books/guide.pdf").unwrap();
+        assert!(indexed.cover_url.is_none());
+
+        // Attach a generated SVG cover and verify MIME sniffing + persistence
+        let svg_cover = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 600\"><rect width=\"400\" height=\"600\" fill=\"#223344\"/></svg>";
+        let with_cover =
+            set_library_item_cover(dir.path(), &db, &indexed.id, svg_cover, "image/svg+xml")
+                .unwrap();
+        let cover_url = with_cover.cover_url.as_deref().unwrap();
+        let sha = cover_url.strip_prefix("/api/library/covers/").unwrap();
+        let (cover_bytes, mime) = read_cached_cover_with_mime(dir.path(), sha).unwrap();
+        assert_eq!(mime, "image/svg+xml");
+        assert_eq!(cover_bytes, svg_cover);
+
+        // Add reading progress, annotation (creating sibling .notes.md), and shelf membership
+        upsert_reading_progress(
+            &db,
+            &indexed.id,
+            &UpsertProgressRequest {
+                cfi: Some("page:2".into()),
+                fraction: 0.25,
+                chapter_href: None,
+                chapter_title: None,
+                current_page: Some(2),
+                total_pages: Some(8),
+            },
+        )
+        .unwrap();
+        upsert_annotation(
+            dir.path(),
+            &db,
+            &indexed.id,
+            &UpsertAnnotationRequest {
+                id: None,
+                kind: "highlight".into(),
+                cfi: "page:2".into(),
+                chapter_href: None,
+                chapter_title: Some("Intro".into()),
+                quote: "Key idea".into(),
+                note: None,
+                color: Some("yellow".into()),
+            },
+        )
+        .unwrap();
+        let shelf = create_shelf(&db, "study", "AI").unwrap();
+        set_shelf_membership(&db, &shelf.id, &indexed.id, true).unwrap();
+        let notes_file = dir.path().join("study/books/guide.notes.md");
+        assert!(notes_file.is_file());
+
+        // Permanently delete the ebook from Library
+        let deleted = delete_library_item(dir.path(), &db, &indexed.id).unwrap();
+        assert_eq!(deleted.id, indexed.id);
+        assert_eq!(deleted.virtual_path.as_deref(), Some("study/books/guide.pdf"));
+        assert!(!pdf_path.exists(), "underlying PDF must be deleted from disk");
+        assert!(notes_file.is_file(), "user's sibling .notes.md must be preserved");
+        assert!(get_library_item(&db, &indexed.id).unwrap().is_none());
+        assert!(read_cached_cover_with_mime(dir.path(), sha).is_err(), "unused cover must be cleaned up");
+        assert!(list_annotations(&db, Some(&indexed.id), None, None).unwrap().is_empty());
+        assert!(list_shelves(&db, Some("study")).unwrap()[0].item_ids.is_empty());
+
+        // Re-sync must NOT bring the deleted ebook back
+        let outcome = sync_room_library(dir.path(), &db, Some("study")).unwrap();
+        assert_eq!(outcome.indexed, 0);
+        assert!(list_library_items(&db, &LibraryListQuery::default()).unwrap().is_empty());
+
+        // Saved RSS article deletion cleans up its snapshot file too
+        let saved_rss = save_rss_article_to_library(
+            dir.path(),
+            &db,
+            &SaveRssArticleRequest {
+                room_path: "study".into(),
+                article_id: "art-del-1".into(),
+                feed_id: "feed-1".into(),
+                feed_name: "News".into(),
+                title: "Delete Me".into(),
+                authors: vec![],
+                url: None,
+                published_at: None,
+                html: "<p>Body</p>".into(),
+                text: "Body".into(),
+            },
+        )
+        .unwrap();
+        let snap_path = rss_article_snapshot_path(dir.path(), "study", &saved_rss.id).unwrap();
+        assert!(snap_path.is_file());
+        delete_library_item(dir.path(), &db, &saved_rss.id).unwrap();
+        assert!(!snap_path.exists());
+        assert!(get_library_item(&db, &saved_rss.id).unwrap().is_none());
     }
 }

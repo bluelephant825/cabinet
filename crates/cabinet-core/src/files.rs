@@ -144,15 +144,24 @@ fn resolve_markdown_target(data_dir: &Path, virtual_path: &str) -> CoreResult<(S
         return Err(CoreError::InvalidPath("page path cannot be empty".into()));
     }
 
-    // Try exact path if it already ends in .md/.mdx, else try `<path>.md` then `<path>/index.md`.
+    // Try exact path if it already ends in .md/.mdx, else try `<path>.mdx`, `<path>.md`,
+    // `<path>/index.mdx`, then `<path>/index.md` (mirroring `src/lib/storage/page-io.ts`).
     if normalized.ends_with(".md") || normalized.ends_with(".mdx") {
         let fs_path = resolve_content_path(data_dir, &normalized)?;
         return Ok((normalized, fs_path));
     }
 
+    let direct_mdx = resolve_content_path(data_dir, &format!("{normalized}.mdx"))?;
+    if direct_mdx.is_file() {
+        return Ok((normalized, direct_mdx));
+    }
     let direct_md = resolve_content_path(data_dir, &format!("{normalized}.md"))?;
     if direct_md.is_file() {
         return Ok((normalized, direct_md));
+    }
+    let index_mdx = resolve_content_path(data_dir, &format!("{normalized}/index.mdx"))?;
+    if index_mdx.is_file() {
+        return Ok((normalized, index_mdx));
     }
     let index_md = resolve_content_path(data_dir, &format!("{normalized}/index.md"))?;
     if index_md.is_file() {
@@ -279,6 +288,8 @@ pub fn move_page(
         }
         let target = if to_norm.ends_with(".md") || to_norm.ends_with(".mdx") {
             to_norm.clone()
+        } else if md_fs.extension().and_then(|e| e.to_str()) == Some("mdx") {
+            format!("{to_norm}.mdx")
         } else {
             format!("{to_norm}.md")
         };
@@ -373,8 +384,16 @@ pub fn write_page_with_frontmatter(
         && existing_fs.file_name().and_then(|n| n.to_str()) == Some("index.md")
     {
         format!("{normalized}/index.md")
+    } else if existing_fs.is_file()
+        && existing_fs.file_name().and_then(|n| n.to_str()) == Some("index.mdx")
+    {
+        format!("{normalized}/index.mdx")
     } else if normalized.ends_with(".md") || normalized.ends_with(".mdx") {
         normalized.clone()
+    } else if existing_fs.is_file()
+        && existing_fs.extension().and_then(|e| e.to_str()) == Some("mdx")
+    {
+        format!("{normalized}.mdx")
     } else {
         format!("{normalized}.md")
     };

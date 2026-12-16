@@ -28,7 +28,7 @@ function evaluate(source: string, globals: Record<string, unknown>) {
   return vm.runInNewContext(script, globals);
 }
 
-for (const component of ["tree-node", "tree-view"]) {
+for (const component of ["tree-node", "tree-view", "new-item-menu"]) {
   test(`${component}: New File switches to Cabinet mode before opening the dialog`, () => {
     const source = parseFile(component);
     const handler = findNode(source, (node) =>
@@ -78,7 +78,16 @@ function createHarness(type: string, isPage: boolean, succeeds = true) {
   const sections: unknown[] = [];
   const expanded: string[] = [];
   let closed = false;
-  const path = `My Study/Notes/new.${type === "markdown" ? "md" : type === "chart" ? "chart.json" : type}`;
+  const extByType: Record<string, string> = {
+    markdown: "md",
+    mdx: "mdx",
+    latex: "tex",
+    typst: "typ",
+    chart: "chart.json",
+  };
+  const path = isPage
+    ? "My Study/Notes/new"
+    : `My Study/Notes/new.${extByType[type] ?? type}`;
   const requests: Array<Record<string, unknown>> = [];
   const run = evaluate(createHandler, {
     name: "new",
@@ -122,7 +131,15 @@ function createHarness(type: string, isPage: boolean, succeeds = true) {
 }
 
 for (const [type, isPage] of [
-  ["mermaid", false], ["markdown", true], ["code", false], ["docx", false], ["gdoc", true], ["chart", false],
+  ["mermaid", false],
+  ["markdown", true],
+  ["mdx", true],
+  ["latex", false],
+  ["typst", false],
+  ["code", false],
+  ["docx", false],
+  ["gdoc", true],
+  ["chart", false],
 ] as const) {
   test(`creating ${type} opens the file in Cabinet mode without forcing AI chat`, async () => {
     const previous = useAppStore.getState();
@@ -180,4 +197,35 @@ test("New File offers a native chart asset with the compound .chart.json suffix"
   assert.equal(chart.group, "native");
   assert.equal(chart.ext, ".chart.json");
   assert.equal(chart.icon, "chart-icon");
+});
+
+test("New File offers native MDX, LaTeX, and Typst document types", () => {
+  const expected = [
+    { id: "mdx", ext: ".mdx", iconGlobal: "FileCode" },
+    { id: "latex", ext: ".tex", iconGlobal: "Sigma" },
+    { id: "typst", ext: ".typ", iconGlobal: "FileType" },
+  ] as const;
+
+  for (const item of expected) {
+    const definition = findNode(dialogSource, (node) =>
+      ts.isObjectLiteralExpression(node) &&
+      node.properties.some((property) =>
+        ts.isPropertyAssignment(property) &&
+        property.name.getText(dialogSource) === "id" &&
+        property.initializer.getText(dialogSource) === `"${item.id}"`,
+      ),
+    );
+    const evaluated = evaluate(definition, { [item.iconGlobal]: `${item.id}-icon` });
+    assert.equal(evaluated.group, "native");
+    assert.equal(evaluated.ext, item.ext);
+    assert.equal(evaluated.icon, `${item.id}-icon`);
+  }
+});
+
+test("Sidebar bottom-left plus menu shows New File and renders NewFileDialog", () => {
+  const menuSource = parseFile("new-item-menu");
+  const text = menuSource.getFullText();
+  assert.ok(text.includes('t("dialogs:newFile.trigger")'), "NewItemMenu should render New File label");
+  assert.ok(text.includes("<NewFileDialog"), "NewItemMenu should mount NewFileDialog");
+  assert.ok(!text.includes("<NewPageDialog"), "NewItemMenu should no longer mount NewPageDialog");
 });

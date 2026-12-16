@@ -113,6 +113,186 @@ test("RSS reader keyboard deletion", async (t) => {
         }
       });
     }
+
+    await t.test("open in reader opens original article in browser Reader View without saving to library", async (st) => {
+      const article: RssArticle = {
+        id: "rss-1",
+        feedId: "feed",
+        title: "Gemini agent update",
+        url: "https://example.com/gemini",
+        text: "Article body text",
+        html: "<p>Article body text</p>",
+        authors: ["9to5Google"],
+        categories: [],
+        language: null,
+        publishedAt: "2026-12-14T00:00:00Z",
+        firstSeenAt: "2026-12-14T00:00:00Z",
+        read: false,
+      };
+      const libraryPostCalls: string[] = [];
+      st.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+        const url = new URL(input, "http://localhost");
+        if (url.pathname.startsWith("/api/library/rss-articles") && init?.method === "POST") {
+          libraryPostCalls.push(url.pathname);
+          return Response.json({ item: { id: "lib-1", title: article.title } });
+        }
+        if (url.pathname === "/api/rss/action") {
+          return Response.json({ ok: true });
+        }
+        if (url.pathname === "/api/rss/articles") {
+          return Response.json({
+            articles: [{ ...article, excludedBy: [], feedName: "9to5Google" }],
+            total: 1,
+          });
+        }
+        return Response.json({
+          room: "room",
+          config: emptyConfig(),
+          feeds: [{ id: "feed", name: "9to5Google", folder: "", unread: 1, checkedAt: null }],
+          runs: [],
+          nextRuns: {},
+        });
+      });
+
+      const { buildChromiumReaderUrl } = await import("../../lib/browser/reader-mode");
+      useAppStore.setState({ appMode: "edit", browseUrl: null, browseNavigationRequest: null });
+
+      const root = createRoot(window.document.getElementById("root")!);
+      const click = async (element: Element) => {
+        await act(async () => {
+          element.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+        });
+        await settle();
+      };
+      try {
+        await act(async () => {
+          root.render(createElement(RssReader));
+        });
+        await settle();
+        const row = Array.from(window.document.querySelectorAll("[data-rss-article-area] button")).find(
+          (el) => el.textContent?.includes("Gemini agent update")
+        );
+        assert.ok(row);
+        await click(row);
+
+        const openReaderBtn = Array.from(window.document.querySelectorAll("button")).find((el) =>
+          el.textContent?.includes("Open in Reader")
+        );
+        assert.ok(openReaderBtn, "expected Open in Reader button");
+        await click(openReaderBtn);
+
+        assert.deepEqual(
+          libraryPostCalls,
+          [],
+          "opening an RSS article in Reader View must not save it to the Library"
+        );
+        const state = useAppStore.getState();
+        assert.equal(state.appMode, "browse");
+        assert.equal(state.browseUrl, buildChromiumReaderUrl("https://example.com/gemini"));
+      } finally {
+        await act(async () => root.unmount());
+      }
+    });
+
+    await t.test("resizable column dividers drag, keyboard resize, reset on double-click, and persist", async (st) => {
+      window.localStorage.removeItem("cabinet.rss.column-widths");
+      st.mock.method(globalThis, "fetch", async (input: string) => {
+        const url = new URL(input, "http://localhost");
+        if (url.pathname === "/api/rss/articles") {
+          return Response.json({ articles: [], total: 0 });
+        }
+        return Response.json({
+          room: "room",
+          config: emptyConfig(),
+          feeds: [{ id: "feed", name: "LongFeedNameWithoutSpacesForWrapping", folder: "Tech", unread: 3, checkedAt: null }],
+          runs: [],
+          nextRuns: {},
+        });
+      });
+
+      const root = createRoot(window.document.getElementById("root")!);
+      try {
+        await act(async () => {
+          root.render(createElement(RssReader));
+        });
+        await settle();
+
+        const container = window.document.querySelector<HTMLElement>("[data-rss-columns]");
+        const feedsHandle = window.document.querySelector<HTMLElement>("[data-rss-resizer='feeds']");
+        const articlesHandle = window.document.querySelector<HTMLElement>("[data-rss-resizer='articles']");
+        assert.ok(container && feedsHandle && articlesHandle, "expected RSS column container and both dividers");
+
+        // Stub a 1200px desktop container width.
+        container.getBoundingClientRect = () =>
+          ({ width: 1200, height: 800, top: 0, left: 0, right: 1200, bottom: 800, x: 0, y: 0, toJSON() {} }) as DOMRect;
+
+        assert.equal(container.style.getPropertyValue("--rss-feeds-w"), "176px");
+        assert.equal(container.style.getPropertyValue("--rss-articles-w"), "288px");
+
+        // Drag feeds divider +64px to the right.
+        await act(async () => {
+          feedsHandle.dispatchEvent(new window.MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 200 }));
+        });
+        await act(async () => {
+          window.dispatchEvent(new window.MouseEvent("pointermove", { bubbles: true, buttons: 1, clientX: 264 }));
+        });
+        assert.equal(container.style.getPropertyValue("--rss-feeds-w"), "240px");
+        assert.equal(feedsHandle.getAttribute("aria-valuenow"), "240");
+        await act(async () => {
+          window.dispatchEvent(new window.MouseEvent("pointerup", { bubbles: true, clientX: 264 }));
+        });
+
+        // Drag articles divider +72px to the right.
+        await act(async () => {
+          articlesHandle.dispatchEvent(new window.MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 500 }));
+        });
+        await act(async () => {
+          window.dispatchEvent(new window.MouseEvent("pointermove", { bubbles: true, buttons: 1, clientX: 572 }));
+        });
+        await act(async () => {
+          window.dispatchEvent(new window.MouseEvent("pointerup", { bubbles: true, clientX: 572 }));
+        });
+        assert.equal(container.style.getPropertyValue("--rss-articles-w"), "360px");
+        assert.equal(articlesHandle.getAttribute("aria-valuenow"), "360");
+
+        // Persisted to localStorage.
+        assert.deepEqual(
+          JSON.parse(window.localStorage.getItem("cabinet.rss.column-widths") || "{}"),
+          { feeds: 240, articles: 360 }
+        );
+
+        // Keyboard Shift+ArrowLeft narrows articles by 48px.
+        await act(async () => {
+          articlesHandle.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowLeft", shiftKey: true, bubbles: true, cancelable: true }));
+        });
+        assert.equal(container.style.getPropertyValue("--rss-articles-w"), "312px");
+
+        // Double-clicking feeds divider resets feeds to 176px without touching articles.
+        await act(async () => {
+          feedsHandle.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+        });
+        assert.equal(container.style.getPropertyValue("--rss-feeds-w"), "176px");
+        assert.equal(container.style.getPropertyValue("--rss-articles-w"), "312px");
+
+        // Remount restores persisted widths.
+        await act(async () => root.unmount());
+        const nextRoot = createRoot(window.document.getElementById("root")!);
+        try {
+          await act(async () => {
+            nextRoot.render(createElement(RssReader));
+          });
+          await settle();
+          const remounted = window.document.querySelector<HTMLElement>("[data-rss-columns]")!;
+          assert.equal(remounted.style.getPropertyValue("--rss-feeds-w"), "176px");
+          assert.equal(remounted.style.getPropertyValue("--rss-articles-w"), "312px");
+        } finally {
+          await act(async () => nextRoot.unmount());
+        }
+      } finally {
+        window.localStorage.removeItem("cabinet.rss.column-widths");
+        await act(async () => root.unmount());
+      }
+    });
   } finally {
     window.close();
     for (const [key, descriptor] of Object.entries(saved)) {

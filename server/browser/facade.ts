@@ -12,6 +12,8 @@ import type { BrowserFacade } from "./http";
 import { getAppOrigin } from "../../src/lib/runtime/runtime-config";
 import { AlohaJetManager } from "./alohajet-manager";
 import { BrowserAutomationService } from "./automation-service";
+import { listLocalFontFamilies } from "./local-fonts";
+import type { ReaderStylePayload } from "../../src/lib/browser/reader-appearance";
 
 export type BrowserDaemon = {
   manager: ChromiumManager;
@@ -31,6 +33,7 @@ function requireSession(manager: ChromiumManager): BrowserSession {
 
 export function createBrowserDaemon(): BrowserDaemon {
   const extensionsHolder: { current: ExtensionManager | null } = { current: null };
+  let lastReaderStyle: Partial<ReaderStylePayload> | null = null;
   const manager = new ChromiumManager({
     // Web-store "Add to Cabinet" hook: install via the manager, then update
     // the button label in the page that invoked the binding.
@@ -74,6 +77,9 @@ export function createBrowserDaemon(): BrowserDaemon {
     }
     await extensions.migrateLegacyRecords();
     await extensions.applyAll();
+    if (lastReaderStyle) {
+      await session.setReaderStyle(lastReaderStyle).catch(() => {});
+    }
     // Every launch is a fresh extension install (CDP loads are
     // session-scoped — Chrome purges them at exit), so onInstalled("install")
     // fires for each record. Extensions with welcome/onboarding pages open a
@@ -142,6 +148,14 @@ export function createBrowserDaemon(): BrowserDaemon {
     extractTab: async (id, opts) => requireSession(manager).extract(id, opts),
     screenshotTab: async (id) => requireSession(manager).screenshot(id),
     fitWidthTab: async (id, viewport) => requireSession(manager).fitWidth(id, viewport),
+    listFonts: () => listLocalFontFamilies(),
+    setReaderStyle: async (style) => {
+      lastReaderStyle = style;
+      const session = manager.browserSession;
+      if (!session || manager.status !== "running") return { ok: true, appliedTabs: 0 };
+      const appliedTabs = await session.setReaderStyle(style);
+      return { ok: true, appliedTabs };
+    },
     listExtensions: () => extensions.list(),
     installExtension: (idOrUrl) => extensions.install(idOrUrl),
     loadUnpackedExtension: (dirPath) => extensions.installUnpacked(dirPath),

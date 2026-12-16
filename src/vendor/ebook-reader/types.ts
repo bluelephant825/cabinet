@@ -273,6 +273,8 @@ export interface LibraryDataAdapter {
     itemId: string,
     patch: Partial<Pick<LibraryItemRecord, "title" | "author" | "status" | "favorite" | "rating" | "tags">>
   ): Promise<LibraryItemRecord>;
+  deleteItem?(itemId: string): Promise<void>;
+  resolveItemCover?(itemId: string): Promise<LibraryItemRecord | null>;
   listAnnotations(opts?: { room?: string; kind?: string }): Promise<ReadingAnnotation[]>;
   updateAnnotationNote(annotation: ReadingAnnotation, note: string): Promise<ReadingAnnotation>;
   deleteAnnotation(itemId: string, annotationId: string): Promise<void>;

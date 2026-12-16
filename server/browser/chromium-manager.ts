@@ -150,6 +150,7 @@ export function buildChromiumArgs(input: BuildArgsInput): string[] {
     `--user-data-dir=${input.profileDir}`,
     "--remote-debugging-pipe",
     "--enable-unsafe-extension-debugging",
+    "--enable-dom-distiller",
     "--no-first-run",
     "--no-default-browser-check",
     "--disable-infobars",

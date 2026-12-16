@@ -78,11 +78,15 @@ async function findEntryMd(
   parentDir: string,
   name: string
 ): Promise<string | null> {
+  const dirIndexMdx = path.join(parentDir, name, "index.mdx");
+  if (await fileExists(dirIndexMdx)) return dirIndexMdx;
   const dirIndex = path.join(parentDir, name, "index.md");
   if (await fileExists(dirIndex)) return dirIndex;
+  const standaloneMdx = path.join(parentDir, `${name}.mdx`);
+  if (await fileExists(standaloneMdx)) return standaloneMdx;
   const standalone = path.join(parentDir, `${name}.md`);
   if (await fileExists(standalone)) return standalone;
-  if (name.endsWith(".md")) {
+  if (name.endsWith(".md") || name.endsWith(".mdx")) {
     const direct = path.join(parentDir, name);
     if (await fileExists(direct)) return direct;
   }
@@ -150,11 +154,11 @@ export async function listOrderedSiblings(
   for (const e of entries) {
     if (isHiddenEntry(e.name)) continue;
     if (e.name === "CLAUDE.md") continue;
-    if (e.name === "index.md") continue;
+    if (e.name === "index.md" || e.name === "index.mdx") continue;
 
     let displayName = e.name;
-    if (!e.isDirectory && e.name.endsWith(".md")) {
-      const base = e.name.replace(/\.md$/, "");
+    if (!e.isDirectory && (e.name.endsWith(".md") || e.name.endsWith(".mdx"))) {
+      const base = e.name.replace(/\.mdx?$/, "");
       if (dirNames.has(base)) continue;
       displayName = base;
     }

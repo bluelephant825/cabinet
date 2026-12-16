@@ -1,23 +1,23 @@
 "use client";
 
 import { useState } from "react";
-import { Plus, FilePlus, FolderPlus, Archive } from "lucide-react";
+import { Plus, FilePlus2, FolderPlus, Archive } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { NewPageDialog } from "@/components/sidebar/new-page-dialog";
+import { NewFileDialog } from "@/components/sidebar/new-file-dialog";
 import { NewFolderDialog } from "@/components/sidebar/new-folder-dialog";
 import { NewCabinetDialog } from "@/components/sidebar/new-cabinet-dialog";
+import { useAppStore } from "@/stores/app-store";
 import { useTreeStore } from "@/stores/tree-store";
 import { useLocale } from "@/i18n/use-locale";
 import type { TreeNode } from "@/types";
 
-// Container nodes that can directly hold a new page. A "file" is a markdown
-// page, so creating a page while one is selected nests a sub-page inside it.
-const PAGE_CONTAINERS = new Set<TreeNode["type"]>(["file", "directory", "cabinet"]);
+// Directory-like nodes that directly receive newly created files.
+const FILE_CONTAINERS = new Set<TreeNode["type"]>(["directory", "cabinet", "app", "website"]);
 // Only real folders/cabinets can hold a nested folder.
 const FOLDER_CONTAINERS = new Set<TreeNode["type"]>(["directory", "cabinet"]);
 
@@ -38,15 +38,17 @@ function parentOf(p: string): string {
 
 export function NewItemMenu({ cabinetParent }: { cabinetParent: string }) {
   const { t } = useLocale();
+  const setAppMode = useAppStore((s) => s.setAppMode);
   const { selectedPath, nodes } = useTreeStore();
-  const [dialog, setDialog] = useState<"page" | "folder" | "cabinet" | null>(null);
+  const [newFileOpen, setNewFileOpen] = useState(false);
+  const [dialog, setDialog] = useState<"folder" | "cabinet" | null>(null);
 
   const selectedNode = selectedPath ? findNode(nodes, selectedPath) : null;
 
-  // New Page lands inside the selected container (or sub-page of a selected
-  // page); for a typed leaf it goes beside it; otherwise the active cabinet.
-  const pageParent = selectedNode
-    ? PAGE_CONTAINERS.has(selectedNode.type)
+  // New File lands inside the selected folder/cabinet; beside a selected leaf;
+  // otherwise inside the active cabinet (matching context-menu "Create New File").
+  const fileParent = selectedNode
+    ? FILE_CONTAINERS.has(selectedNode.type)
       ? selectedNode.path
       : parentOf(selectedNode.path)
     : cabinetParent;
@@ -71,9 +73,14 @@ export function NewItemMenu({ cabinetParent }: { cabinetParent: string }) {
           <Plus className="h-4 w-4" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" side="top">
-          <DropdownMenuItem onClick={() => setDialog("page")}>
-            <FilePlus />
-            <span>{t("dialogs:newPage.trigger")}</span>
+          <DropdownMenuItem
+            onClick={() => {
+              setAppMode("edit");
+              setNewFileOpen(true);
+            }}
+          >
+            <FilePlus2 />
+            <span>{t("dialogs:newFile.trigger")}</span>
           </DropdownMenuItem>
           <DropdownMenuItem onClick={() => setDialog("folder")}>
             <FolderPlus />
@@ -86,10 +93,11 @@ export function NewItemMenu({ cabinetParent }: { cabinetParent: string }) {
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <NewPageDialog
-        parentPath={pageParent}
-        open={dialog === "page"}
-        onOpenChange={(o) => setDialog(o ? "page" : null)}
+      <NewFileDialog
+        parentPath={fileParent}
+        contextCabinetPath={cabinetParent || null}
+        open={newFileOpen}
+        onOpenChange={setNewFileOpen}
       />
       <NewFolderDialog
         parentPath={folderParent}

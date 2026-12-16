@@ -1,30 +1,24 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, BookOpen, Library, Rss } from "lucide-react";
-import { useTheme } from "next-themes";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { BookOpen, Library, Rss } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ContentSheet } from "@/components/layout/content-sheet";
 import { NavArrows } from "@/components/layout/nav-arrows";
 import { SafeHtml } from "@/components/ui/safe-html";
-import { EbookReaderView, type LibraryItemRecord } from "@/vendor/ebook-reader";
-import {
-  createCabinetAnnotationStore,
-  createCabinetProgressStore,
-  createCabinetRssDocumentSource,
-  createCabinetSettingsStore,
-  openMarkdownNotesInCabinet,
-} from "@/lib/library/cabinet-reader-adapters";
+import { buildChromiumReaderUrl } from "@/lib/browser/reader-mode";
 import { useAppStore } from "@/stores/app-store";
 import { useRoomsStore } from "@/stores/rooms-store";
 import { rssGet, RssRequestError, useRssState, useRssText } from "./use-rss";
 import { isArticleDeleteKey, listingAfterDelete } from "./rss-reader-actions";
+import { RSS_COLUMN_BOUNDS, useRssColumnResize } from "./rss-column-resize";
 import type { RssArticle } from "@/lib/rss/types";
 
 type Article = RssArticle & { excludedBy: string[]; feedName: string };
 function RoomReader({ room }: { room: string }) {
   const text = useRssText();
+  const columns = useRssColumnResize();
   const { state, error, busy, act, refresh } = useRssState(room);
   const [feedId, setFeedId] = useState("");
   const [unread, setUnread] = useState(false);
@@ -35,24 +29,12 @@ function RoomReader({ room }: { room: string }) {
   const [articleRevision, setArticleRevision] = useState(0);
   const [detail, setDetail] = useState<Article | null>(null);
   const [readError, setReadError] = useState("");
-  const { resolvedTheme } = useTheme();
   const [deleteTarget, setDeleteTarget] = useState<Pick<Article, "id" | "feedId" | "title"> | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const [savingToLibrary, setSavingToLibrary] = useState(false);
   const [savedNotice, setSavedNotice] = useState("");
-  const [readerItem, setReaderItem] = useState<LibraryItemRecord | null>(null);
-  const readerDocSource = useMemo(
-    () => (readerItem ? createCabinetRssDocumentSource(readerItem.title) : null),
-    [readerItem]
-  );
-  const progressStore = useMemo(() => createCabinetProgressStore(), []);
-  const annotationStore = useMemo(() => createCabinetAnnotationStore(), []);
-  const settingsStore = useMemo(
-    () => createCabinetSettingsStore(resolvedTheme === "dark" ? "dark" : "light"),
-    [resolvedTheme]
-  );
-  const saveArticleToLibrary = async (article: Article, openInReader = false) => {
+  const saveArticleToLibrary = async (article: Article) => {
     setSavingToLibrary(true);
     setSavedNotice("");
     try {
@@ -73,15 +55,8 @@ function RoomReader({ room }: { room: string }) {
         }),
       });
       if (!res.ok) throw new Error(`Save failed (${res.status})`);
-      const data = (await res.json()) as { item?: LibraryItemRecord };
-      if (data.item) {
-        if (openInReader) {
-          setReaderItem(data.item);
-        } else {
-          setSavedNotice("Saved to Library");
-          window.setTimeout(() => setSavedNotice(""), 2400);
-        }
-      }
+      setSavedNotice("Saved to Library");
+      window.setTimeout(() => setSavedNotice(""), 2400);
     } catch (failure) {
       setReadError(failure instanceof Error ? failure.message : "Failed to save article");
     } finally {
@@ -157,70 +132,15 @@ function RoomReader({ room }: { room: string }) {
       if (["http:", "https:"].includes(url.protocol) && url.origin !== window.location.origin) useAppStore.getState().setAppMode("browse", url.toString());
     } catch { }
   };
-  if (readerItem && readerDocSource) {
-    return (
-      <ContentSheet className="flex-1 min-h-0 flex flex-col overflow-hidden">
-        <div className="flex items-center gap-2 border-b bg-muted/30 px-3 py-1.5 text-xs">
-          <button
-            type="button"
-            onClick={() => setReaderItem(null)}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Back to Feeds</span>
-          </button>
-          <span className="truncate font-medium text-foreground">{readerItem.title}</span>
-        </div>
-        <EbookReaderView
-          documentId={readerItem.id}
-          documentSource={readerDocSource}
-          progressStore={progressStore}
-          annotationStore={annotationStore}
-          settingsStore={settingsStore}
-          hostActions={{
-            onExportNotes: async (docId) => {
-              const res = await fetch(
-                `/api/library/items/${encodeURIComponent(docId)}/export-notes`,
-                { method: "POST" }
-              );
-              if (!res.ok) return null;
-              const data = (await res.json()) as { notesPath?: string | null };
-              return data.notesPath ?? null;
-            },
-            onOpenNotesFile: (notesPath) => {
-              void openMarkdownNotesInCabinet(notesPath);
-            },
-            onSaveWord: async (ctx) => {
-              await fetch("/api/library/vocabulary", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  itemId: ctx.documentId,
-                  roomPath: room,
-                  word: ctx.word,
-                  contextQuote: ctx.contextQuote ?? null,
-                  cfi: ctx.cfi ?? null,
-                }),
-              });
-            },
-            onAskAgent: (ctx) => {
-              window.dispatchEvent(
-                new CustomEvent("cabinet:open-editor-chat", {
-                  detail: {
-                    pagePath: readerItem.notesMdPath || "",
-                    initialPrompt: ctx.selection
-                      ? `Explain and connect this passage from "${readerItem.title}":\n\n> ${ctx.selection}`
-                      : `Let's discuss the RSS article "${readerItem.title}".`,
-                  },
-                })
-              );
-            },
-          }}
-          className="flex-1"
-        />
-      </ContentSheet>
-    );
-  }
+  const openInReaderView = (value: string | null | undefined) => {
+    if (!value) return;
+    try {
+      const url = new URL(value, window.location.href);
+      if (!["http:", "https:"].includes(url.protocol) || url.origin === window.location.origin) return;
+      const readerUrl = buildChromiumReaderUrl(url.toString());
+      if (readerUrl) useAppStore.getState().setAppMode("browse", readerUrl);
+    } catch { }
+  };
   return <ContentSheet className="flex-1 min-h-0 overflow-hidden"><div className="h-full flex flex-col" onKeyDown={(event) => {
     if (!isArticleDeleteKey(event.nativeEvent) || !event.currentTarget.contains(event.target as Node) ||
       deleteTarget || document.querySelector("[role='dialog'], [role='alertdialog']") ||
@@ -230,14 +150,59 @@ function RoomReader({ room }: { room: string }) {
   }}>
     <div className="flex flex-wrap gap-2 items-center border-b p-3"><Button variant="outline" disabled={busy} onClick={() => void act({ action: "refresh", ...(feedId ? { feedId } : {}) })}>{text("refresh")}</Button><label className="flex gap-2 text-sm"><input type="checkbox" checked={unread} onChange={(event) => { setUnread(event.target.checked); setOffset(0); }} />{text("unread")}</label><label className="flex gap-2 text-sm"><input type="checkbox" checked={excluded} onChange={(event) => { setExcluded(event.target.checked); setOffset(0); }} />{text("excluded")}</label><Button variant="ghost" size="sm" disabled={busy} onClick={() => void act({ action: "read", feedId, read: true })}>{text("markAll")}</Button></div>
     {(error || readError) && <p role="alert" className="p-3 text-sm text-destructive">{error || readError}</p>}
-    <div className="flex flex-1 min-h-0 flex-col md:flex-row">
-      <aside className="border-b md:border-b-0 md:border-e p-2 md:w-44 md:shrink-0 overflow-auto max-h-36 md:max-h-none"><button className="block w-full rounded p-2 text-start text-sm hover:bg-accent" onClick={() => selectFeed("")}>{text("allFeeds")}</button>{[...new Set(state?.feeds.map((feed) => feed.folder) || [])].sort().map((folder) => <div key={folder}>{folder && <h3 className="text-xs text-muted-foreground p-2 font-semibold">{folder}</h3>}{state?.feeds.filter((feed) => feed.folder === folder).map((feed) => <button key={feed.id} className={`block w-full rounded p-2 text-start text-sm hover:bg-accent ${feedId === feed.id ? "bg-accent" : ""}`} onClick={() => selectFeed(feed.id)}>{feed.name} <span className="text-xs text-muted-foreground">{feed.unread}</span>{feed.error && <span className="block text-xs text-destructive">{feed.error}</span>}</button>)}</div>)}</aside>
-      <div className={`md:w-72 md:shrink-0 border-e overflow-auto ${selected ? "hidden md:block" : "flex-1 md:flex-none"}`}><div data-rss-article-area className="divide-y">{listing.articles.map((article) => <button key={article.id} className={`block w-full p-3 text-start hover:bg-accent ${selected === article.id ? "bg-accent" : ""}`} onClick={() => selectArticle(article)}><p className={`text-sm ${article.read ? "text-muted-foreground" : "font-semibold"}`}>{article.title}</p><p className="text-xs text-muted-foreground mt-1">{article.feedName} · {new Date(article.publishedAt || article.firstSeenAt).toLocaleDateString()}</p><p className="text-xs text-muted-foreground mt-2 line-clamp-2">{article.text}</p>{article.excludedBy.length > 0 && <p className="text-xs text-amber-600 mt-1">{text("excludedBy")}: {article.excludedBy.join(", ")}</p>}</button>)}</div>{!listing.total && <p className="p-3 text-sm text-muted-foreground">{text("noArticles")}</p>}<div className="flex gap-2 p-3"><Button size="sm" variant="outline" disabled={!offset} onClick={() => setOffset(Math.max(0, offset - 50))}>{text("previous")}</Button><Button size="sm" variant="outline" disabled={offset + 50 >= listing.total} onClick={() => setOffset(offset + 50)}>{text("next")}</Button></div></div>
+    <div
+      ref={columns.containerRef}
+      data-rss-columns
+      className="flex flex-1 min-h-0 flex-col md:flex-row"
+      style={{
+        "--rss-feeds-w": `${columns.effectiveWidths.feeds}px`,
+        "--rss-articles-w": `${columns.effectiveWidths.articles}px`,
+      } as CSSProperties}
+    >
+      <aside className="@container min-w-0 border-b md:border-b-0 p-2 md:w-(--rss-feeds-w) md:shrink-0 overflow-y-auto overflow-x-hidden overscroll-contain max-h-36 md:max-h-none">
+        <button className="block w-full min-w-0 rounded p-2 text-start text-sm leading-snug wrap-break-word hover:bg-accent" onClick={() => selectFeed("")}>{text("allFeeds")}</button>
+        {[...new Set(state?.feeds.map((feed) => feed.folder) || [])].sort().map((folder) => <div key={folder}>{folder && <h3 className="text-xs text-muted-foreground p-2 font-semibold wrap-break-word">{folder}</h3>}{state?.feeds.filter((feed) => feed.folder === folder).map((feed) => <button key={feed.id} className={`block w-full min-w-0 rounded p-2 text-start text-sm leading-snug wrap-break-word hover:bg-accent ${feedId === feed.id ? "bg-accent" : ""}`} onClick={() => selectFeed(feed.id)}>{feed.name} <span className="text-xs text-muted-foreground tabular-nums">{feed.unread}</span>{feed.error && <span className="block text-xs text-destructive wrap-break-word">{feed.error}</span>}</button>)}</div>)}
+      </aside>
+      <div
+        role="separator"
+        tabIndex={0}
+        aria-orientation="vertical"
+        aria-label={text("resizeFeedsColumn")}
+        aria-valuemin={RSS_COLUMN_BOUNDS.feeds.min}
+        aria-valuemax={columns.maxWidths.feeds}
+        aria-valuenow={columns.effectiveWidths.feeds}
+        title={text("resetColumnWidth")}
+        data-rss-resizer="feeds"
+        onPointerDown={(event) => columns.startResize("feeds", event)}
+        onDoubleClick={() => columns.resetColumn("feeds")}
+        onKeyDown={(event) => columns.handleResizeKeyDown("feeds", event)}
+        className={`hidden md:block relative w-px shrink-0 cursor-col-resize select-none touch-none transition-colors before:content-[''] before:absolute before:inset-y-0 before:-inset-x-1.5 before:z-10 before:cursor-col-resize hover:bg-primary/50 focus-visible:outline-none focus-visible:bg-primary/60 ${columns.activeHandle === "feeds" ? "bg-primary/60" : "bg-border"}`}
+      />
+      <div className={`@container min-w-0 md:w-(--rss-articles-w) md:shrink-0 overflow-y-auto overflow-x-hidden overscroll-contain ${selected ? "hidden md:block" : "flex-1 md:flex-none"}`}>
+        <div data-rss-article-area className="divide-y">{listing.articles.map((article) => <button key={article.id} className={`block w-full min-w-0 p-3 text-start hover:bg-accent ${selected === article.id ? "bg-accent" : ""}`} onClick={() => selectArticle(article)}><p className={`text-sm leading-snug wrap-break-word ${article.read ? "text-muted-foreground" : "font-semibold"}`}>{article.title}</p><p className="text-xs text-muted-foreground mt-1 wrap-break-word">{article.feedName} · {new Date(article.publishedAt || article.firstSeenAt).toLocaleDateString()}</p><p className="text-xs text-muted-foreground mt-2 line-clamp-2 wrap-break-word">{article.text}</p>{article.excludedBy.length > 0 && <p className="text-xs text-amber-600 mt-1 wrap-break-word">{text("excludedBy")}: {article.excludedBy.join(", ")}</p>}</button>)}</div>
+        {!listing.total && <p className="p-3 text-sm text-muted-foreground wrap-break-word">{text("noArticles")}</p>}
+        <div className="flex flex-wrap gap-2 p-3"><Button size="sm" variant="outline" disabled={!offset} onClick={() => setOffset(Math.max(0, offset - 50))}>{text("previous")}</Button><Button size="sm" variant="outline" disabled={offset + 50 >= listing.total} onClick={() => setOffset(offset + 50)}>{text("next")}</Button></div>
+      </div>
+      <div
+        role="separator"
+        tabIndex={0}
+        aria-orientation="vertical"
+        aria-label={text("resizeArticlesColumn")}
+        aria-valuemin={RSS_COLUMN_BOUNDS.articles.min}
+        aria-valuemax={columns.maxWidths.articles}
+        aria-valuenow={columns.effectiveWidths.articles}
+        title={text("resetColumnWidth")}
+        data-rss-resizer="articles"
+        onPointerDown={(event) => columns.startResize("articles", event)}
+        onDoubleClick={() => columns.resetColumn("articles")}
+        onKeyDown={(event) => columns.handleResizeKeyDown("articles", event)}
+        className={`hidden md:block relative w-px shrink-0 cursor-col-resize select-none touch-none transition-colors before:content-[''] before:absolute before:inset-y-0 before:-inset-x-1.5 before:z-10 before:cursor-col-resize hover:bg-primary/50 focus-visible:outline-none focus-visible:bg-primary/60 ${columns.activeHandle === "articles" ? "bg-primary/60" : "bg-border"}`}
+      />
       <article data-rss-article-area ref={articlePanel} tabIndex={-1} onClick={(event) => {
         if (!(event.target as Element).closest("a, button, input, textarea, select, [contenteditable]")) event.currentTarget.focus({ preventScroll: true });
-      }} className={`flex-1 min-w-0 overflow-auto p-5 ${selected ? "block" : "hidden md:block"}`}>
+      }} className={`@container flex-1 min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain p-4 @md:p-6 ${selected ? "block" : "hidden md:block"}`}>
         {selected && <Button size="sm" variant="ghost" className="md:hidden mb-3" onClick={() => setSelected("")}>{text("previous")}</Button>}
-        {!selected ? <p className="text-sm text-muted-foreground">{text("selectArticle")}</p> : !detail ? <p role="status">{text("loading")}</p> : <><h1 className="text-xl font-semibold mb-2">{detail.title}</h1><p className="text-xs text-muted-foreground mb-3">{detail.feedName}{detail.authors.length ? ` · ${detail.authors.join(", ")}` : ""}</p><div className="flex flex-wrap gap-2 items-center mb-4"><Button size="sm" variant="outline" disabled={busy} onClick={async () => { await act({ action: "read", id: detail.id, read: !detail.read }); void refresh(); }}>{detail.read ? text("markUnread") : text("markRead")}</Button><Button size="sm" variant="outline" disabled={savingToLibrary} onClick={() => void saveArticleToLibrary(detail, true)}><BookOpen className="h-3.5 w-3.5 me-1.5" />Open in Reader</Button><Button size="sm" variant="outline" disabled={savingToLibrary} onClick={() => void saveArticleToLibrary(detail, false)}><Library className="h-3.5 w-3.5 me-1.5" />{savedNotice || "Save to Library"}</Button><Button size="sm" variant="outline" disabled={busy} onClick={() => { setDeleteError(""); setDeleteTarget({ id: detail.id, feedId: detail.feedId, title: detail.title }); }}>{text("deleteArticle")}</Button>{detail.url && <a className="text-sm underline" href={detail.url} referrerPolicy="no-referrer" onClick={(event) => { event.preventDefault(); openWebLink(detail.url!); }}>{text("original")}</a>}</div>{detail.excludedBy.length > 0 && <p className="text-xs text-amber-600 mb-4">{text("excludedBy")}: {detail.excludedBy.join(", ")}</p>}<p className="text-xs text-muted-foreground mb-4">{text("privacy")}</p>{detail.html ? <SafeHtml html={detail.html} profile="rss" className="prose prose-sm dark:prose-invert max-w-none" onClick={(event) => { const link = (event.target as Element).closest("a"); if (!link) return; event.preventDefault(); openWebLink(link.href); }} /> : <p className="whitespace-pre-wrap text-sm">{detail.text}</p>}</>}
+        {!selected ? <p className="text-sm text-muted-foreground wrap-break-word">{text("selectArticle")}</p> : !detail ? <p role="status">{text("loading")}</p> : <><h1 className="text-lg @sm:text-xl font-semibold leading-snug mb-2 wrap-break-word">{detail.title}</h1><p className="text-xs text-muted-foreground mb-3 wrap-break-word">{detail.feedName}{detail.authors.length ? ` · ${detail.authors.join(", ")}` : ""}</p><div className="flex flex-wrap gap-2 items-center mb-4"><Button size="sm" variant="outline" disabled={busy} onClick={async () => { await act({ action: "read", id: detail.id, read: !detail.read }); void refresh(); }}>{detail.read ? text("markUnread") : text("markRead")}</Button>{detail.url && <Button size="sm" variant="outline" onClick={() => openInReaderView(detail.url)}><BookOpen className="h-3.5 w-3.5 me-1.5" />Open in Reader</Button>}<Button size="sm" variant="outline" disabled={savingToLibrary} onClick={() => void saveArticleToLibrary(detail)}><Library className="h-3.5 w-3.5 me-1.5" />{savedNotice || "Save to Library"}</Button><Button size="sm" variant="outline" disabled={busy} onClick={() => { setDeleteError(""); setDeleteTarget({ id: detail.id, feedId: detail.feedId, title: detail.title }); }}>{text("deleteArticle")}</Button>{detail.url && <a className="text-sm underline" href={detail.url} referrerPolicy="no-referrer" onClick={(event) => { event.preventDefault(); openWebLink(detail.url!); }}>{text("original")}</a>}</div>{detail.excludedBy.length > 0 && <p className="text-xs text-amber-600 mb-4 wrap-break-word">{text("excludedBy")}: {detail.excludedBy.join(", ")}</p>}<p className="text-xs text-muted-foreground mb-4 wrap-break-word">{text("privacy")}</p>{detail.html ? <SafeHtml html={detail.html} profile="rss" className="prose prose-sm dark:prose-invert max-w-none wrap-break-word [&_pre]:overflow-x-auto [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto" onClick={(event) => { const link = (event.target as Element).closest("a"); if (!link) return; event.preventDefault(); openWebLink(link.href); }} /> : <p className="whitespace-pre-wrap wrap-break-word text-sm">{detail.text}</p>}</>}
       </article>
     </div>
     <Dialog open={!!deleteTarget} onOpenChange={(open) => { if (!open && !deleting) setDeleteTarget(null); }}>

@@ -4,11 +4,14 @@ import { useEffect, useMemo, useState } from "react";
 import {
   BarChart3,
   Code,
+  FileCode,
   FileSpreadsheet,
   FileText,
+  FileType,
   Loader2,
   Presentation,
   Sheet,
+  Sigma,
   Table,
   Workflow,
   LayoutTemplate,
@@ -53,6 +56,9 @@ interface FileTypeDef {
 
 const FILE_TYPES: FileTypeDef[] = [
   { id: "markdown", group: "native", icon: FileText, color: "text-muted-foreground", ext: ".md" },
+  { id: "mdx", group: "native", icon: FileCode, color: "text-amber-500", ext: ".mdx" },
+  { id: "latex", group: "native", icon: Sigma, color: "text-emerald-500", ext: ".tex" },
+  { id: "typst", group: "native", icon: FileType, color: "text-cyan-500", ext: ".typ" },
   { id: "code", group: "native", icon: Code, color: "text-violet-400" },
   { id: "mermaid", group: "native", icon: Workflow, color: "text-teal-400", ext: ".mermaid" },
   { id: "csv", group: "native", icon: Table, color: "text-green-400", ext: ".csv" },
@@ -182,6 +188,7 @@ export function NewFileDialog({
                     <button
                       key={def.id}
                       type="button"
+                      aria-pressed={isActive}
                       onClick={() => setSelected(def.id)}
                       className={cn(
                         "flex flex-col items-start gap-1 rounded-lg border p-3 text-start transition-colors",
@@ -222,6 +229,7 @@ export function NewFileDialog({
         >
           <div className="flex gap-2">
             <Input
+              aria-label={t("newFile:namePlaceholder")}
               placeholder={t("newFile:namePlaceholder")}
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -327,7 +335,11 @@ export function NewFileDialog({
             </div>
           )}
 
-          {error ? <p className="text-xs text-destructive">{error}</p> : null}
+          {error ? (
+            <p role="alert" className="text-xs text-destructive">
+              {error}
+            </p>
+          ) : null}
         </form>
       </DialogContent>
     </Dialog>

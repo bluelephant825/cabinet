@@ -353,6 +353,25 @@ export function createCabinetLibraryAdapter(
       const data = (await res.json()) as { item: LibraryItemRecord };
       return data.item;
     },
+    async deleteItem(itemId) {
+      const res = await fetch(`/api/library/items/${encodeURIComponent(itemId)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error || `Failed to delete book (${res.status})`);
+      }
+      await useTreeStore.getState().loadTree();
+    },
+    async resolveItemCover(itemId) {
+      const res = await fetch(
+        `/api/library/items/${encodeURIComponent(itemId)}/resolve-cover`,
+        { method: "POST" }
+      );
+      if (!res.ok) return null;
+      const data = (await res.json().catch(() => ({}))) as { item?: LibraryItemRecord };
+      return data.item ?? null;
+    },
     async listAnnotations(opts) {
       const qs = new URLSearchParams();
       const targetRoom = opts?.room && opts.room !== ROOT_CABINET_PATH ? opts.room : effectiveRoom;

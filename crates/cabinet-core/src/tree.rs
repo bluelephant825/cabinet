@@ -502,16 +502,43 @@ fn virtual_path_relative(root: &Path, full: &Path) -> String {
         .to_string()
 }
 
+fn parse_google_frontmatter(raw: &str) -> Option<TreeGoogleFrontmatter> {
+    let normalized = raw.replace("\r\n", "\n");
+    let rest = normalized.strip_prefix("---\n")?;
+    let end_idx = rest.find("\n---\n").or_else(|| rest.find("\n---"))?;
+    let yaml_block = &rest[..end_idx];
+    let val: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml_block).ok()?;
+    let google = val.as_mapping()?.get(serde_yaml_ng::Value::String("google".into()))?.as_mapping()?;
+    let get_str = |k: &str| -> Option<String> {
+        google
+            .get(serde_yaml_ng::Value::String(k.into()))
+            .and_then(|v| v.as_str())
+            .map(String::from)
+    };
+    let url = get_str("url").unwrap_or_default();
+    let kind = get_str("kind");
+    let embed_url = get_str("embedUrl");
+    if kind.is_none() && url.is_empty() && embed_url.is_none() {
+        return None;
+    }
+    Some(TreeGoogleFrontmatter {
+        kind,
+        url,
+        embed_url,
+    })
+}
+
 fn read_frontmatter_for_tree(path: &Path) -> TreeFrontmatter {
     let Ok(raw) = fs::read_to_string(path) else {
         return TreeFrontmatter::default();
     };
     let (fm, _) = split_frontmatter(&raw);
+    let google = parse_google_frontmatter(&raw);
     TreeFrontmatter {
         title: fm.title,
         icon: fm.icon,
         order: fm.order,
-        google: None,
+        google,
         public: fm.public,
         has_sibling_page: None,
     }

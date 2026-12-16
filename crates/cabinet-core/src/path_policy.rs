@@ -111,9 +111,13 @@ pub fn to_virtual_page_path(data_dir: &Path, fs_path: &Path) -> Option<String> {
     let trimmed = rel_str.trim_start_matches('/');
     let stripped = if let Some(s) = trimmed.strip_suffix("/index.md") {
         s
-    } else if trimmed == "index.md" {
+    } else if let Some(s) = trimmed.strip_suffix("/index.mdx") {
+        s
+    } else if trimmed == "index.md" || trimmed == "index.mdx" {
         ""
     } else if let Some(s) = trimmed.strip_suffix(".md") {
+        s
+    } else if let Some(s) = trimmed.strip_suffix(".mdx") {
         s
     } else {
         trimmed
@@ -125,7 +129,7 @@ pub fn to_virtual_page_path(data_dir: &Path, fs_path: &Path) -> Option<String> {
 pub fn virtual_path_for_index(data_dir: &Path, fs_path: &Path) -> Option<String> {
     let rel = strip_data_dir_prefix(data_dir, fs_path)?;
     let file_name = fs_path.file_name()?.to_str()?;
-    if !file_name.ends_with(".md") || file_name == "CLAUDE.md" {
+    if (!file_name.ends_with(".md") && !file_name.ends_with(".mdx")) || file_name == "CLAUDE.md" {
         return None;
     }
     let components: Vec<&str> = rel

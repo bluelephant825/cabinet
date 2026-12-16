@@ -701,27 +701,122 @@ fn build_headless_readonly_invocation(
     build_provider_invocation(&req)
 }
 
-fn execute_cli_once(
+fn build_headless_agent_task_invocation(
     provider: &str,
     model: Option<&str>,
     prompt: &str,
     timeout_secs: u64,
-) -> Result<String, (String, ErrorClassification)> {
-    let (program, args, display_name) =
-        build_headless_readonly_invocation(provider, model, prompt, timeout_secs).map_err(|e| {
-            (
-                provider.to_string(),
-                ErrorClassification {
-                    kind: "unknown".into(),
-                    hint: e.to_string(),
-                    retry_after_sec: None,
-                },
-            )
-        })?;
+) -> CoreResult<(String, Vec<String>, String)> {
+    let clean_model = model
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("auto"));
 
-    let mut cmd = std::process::Command::new(&program);
-    cmd.args(&args)
-        .current_dir(env::temp_dir())
+    match canonical_cli_family(provider) {
+        "antigravity" => {
+            let bin = find_executable_on_path("agy")
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "agy".to_string());
+            let mut args = vec![
+                "-p".into(),
+                prompt.to_string(),
+                "--output-format".into(),
+                "text".into(),
+                "--disable-slash-commands".into(),
+                "--dangerously-skip-permissions".into(),
+                "--print-timeout".into(),
+                format!("{}s", timeout_secs.clamp(5, 180)),
+            ];
+            if let Some(m) = clean_model {
+                args.push("--model".into());
+                args.push(m.to_string());
+            }
+            return Ok((bin, args, "Antigravity CLI".into()));
+        }
+        "claude" => {
+            let bin = find_executable_on_path("claude")
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "claude".to_string());
+            let mut args = vec![
+                "--dangerously-skip-permissions".into(),
+                "-p".into(),
+                prompt.to_string(),
+                "--output-format".into(),
+                "text".into(),
+            ];
+            if let Some(m) = clean_model {
+                args.push("--model".into());
+                args.push(m.to_string());
+            }
+            return Ok((bin, args, "Claude Code".into()));
+        }
+        "codex" => {
+            let bin = find_executable_on_path("codex")
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "codex".to_string());
+            let mut args = vec![
+                "exec".into(),
+                "--ephemeral".into(),
+                "--skip-git-repo-check".into(),
+                "--dangerously-bypass-approvals-and-sandbox".into(),
+            ];
+            if let Some(m) = clean_model {
+                args.push("--model".into());
+                args.push(m.to_string());
+            }
+            args.push(prompt.to_string());
+            return Ok((bin, args, "Codex CLI".into()));
+        }
+        "gemini" => {
+            let bin = find_executable_on_path("gemini")
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "gemini".to_string());
+            let mut args = vec![
+                "-p".into(),
+                prompt.to_string(),
+                "--output-format".into(),
+                "text".into(),
+                "--yolo".into(),
+                "--sandbox".into(),
+                "false".into(),
+            ];
+            if let Some(m) = clean_model {
+                args.push("-m".into());
+                args.push(m.to_string());
+            }
+            return Ok((bin, args, "Gemini CLI".into()));
+        }
+        _ => {}
+    }
+
+    let req = StartAgentRunRequest {
+        provider: provider.to_string(),
+        agent: "cabinet-library-agent".to_string(),
+        prompt: prompt.to_string(),
+        conversation_id: None,
+        cabinet: None,
+        model: clean_model.map(String::from),
+        title: None,
+        trigger: Some("manual".to_string()),
+        command: None,
+        args: Vec::new(),
+        env: HashMap::new(),
+        timeout_secs: Some(timeout_secs),
+    };
+    build_provider_invocation(&req)
+}
+
+fn execute_cli_in_dir(
+    provider: &str,
+    program: &str,
+    args: &[String],
+    display_name: &str,
+    workdir: &Path,
+    timeout_secs: u64,
+    allow_empty_stdout: bool,
+) -> Result<String, (String, ErrorClassification)> {
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args)
+        .current_dir(workdir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -730,10 +825,23 @@ fn execute_cli_once(
     if let Some(path_env) = augmented_path_env() {
         cmd.env("PATH", path_env);
     }
+    if canonical_cli_family(provider) == "gemini" {
+        cmd.env("GEMINI_CLI_TRUST_WORKSPACE", "true");
+        if env::var_os("GEMINI_API_KEY").is_none() && env::var_os("GOOGLE_API_KEY").is_none() {
+            if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+                let gemini_dir = home.join(".gemini");
+                if gemini_dir.join("oauth_creds.json").is_file()
+                    || gemini_dir.join("google_account_id").is_file()
+                {
+                    cmd.env("GOOGLE_GENAI_USE_GCA", "true");
+                }
+            }
+        }
+    }
 
     let mut child = cmd.spawn().map_err(|e| {
         (
-            display_name.clone(),
+            display_name.to_string(),
             ErrorClassification {
                 kind: "cli_not_found".into(),
                 hint: format!("Failed to launch {display_name} ({program}): {e}"),
@@ -788,17 +896,17 @@ fn execute_cli_once(
 
     if timed_out {
         return Err((
-            display_name.clone(),
+            display_name.to_string(),
             ErrorClassification {
                 kind: "timeout".into(),
-                hint: format!("{display_name} synthesis timed out after {clamped}s"),
+                hint: format!("{display_name} timed out after {clamped}s"),
                 retry_after_sec: None,
             },
         ));
     }
 
     let exit_code = status.and_then(|s| s.code());
-    if exit_code == Some(0) && !stdout.trim().is_empty() {
+    if exit_code == Some(0) && (allow_empty_stdout || !stdout.trim().is_empty()) {
         return Ok(stdout.trim().to_string());
     }
 
@@ -807,8 +915,111 @@ fn execute_cli_once(
     } else {
         stderr.as_str()
     };
-    let classified = classify_cli_error(diag, exit_code, &display_name, &program);
-    Err((display_name, classified))
+    let classified = classify_cli_error(diag, exit_code, display_name, program);
+    Err((display_name.to_string(), classified))
+}
+
+fn execute_cli_once(
+    provider: &str,
+    model: Option<&str>,
+    prompt: &str,
+    timeout_secs: u64,
+) -> Result<String, (String, ErrorClassification)> {
+    let (program, args, display_name) =
+        build_headless_readonly_invocation(provider, model, prompt, timeout_secs).map_err(|e| {
+            (
+                provider.to_string(),
+                ErrorClassification {
+                    kind: "unknown".into(),
+                    hint: e.to_string(),
+                    retry_after_sec: None,
+                },
+            )
+        })?;
+    execute_cli_in_dir(
+        provider,
+        &program,
+        &args,
+        &display_name,
+        &env::temp_dir(),
+        timeout_secs,
+        false,
+    )
+}
+
+fn execute_agent_task_once(
+    provider: &str,
+    model: Option<&str>,
+    prompt: &str,
+    workdir: &Path,
+    timeout_secs: u64,
+) -> Result<String, (String, ErrorClassification)> {
+    let (program, args, display_name) =
+        build_headless_agent_task_invocation(provider, model, prompt, timeout_secs).map_err(
+            |e| {
+                (
+                    provider.to_string(),
+                    ErrorClassification {
+                        kind: "unknown".into(),
+                        hint: e.to_string(),
+                        retry_after_sec: None,
+                    },
+                )
+            },
+        )?;
+    execute_cli_in_dir(
+        provider,
+        &program,
+        &args,
+        &display_name,
+        workdir,
+        timeout_secs,
+        true,
+    )
+}
+
+/// Execute a bounded headless CLI agent task (allowing web search and writing
+/// outputs into an isolated `workdir`, never inside the user's Cabinet data dir).
+pub fn run_headless_agent_task(
+    provider: &str,
+    model: Option<&str>,
+    prompt: &str,
+    workdir: &Path,
+    timeout_secs: u64,
+) -> CoreResult<String> {
+    if !is_cli_provider_id(provider) {
+        return Err(CoreError::InvalidPath(format!(
+            "Unsupported CLI agent provider: {provider}"
+        )));
+    }
+    if !cli_binary_installed(provider) {
+        return Err(CoreError::NotFound(format!(
+            "CLI binary for provider '{provider}' is not installed on PATH"
+        )));
+    }
+
+    let clean_model = model
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("auto"));
+
+    match execute_agent_task_once(provider, clean_model, prompt, workdir, timeout_secs) {
+        Ok(out) => Ok(out),
+        Err((display_name, classified)) => {
+            if clean_model.is_some()
+                && !matches!(classified.kind.as_str(), "auth_expired" | "cli_not_found")
+            {
+                if let Ok(out) =
+                    execute_agent_task_once(provider, None, prompt, workdir, timeout_secs)
+                {
+                    return Ok(out);
+                }
+            }
+            Err(CoreError::Internal(format!(
+                "{display_name}: {}",
+                classified.hint
+            )))
+        }
+    }
 }
 
 /// Execute a bounded, read-only headless CLI text completion in an isolated temp

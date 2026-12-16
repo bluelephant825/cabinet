@@ -37,6 +37,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, cpSync, rmSync, readFileSync, readdirSync, realpathSync, readlinkSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { patchCabinetAppBranding } from "./patch-chromium-branding.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -326,6 +327,12 @@ if (existsSync(icon)) {
 } else {
   console.warn("package-chromium-app: no cabinet-icon.icns — icon unchanged");
 }
+
+console.log("==> patching Chromium locale.pak menu branding (Cabinet)");
+const branding = patchCabinetAppBranding(outApp);
+console.log(
+  `    patched ${branding.entriesPatched} entries across ${branding.filesPatched} locale packs`,
+);
 
 // Ad-hoc sign the whole bundle so Gatekeeper permits local runs. Real
 // Developer ID signing + notarization is a separate release step.

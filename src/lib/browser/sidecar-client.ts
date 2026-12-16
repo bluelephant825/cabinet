@@ -1,6 +1,8 @@
 "use client";
 
 import type { BrowserAutomationSettings, BrowserAutomationStatus } from "./automation-types";
+import { extractOriginalUrlFromReaderUrl } from "./reader-mode";
+import type { ReaderStylePayload } from "./reader-appearance";
 
 /**
  * Client-side helpers for the Cabinet Browser sidecar, via the
@@ -270,7 +272,8 @@ export async function deleteBrowserHistory(opts?: { url?: string; id?: number })
 
 export function faviconUrlFor(rawUrl: string): string | null {
   try {
-    const parsed = new URL(rawUrl);
+    const effective = extractOriginalUrlFromReaderUrl(rawUrl) ?? rawUrl;
+    const parsed = new URL(effective);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
     return `${parsed.origin}/favicon.ico`;
   } catch {
@@ -280,8 +283,9 @@ export function faviconUrlFor(rawUrl: string): string | null {
 
 export function displayDomainFor(rawUrl: string): string {
   try {
-    const parsed = new URL(rawUrl);
-    return parsed.hostname.replace(/^www\./i, "") || rawUrl;
+    const effective = extractOriginalUrlFromReaderUrl(rawUrl) ?? rawUrl;
+    const parsed = new URL(effective);
+    return parsed.hostname.replace(/^www\./i, "") || effective;
   } catch {
     return rawUrl;
   }
@@ -297,6 +301,18 @@ export const fitWidthTab = (id: string, viewport?: { width: number; height: numb
 export const setWindowBounds = (bounds: SidecarWindowBounds) =>
   post<{ ok: boolean }>("window/bounds", bounds);
 export const focusWindow = () => post<{ ok: boolean }>("window/focus");
+
+export const listLocalFonts = async (): Promise<string[]> => {
+  try {
+    const res = await api<{ families?: string[] }>("fonts");
+    return Array.isArray(res.families) ? res.families : [];
+  } catch {
+    return [];
+  }
+};
+
+export const applyReaderStyle = (style: ReaderStylePayload) =>
+  post<{ ok: boolean; appliedTabs?: number }>("reader-style", style);
 
 export const listExtensions = async () =>
   (await api<{ extensions: SidecarExtension[] }>("extensions")).extensions;
@@ -329,8 +345,9 @@ export function isSidecarUrl(raw: string | null | undefined): boolean {
   if (!raw) return false;
   const value = raw.trim();
   if (value.startsWith("chrome-extension://")) return true;
+  const effective = extractOriginalUrlFromReaderUrl(value) ?? value;
   try {
-    const parsed = new URL(value);
+    const parsed = new URL(effective);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
     const host = parsed.hostname.toLowerCase();
     if (LOOPBACK_HOSTS.has(host)) return false;

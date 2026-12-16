@@ -8,7 +8,7 @@ import {
   fileExists,
   writeFileContent,
 } from "@/lib/storage/fs-operations";
-import { createPage } from "@/lib/storage/page-io";
+import { createPage, ensureContainerDir } from "@/lib/storage/page-io";
 import { invalidateTreeCache } from "@/lib/storage/tree-builder";
 import { autoCommit } from "@/lib/git/git-service";
 import { slugifyFileName } from "@/lib/markdown/wiki-links";
@@ -27,8 +27,8 @@ import { assertWritablePath, ReadOnlySourceError } from "@/lib/knowledge-sources
 
 export const dynamic = "force-dynamic";
 
-// Types that become a *page* (standalone .md file) rather than a flat file.
-const PAGE_TYPES = new Set(["markdown", "gdoc", "gsheet", "gslides"]);
+// Types that become a *page* (standalone .md/.mdx file) rather than a flat file.
+const PAGE_TYPES = new Set(["markdown", "mdx", "gdoc", "gsheet", "gslides"]);
 const GOOGLE_KIND: Record<string, "docs" | "sheets" | "slides"> = {
   gdoc: "docs",
   gsheet: "sheets",
@@ -44,6 +44,41 @@ const TEXT_STARTERS: Record<string, string> = {
   mermaid: "graph TD\n  A[Start] --> B[End]\n",
   csv: "",
 };
+
+function escapeLatexText(text: string): string {
+  return text
+    .replace(/\\/g, "\\textbackslash{}")
+    .replace(/([%&_#${}])/g, "\\$1")
+    .replace(/~/g, "\\textasciitilde{}")
+    .replace(/\^/g, "\\textasciicircum{}");
+}
+
+function escapeTypstText(text: string): string {
+  return text.replace(/([\\*_`$@#<>[\]=])/g, "\\$1");
+}
+
+function latexStarter(title: string): string {
+  const safeTitle = escapeLatexText(title.trim() || "Untitled");
+  return [
+    "\\documentclass{article}",
+    `\\title{${safeTitle}}`,
+    "\\date{\\today}",
+    "",
+    "\\begin{document}",
+    "\\maketitle",
+    "",
+    "\\section{Introduction}",
+    "Start writing your \\LaTeX{} document here.",
+    "",
+    "\\end{document}",
+    "",
+  ].join("\n");
+}
+
+function typstStarter(title: string): string {
+  const safeTitle = escapeTypstText(title.trim() || "Untitled");
+  return `= ${safeTitle}\n\nStart writing your Typst document here.\n`;
+}
 
 interface CreateFileRequest {
   parentPath?: string;
@@ -99,16 +134,31 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "name is required" }, { status: 400 });
     }
 
-    // ── Page types: markdown + Google embeds ──────────────────────────────
+    // ── Page types: markdown, mdx + Google embeds ─────────────────────────
     if (PAGE_TYPES.has(type)) {
-      const slug = slugifyFileName(rawName);
+      const cleanedTitle =
+        type === "mdx"
+          ? rawName.replace(/\.mdx$/i, "").trim()
+          : type === "markdown"
+            ? rawName.replace(/\.md$/i, "").trim()
+            : rawName;
+      const slug = slugifyFileName(cleanedTitle);
       if (!slug) {
         return NextResponse.json({ error: "Invalid name" }, { status: 400 });
       }
       const virtualPath = parentPath ? `${parentPath}/${slug}` : slug;
+      await assertWritablePath(virtualPath);
       const resolved = resolveContentPath(virtualPath);
       const mdPath = `${resolved}.md`;
-      if (await fileExists(mdPath)) {
+      const mdxPath = `${resolved}.mdx`;
+      const indexMdPath = path.join(resolved, "index.md");
+      const indexMdxPath = path.join(resolved, "index.mdx");
+      if (
+        (await fileExists(mdPath)) ||
+        (await fileExists(mdxPath)) ||
+        (await fileExists(indexMdPath)) ||
+        (await fileExists(indexMdxPath))
+      ) {
         return NextResponse.json(
           { error: `A page named "${slug}" already exists here.` },
           { status: 409 }
@@ -116,7 +166,22 @@ export async function POST(req: NextRequest) {
       }
 
       if (type === "markdown") {
-        await createPage(virtualPath, rawName);
+        await createPage(virtualPath, cleanedTitle);
+      } else if (type === "mdx") {
+        if (parentPath) await ensureContainerDir(resolveContentPath(parentPath));
+        const order = await appendOrder(parentPath);
+        const now = new Date().toISOString();
+        const fm = {
+          type: "Untyped",
+          title: cleanedTitle,
+          created: now,
+          modified: now,
+          tags: [] as string[],
+          order,
+        };
+        const content = `\n# ${cleanedTitle}\n\n<Callout type="info">\nStart writing Markdown and MDX components here.\n</Callout>\n`;
+        await ensureDirectory(path.dirname(mdxPath));
+        await writeFileContent(mdxPath, matter.stringify(content, fm));
       } else {
         const kind = GOOGLE_KIND[type];
         const url = (body.googleUrl || "").trim();
@@ -133,7 +198,6 @@ export async function POST(req: NextRequest) {
         const content = url
           ? `\n# ${rawName}\n`
           : `\n# ${rawName}\n\n> Paste a shareable Google link in this page's settings to embed it.\n`;
-        const mdPath = `${resolved}.md`;
         await ensureDirectory(path.dirname(mdPath));
         await writeFileContent(
           mdPath,
@@ -217,36 +281,51 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, path: virtualPath, isPage: false });
     }
 
-    // ── Flat file types: code, mermaid, csv, office ───────────────────────
-    const base = sanitizeBaseName(rawName.replace(/\.[^.]+$/, "")) || "untitled";
+    // ── Flat file types: latex, typst, code, mermaid, csv, office ─────────
+    let strippedName = rawName;
     let ext = "";
-    if (type === "code") {
+    if (type === "latex") {
+      ext = ".tex";
+      strippedName = rawName.replace(/\.(tex|latex)$/i, "");
+    } else if (type === "typst") {
+      ext = ".typ";
+      strippedName = rawName.replace(/\.typ$/i, "");
+    } else if (type === "code") {
       ext = (body.ext || ".txt").trim();
       if (!ext.startsWith(".")) ext = `.${ext}`;
       ext = ext.toLowerCase().replace(/[^a-z0-9.]/g, "");
       if (ext === ".") ext = ".txt";
+      strippedName = rawName.replace(/\.[^.]+$/, "");
     } else if (type === "mermaid") {
       ext = ".mermaid";
+      strippedName = rawName.replace(/\.(mermaid|mmd)$/i, "");
     } else if (type === "csv") {
       ext = ".csv";
+      strippedName = rawName.replace(/\.csv$/i, "");
     } else if (OFFICE_EXT[type]) {
       ext = `.${type}`;
+      strippedName = rawName.replace(new RegExp(`\\.${type}$`, "i"), "");
     } else {
       return NextResponse.json({ error: `Unknown type "${type}"` }, { status: 400 });
     }
 
+    const base = sanitizeBaseName(strippedName) || "untitled";
     const parentResolved = parentPath ? resolveContentPath(parentPath) : resolveContentPath("");
-    await ensureDirectory(parentResolved);
     const { filename, abs } = await uniqueFilePath(parentResolved, base, ext);
+    const virtualPath = parentPath ? `${parentPath}/${filename}` : filename;
+    await assertWritablePath(virtualPath);
+    await ensureDirectory(parentResolved);
 
     if (OFFICE_EXT[type]) {
       const buffer = await blankOffice(OFFICE_EXT[type]);
       await fs.writeFile(abs, buffer);
+    } else if (type === "latex") {
+      await writeFileContent(abs, latexStarter(strippedName || base));
+    } else if (type === "typst") {
+      await writeFileContent(abs, typstStarter(strippedName || base));
     } else {
       await writeFileContent(abs, TEXT_STARTERS[type] ?? "");
     }
-
-    const virtualPath = parentPath ? `${parentPath}/${filename}` : filename;
     try {
       const order = await appendOrder(parentPath);
       await setEntryOrder(parentPath, filename, order);

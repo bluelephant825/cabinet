@@ -92,13 +92,78 @@ pub struct TargetPolicyCheckResponse {
     pub can_close: bool,
 }
 
+fn percent_decode_query_component(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = (bytes[i + 1] as char).to_digit(16)?;
+            let lo = (bytes[i + 2] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn validate_chrome_distiller_url(rest: &str) -> Result<(), &'static str> {
+    let (authority, remainder) = match rest.find(['/', '?', '#']) {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => return Err("missing-distiller-url"),
+    };
+    if authority.is_empty()
+        || !authority
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() || b == b'-' || b == b'_')
+    {
+        return Err("invalid-distiller-host");
+    }
+    let query = remainder
+        .split_once('?')
+        .map(|(_, q)| q.split('#').next().unwrap_or(""))
+        .unwrap_or("");
+    let encoded_inner = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("url="))
+        .filter(|s| !s.is_empty())
+        .ok_or("missing-distiller-url")?;
+    let inner = percent_decode_query_component(encoded_inner).ok_or("invalid-distiller-url")?;
+    let inner_trimmed = inner.trim();
+    let inner_rest = inner_trimmed
+        .strip_prefix("https://")
+        .or_else(|| inner_trimmed.strip_prefix("http://"))
+        .ok_or("disallowed-distiller-target")?;
+    let inner_authority = inner_rest.split(['/', '?', '#']).next().unwrap_or("");
+    if inner_authority.is_empty() {
+        return Err("missing-host");
+    }
+    if inner_authority.contains('@') {
+        return Err("credentials-not-allowed");
+    }
+    Ok(())
+}
+
 /// Tab URL allowlist enforced by Cabinet's browser daemon (`docs/BROWSER.md`):
-/// only `http:`, `https:`, `chrome-extension:`, and `about:blank` are permitted;
+/// only `http:`, `https:`, `chrome-extension:`, validated `chrome-distiller:`
+/// (Chromium's built-in Reader View), and `about:blank` are permitted;
 /// `javascript:`, `file:`, `data:`, and embedded credentials are rejected.
 pub fn validate_tab_url(raw_url: &str) -> Result<(), &'static str> {
     let trimmed = raw_url.trim();
     if trimmed == "about:blank" {
         return Ok(());
+    }
+    if let Some(rest) = trimmed.strip_prefix("chrome-distiller://") {
+        return validate_chrome_distiller_url(rest);
     }
     let rest = if let Some(r) = trimmed.strip_prefix("https://") {
         r
@@ -389,6 +454,7 @@ pub fn build_chromium_host_args_with_position(
         format!("--user-data-dir={}", profile_dir.display()),
         "--remote-debugging-pipe".into(),
         "--enable-unsafe-extension-debugging".into(),
+        "--enable-dom-distiller".into(),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
         "--disable-infobars".into(),
@@ -406,7 +472,11 @@ pub fn build_chromium_host_args_with_position(
     }
     let tab = initial_url
         .map(str::trim)
-        .filter(|s| !s.is_empty() && validate_tab_url(s).is_ok())
+        .filter(|s| {
+            !s.is_empty()
+                && !s.starts_with("chrome-distiller://")
+                && validate_tab_url(s).is_ok()
+        })
         .unwrap_or("about:blank");
     args.push(tab.to_string());
     args
@@ -457,6 +527,114 @@ struct TrackedTarget {
     target_type: String,
     url: String,
     title: String,
+    created_order: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabVisibilityProbe {
+    Known { visible: bool, focused: bool },
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TabProbeResult {
+    target_id: String,
+    created_order: u64,
+    probe: TabVisibilityProbe,
+}
+
+/// Choose the active Chromium page target from live visibility/focus probes.
+///
+/// Priority:
+/// 1. Visible + focused tab (keeps `current_active` if it is in this set;
+///    otherwise picks the newest focused visible tab).
+/// 2. Visible tab (keeps `current_active` if still visible, e.g. when focus is
+///    in the Cabinet shell toolbar/sidebar; otherwise switches to the newest
+///    visible tab).
+/// 3. If `current_active` is explicitly hidden (or absent) and no tab reported
+///    visible, prefer a newer `Unavailable` tab (e.g. a brand-new foreground
+///    link tab mid-navigation or rendering a PDF) so it becomes active right
+///    away without jumping to older crashed/suspended background tabs when the
+///    window is minimized.
+/// 4. Fallback: keep `current_active` if still live, else newest live tab.
+fn select_active_target_from_probes(
+    current_active: Option<&str>,
+    probes: &[TabProbeResult],
+) -> Option<String> {
+    if probes.is_empty() {
+        return None;
+    }
+
+    let focused_visible: Vec<&TabProbeResult> = probes
+        .iter()
+        .filter(|p| {
+            matches!(
+                p.probe,
+                TabVisibilityProbe::Known {
+                    visible: true,
+                    focused: true
+                }
+            )
+        })
+        .collect();
+    if !focused_visible.is_empty() {
+        if let Some(cur) = current_active {
+            if focused_visible.iter().any(|p| p.target_id == cur) {
+                return Some(cur.to_string());
+            }
+        }
+        return focused_visible
+            .into_iter()
+            .max_by_key(|p| p.created_order)
+            .map(|p| p.target_id.clone());
+    }
+
+    let visible: Vec<&TabProbeResult> = probes
+        .iter()
+        .filter(|p| matches!(p.probe, TabVisibilityProbe::Known { visible: true, .. }))
+        .collect();
+    if !visible.is_empty() {
+        if let Some(cur) = current_active {
+            if visible.iter().any(|p| p.target_id == cur) {
+                return Some(cur.to_string());
+            }
+        }
+        return visible
+            .into_iter()
+            .max_by_key(|p| p.created_order)
+            .map(|p| p.target_id.clone());
+    }
+
+    let current_probe = current_active.and_then(|cur| probes.iter().find(|p| p.target_id == cur));
+    let current_known_hidden = matches!(
+        current_probe.map(|p| p.probe),
+        None | Some(TabVisibilityProbe::Known { visible: false, .. })
+    );
+    if current_known_hidden {
+        let min_order = current_probe.map(|p| p.created_order);
+        let newer_unavailable = probes
+            .iter()
+            .filter(|p| {
+                matches!(p.probe, TabVisibilityProbe::Unavailable)
+                    && current_active != Some(p.target_id.as_str())
+                    && min_order.map(|o| p.created_order > o).unwrap_or(true)
+            })
+            .max_by_key(|p| p.created_order);
+        if let Some(chosen) = newer_unavailable {
+            return Some(chosen.target_id.clone());
+        }
+    }
+
+    if let Some(cur) = current_active {
+        if probes.iter().any(|p| p.target_id == cur) {
+            return Some(cur.to_string());
+        }
+    }
+
+    probes
+        .iter()
+        .max_by_key(|p| p.created_order)
+        .map(|p| p.target_id.clone())
 }
 
 fn is_internal_target_type_and_url(target_type: &str, url: &str) -> bool {
@@ -495,6 +673,16 @@ struct CdpSessionState {
     targets: HashMap<String, TrackedTarget>,
     sessions: HashMap<String, String>, // targetId -> sessionId
     active_target_id: Option<String>,
+    next_target_order: u64,
+    reader_style_script: Option<String>,
+    reader_script_ids: HashMap<String, String>, // sessionId -> addScriptToEvaluateOnNewDocument id
+}
+
+impl CdpSessionState {
+    fn next_order(&mut self) -> u64 {
+        self.next_target_order += 1;
+        self.next_target_order
+    }
 }
 
 type BrowserEventCallback = Arc<dyn Fn(&str) + Send + Sync>;
@@ -533,6 +721,7 @@ impl CdpPipeHandle {
         mut reader: File,
         on_browser_event: Option<BrowserEventCallback>,
         history_db: Option<CabinetDb>,
+        initial_reader_style_script: Option<String>,
     ) -> Arc<Self> {
         let pending: Arc<Mutex<HashMap<u64, PendingReply>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -540,6 +729,9 @@ impl CdpPipeHandle {
             targets: HashMap::new(),
             sessions: HashMap::new(),
             active_target_id: None,
+            next_target_order: 0,
+            reader_style_script: initial_reader_style_script,
+            reader_script_ids: HashMap::new(),
         }));
         let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let writer = Arc::new(Mutex::new(writer));
@@ -611,6 +803,10 @@ impl CdpPipeHandle {
                                                 let mut st = state_bg.lock().unwrap();
                                                 let prev = st.targets.get(tid).cloned();
                                                 let prev_url = prev.as_ref().map(|t| t.url.clone());
+                                                let created_order = prev
+                                                    .as_ref()
+                                                    .map(|t| t.created_order)
+                                                    .unwrap_or_else(|| st.next_order());
                                                 let merged_title = if !title.is_empty() {
                                                     title.clone()
                                                 } else if prev_url.as_deref() == Some(url.as_str()) {
@@ -625,6 +821,7 @@ impl CdpPipeHandle {
                                                         target_type: ttype.to_string(),
                                                         url: url.clone(),
                                                         title: merged_title,
+                                                        created_order,
                                                     },
                                                 );
                                                 if st.active_target_id.is_none()
@@ -692,10 +889,37 @@ impl CdpPipeHandle {
                                                     "sessionId": sid,
                                                 });
                                                 batch.extend_from_slice(&encode_cdp_message(&eval_msg));
+                                                let reader_script = {
+                                                    let st = state_bg.lock().unwrap();
+                                                    st.reader_style_script.clone()
+                                                };
+                                                if let Some(script) = reader_script {
+                                                    let r_add_id = next_id_bg.fetch_add(1, Ordering::Relaxed);
+                                                    let r_add_msg = json!({
+                                                        "id": r_add_id,
+                                                        "method": "Page.addScriptToEvaluateOnNewDocument",
+                                                        "params": { "source": script },
+                                                        "sessionId": sid,
+                                                    });
+                                                    batch.extend_from_slice(&encode_cdp_message(&r_add_msg));
+                                                    if target_url.starts_with("chrome-distiller://") {
+                                                        let r_eval_id = next_id_bg.fetch_add(1, Ordering::Relaxed);
+                                                        let r_eval_msg = json!({
+                                                            "id": r_eval_id,
+                                                            "method": "Runtime.evaluate",
+                                                            "params": { "expression": script },
+                                                            "sessionId": sid,
+                                                        });
+                                                        batch.extend_from_slice(&encode_cdp_message(&r_eval_msg));
+                                                    }
+                                                }
                                             }
                                             if let Ok(mut w) = writer_bg.lock() {
                                                 let _ = w.write_all(&batch);
                                                 let _ = w.flush();
+                                            }
+                                            if !is_internal_target_type_and_url(ttype, target_url) {
+                                                emit_tab = true;
                                             }
                                         }
                                     }
@@ -720,6 +944,7 @@ impl CdpPipeHandle {
                                     {
                                         let mut st = state_bg.lock().unwrap();
                                         st.sessions.retain(|_, v| v != sid);
+                                        st.reader_script_ids.remove(sid);
                                     }
                                 }
                                 "Page.frameNavigated" => {
@@ -758,6 +983,26 @@ impl CdpPipeHandle {
                                                     }
                                                     emit_tab = true;
                                                 }
+                                                if url.starts_with("chrome-distiller://") {
+                                                    let reader_script = {
+                                                        let st = state_bg.lock().unwrap();
+                                                        st.reader_style_script.clone()
+                                                    };
+                                                    if let Some(script) = reader_script {
+                                                        let r_eval_id = next_id_bg.fetch_add(1, Ordering::Relaxed);
+                                                        let r_eval_msg = json!({
+                                                            "id": r_eval_id,
+                                                            "method": "Runtime.evaluate",
+                                                            "params": { "expression": script },
+                                                            "sessionId": sid,
+                                                        });
+                                                        let bytes = encode_cdp_message(&r_eval_msg);
+                                                        if let Ok(mut w) = writer_bg.lock() {
+                                                            let _ = w.write_all(&bytes);
+                                                            let _ = w.flush();
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -794,15 +1039,37 @@ impl CdpPipeHandle {
                                 }
                                 "Page.domContentEventFired" | "Page.loadEventFired" => {
                                     if let Some(sid) = session_id {
-                                        let is_web_tab = {
+                                        let (is_web_tab, is_distiller, reader_script) = {
                                             let st = state_bg.lock().unwrap();
-                                            st.sessions
+                                            let target = st
+                                                .sessions
                                                 .iter()
                                                 .find(|(_, v)| v.as_str() == sid)
-                                                .and_then(|(tid, _)| st.targets.get(tid))
+                                                .and_then(|(tid, _)| st.targets.get(tid));
+                                            let is_web = target
                                                 .map(|t| !is_internal_target_type_and_url(&t.target_type, &t.url))
-                                                .unwrap_or(false)
+                                                .unwrap_or(false);
+                                            let is_dist = target
+                                                .map(|t| t.url.starts_with("chrome-distiller://"))
+                                                .unwrap_or(false);
+                                            (is_web, is_dist, st.reader_style_script.clone())
                                         };
+                                        if is_distiller {
+                                            if let Some(script) = reader_script {
+                                                let r_eval_id = next_id_bg.fetch_add(1, Ordering::Relaxed);
+                                                let r_eval_msg = json!({
+                                                    "id": r_eval_id,
+                                                    "method": "Runtime.evaluate",
+                                                    "params": { "expression": script },
+                                                    "sessionId": sid,
+                                                });
+                                                let bytes = encode_cdp_message(&r_eval_msg);
+                                                if let Ok(mut w) = writer_bg.lock() {
+                                                    let _ = w.write_all(&bytes);
+                                                    let _ = w.flush();
+                                                }
+                                            }
+                                        }
                                         if is_web_tab {
                                             emit_tab = true;
                                         }
@@ -980,12 +1247,16 @@ impl CdpPipeHandle {
             .sessions
             .insert(target_id.to_string(), sid.clone());
         let _ = self.send("Page.enable", Some(json!({})), Some(&sid)).await;
-        let is_web_tab = {
+        let (is_web_tab, is_distiller, reader_script) = {
             let st = self.state.lock().unwrap();
-            st.targets
-                .get(target_id)
+            let target = st.targets.get(target_id);
+            let is_web = target
                 .map(|t| !is_internal_target_type_and_url(&t.target_type, &t.url))
-                .unwrap_or(true)
+                .unwrap_or(true);
+            let is_dist = target
+                .map(|t| t.url.starts_with("chrome-distiller://"))
+                .unwrap_or(false);
+            (is_web, is_dist, st.reader_style_script.clone())
         };
         if is_web_tab {
             let _ = self
@@ -1002,6 +1273,33 @@ impl CdpPipeHandle {
                     Some(&sid),
                 )
                 .await;
+            if let Some(script) = reader_script {
+                if let Ok(res) = self
+                    .send(
+                        "Page.addScriptToEvaluateOnNewDocument",
+                        Some(json!({ "source": script })),
+                        Some(&sid),
+                    )
+                    .await
+                {
+                    if let Some(ident) = res.get("identifier").and_then(Value::as_str) {
+                        self.state
+                            .lock()
+                            .unwrap()
+                            .reader_script_ids
+                            .insert(sid.clone(), ident.to_string());
+                    }
+                }
+                if is_distiller {
+                    let _ = self
+                        .send(
+                            "Runtime.evaluate",
+                            Some(json!({ "expression": script })),
+                            Some(&sid),
+                        )
+                        .await;
+                }
+            }
         }
         Ok(sid)
     }
@@ -1018,6 +1316,11 @@ impl CdpPipeHandle {
                     continue;
                 }
                 live_ids.insert(tid.to_string());
+                let created_order = st
+                    .targets
+                    .get(tid)
+                    .map(|t| t.created_order)
+                    .unwrap_or_else(|| st.next_order());
                 st.targets.insert(
                     tid.to_string(),
                     TrackedTarget {
@@ -1033,6 +1336,7 @@ impl CdpPipeHandle {
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string(),
+                        created_order,
                     },
                 );
             }
@@ -1047,64 +1351,127 @@ impl CdpPipeHandle {
         Ok(())
     }
 
-    async fn ensure_active_target(&self) {
-        let candidate_ids: Vec<String> = {
+    async fn probe_tab_visibility(&self, target_id: &str) -> TabVisibilityProbe {
+        let probe_fut = async {
+            let sid = self.session_for(target_id).await.ok()?;
+            let res = self
+                .send(
+                    "Runtime.evaluate",
+                    Some(json!({
+                        "expression": "({ v: document.visibilityState === 'visible', f: document.hasFocus() })",
+                        "returnByValue": true,
+                    })),
+                    Some(&sid),
+                )
+                .await
+                .ok()?;
+            let val = res.pointer("/result/value")?;
+            let visible = val.get("v").and_then(Value::as_bool)?;
+            let focused = val.get("f").and_then(Value::as_bool).unwrap_or(false);
+            Some(TabVisibilityProbe::Known { visible, focused })
+        };
+        match tokio::time::timeout(Duration::from_millis(300), probe_fut).await {
+            Ok(Some(probe)) => probe,
+            _ => TabVisibilityProbe::Unavailable,
+        }
+    }
+
+    /// Reconcile `active_target_id` with Chromium's live foreground tab.
+    ///
+    /// Clicking a `<a target="_blank">` link, calling `window.open()`, or
+    /// switching tabs in Chromium's tab strip changes the active tab without a
+    /// dedicated CDP target-activation event. Probing `document.visibilityState`
+    /// and `document.hasFocus()` keeps `active_target_id` accurate while
+    /// preserving focus when the user is interacting with the Cabinet shell.
+    async fn sync_active_target(self: &Arc<Self>) {
+        let (candidates, current_active): (Vec<(String, u64)>, Option<String>) = {
             let st = self.state.lock().unwrap();
-            if let Some(ref active) = st.active_target_id {
-                if st
-                    .targets
-                    .get(active)
-                    .map(|t| !is_internal_target_type_and_url(&t.target_type, &t.url))
-                    .unwrap_or(false)
-                {
-                    return;
-                }
-            }
-            st.targets
+            let mut cands: Vec<(String, u64)> = st
+                .targets
                 .values()
                 .filter(|t| !is_internal_target_type_and_url(&t.target_type, &t.url))
-                .map(|t| t.target_id.clone())
-                .collect()
+                .map(|t| (t.target_id.clone(), t.created_order))
+                .collect();
+            cands.sort_by_key(|(_, order)| *order);
+            let cur = st
+                .active_target_id
+                .as_ref()
+                .filter(|id| cands.iter().any(|(cid, _)| cid == *id))
+                .cloned();
+            (cands, cur)
         };
 
-        if candidate_ids.is_empty() {
+        if candidates.is_empty() {
+            self.state.lock().unwrap().active_target_id = None;
             return;
         }
-        let chosen = if candidate_ids.len() == 1 {
-            Some(candidate_ids[0].clone())
+
+        let needs_activation = current_active.is_none();
+        let chosen = if candidates.len() == 1 {
+            Some(candidates[0].0.clone())
         } else {
-            let mut visible_id: Option<String> = None;
-            for tid in &candidate_ids {
-                if let Ok(sid) = self.session_for(tid).await {
-                    if let Ok(res) = self
-                        .send(
-                            "Runtime.evaluate",
-                            Some(json!({
-                                "expression": "document.visibilityState",
-                                "returnByValue": true,
-                            })),
-                            Some(&sid),
-                        )
-                        .await
-                    {
-                        if res.pointer("/result/value").and_then(Value::as_str) == Some("visible") {
-                            visible_id = Some(tid.clone());
-                            break;
-                        }
+            let mut probes: Vec<TabProbeResult> = Vec::with_capacity(candidates.len());
+            let mut probed_cur = false;
+
+            if let Some(ref cur_id) = current_active {
+                let cur_order = candidates
+                    .iter()
+                    .find(|(id, _)| id == cur_id)
+                    .map(|(_, o)| *o)
+                    .unwrap_or(0);
+                let cur_probe = self.probe_tab_visibility(cur_id).await;
+                if matches!(
+                    cur_probe,
+                    TabVisibilityProbe::Known {
+                        visible: true,
+                        focused: true
                     }
+                ) {
+                    // Fast path: the tracked active tab is both visible and focused.
+                    return;
+                }
+                probes.push(TabProbeResult {
+                    target_id: cur_id.clone(),
+                    created_order: cur_order,
+                    probe: cur_probe,
+                });
+                probed_cur = true;
+            }
+
+            let mut join_set = tokio::task::JoinSet::new();
+            for (tid, order) in candidates {
+                if probed_cur && current_active.as_deref() == Some(tid.as_str()) {
+                    continue;
+                }
+                let handle = Arc::clone(self);
+                join_set.spawn(async move {
+                    let probe = handle.probe_tab_visibility(&tid).await;
+                    TabProbeResult {
+                        target_id: tid,
+                        created_order: order,
+                        probe,
+                    }
+                });
+            }
+            while let Some(res) = join_set.join_next().await {
+                if let Ok(item) = res {
+                    probes.push(item);
                 }
             }
-            visible_id.or_else(|| candidate_ids.into_iter().next())
+
+            select_active_target_from_probes(current_active.as_deref(), &probes)
         };
 
         if let Some(id) = chosen {
-            let _ = self
-                .send("Target.activateTarget", Some(json!({ "targetId": id })), None)
-                .await;
-            if let Ok(sid) = self.session_for(&id).await {
+            if needs_activation {
                 let _ = self
-                    .send("Page.bringToFront", Some(json!({})), Some(&sid))
+                    .send("Target.activateTarget", Some(json!({ "targetId": id })), None)
                     .await;
+                if let Ok(sid) = self.session_for(&id).await {
+                    let _ = self
+                        .send("Page.bringToFront", Some(json!({})), Some(&sid))
+                        .await;
+                }
             }
             self.state.lock().unwrap().active_target_id = Some(id);
         }
@@ -1113,9 +1480,13 @@ impl CdpPipeHandle {
     fn snapshot_tabs(&self) -> Vec<BrowserTab> {
         let st = self.state.lock().unwrap();
         let active_id = st.active_target_id.as_deref();
-        st.targets
+        let mut live: Vec<&TrackedTarget> = st
+            .targets
             .values()
             .filter(|t| !is_internal_target_type_and_url(&t.target_type, &t.url))
+            .collect();
+        live.sort_by_key(|t| t.created_order);
+        live.into_iter()
             .map(|t| BrowserTab {
                 id: t.target_id.clone(),
                 target_id: t.target_id.clone(),
@@ -1144,6 +1515,7 @@ struct ChromiumHostInner {
     cdp: Option<Arc<CdpPipeHandle>>,
     on_browser_event: Option<BrowserEventCallback>,
     history_db: Option<CabinetDb>,
+    reader_style_script: Option<String>,
 }
 
 #[derive(Clone)]
@@ -1183,6 +1555,7 @@ impl ChromiumHostManager {
                 cdp: None,
                 on_browser_event: None,
                 history_db: None,
+                reader_style_script: None,
             })),
         }
     }
@@ -1214,7 +1587,7 @@ impl ChromiumHostManager {
     pub async fn list_tabs(&self) -> CoreResult<Vec<BrowserTab>> {
         let cdp = self.cdp_handle()?;
         cdp.refresh_targets().await?;
-        cdp.ensure_active_target().await;
+        cdp.sync_active_target().await;
         Ok(cdp.snapshot_tabs())
     }
 
@@ -1310,6 +1683,11 @@ impl ChromiumHostManager {
         {
             let mut st = cdp.state.lock().unwrap();
             st.active_target_id = Some(tid.clone());
+            let created_order = st
+                .targets
+                .get(&tid)
+                .map(|t| t.created_order)
+                .unwrap_or_else(|| st.next_order());
             st.targets.insert(
                 tid.clone(),
                 TrackedTarget {
@@ -1317,6 +1695,7 @@ impl ChromiumHostManager {
                     target_type: "page".into(),
                     url: url.to_string(),
                     title: String::new(),
+                    created_order,
                 },
             );
         }
@@ -1414,7 +1793,7 @@ impl ChromiumHostManager {
                 st.active_target_id = None;
             }
         }
-        cdp.ensure_active_target().await;
+        cdp.sync_active_target().await;
         self.emit_browser_event("browser:tab");
         Ok(())
     }
@@ -1576,6 +1955,84 @@ impl ChromiumHostManager {
         Ok(())
     }
 
+    pub async fn set_reader_style(&self, config: ReaderStyleConfig) -> CoreResult<usize> {
+        let script = build_reader_distiller_inject_script(&config);
+        let cdp = {
+            let mut guard = self.inner.lock().unwrap();
+            guard.reader_style_script = Some(script.clone());
+            guard.cdp.clone()
+        };
+        let Some(cdp) = cdp else {
+            return Ok(0);
+        };
+        if cdp.is_closed() {
+            return Ok(0);
+        }
+        let _ = cdp.refresh_targets().await;
+        let (existing_sessions, distiller_targets) = {
+            let mut st = cdp.state.lock().unwrap();
+            st.reader_style_script = Some(script.clone());
+            let sessions: Vec<(String, Option<String>)> = st
+                .sessions
+                .values()
+                .map(|sid| (sid.clone(), st.reader_script_ids.get(sid).cloned()))
+                .collect();
+            let distiller: Vec<String> = st
+                .targets
+                .values()
+                .filter(|t| t.url.starts_with("chrome-distiller://"))
+                .map(|t| t.target_id.clone())
+                .collect();
+            (sessions, distiller)
+        };
+
+        for (sid, prev_ident) in existing_sessions {
+            if let Some(ident) = prev_ident {
+                let _ = cdp
+                    .send(
+                        "Page.removeScriptToEvaluateOnNewDocument",
+                        Some(json!({ "identifier": ident })),
+                        Some(&sid),
+                    )
+                    .await;
+            }
+            if let Ok(res) = cdp
+                .send(
+                    "Page.addScriptToEvaluateOnNewDocument",
+                    Some(json!({ "source": script })),
+                    Some(&sid),
+                )
+                .await
+            {
+                if let Some(ident) = res.get("identifier").and_then(Value::as_str) {
+                    cdp.state
+                        .lock()
+                        .unwrap()
+                        .reader_script_ids
+                        .insert(sid, ident.to_string());
+                }
+            }
+        }
+
+        let mut applied = 0usize;
+        for tid in distiller_targets {
+            if let Ok(sid) = cdp.session_for(&tid).await {
+                if cdp
+                    .send(
+                        "Runtime.evaluate",
+                        Some(json!({ "expression": script })),
+                        Some(&sid),
+                    )
+                    .await
+                    .is_ok()
+                {
+                    applied += 1;
+                }
+            }
+        }
+        Ok(applied)
+    }
+
     pub fn status(&self) -> ChromiumHostStatus {
         let mut guard = self.inner.lock().unwrap();
         let pid = if let Some(ref mut child) = guard.child {
@@ -1680,8 +2137,16 @@ impl ChromiumHostManager {
 
         let on_event = guard.on_browser_event.clone();
         let history_db = guard.history_db.clone();
-        let (child, cdp_handle) =
-            spawn_chromium_with_cdp_pipes(&bin, &args, stdout_cfg, stderr_cfg, on_event, history_db)?;
+        let reader_style_script = guard.reader_style_script.clone();
+        let (child, cdp_handle) = spawn_chromium_with_cdp_pipes(
+            &bin,
+            &args,
+            stdout_cfg,
+            stderr_cfg,
+            on_event,
+            history_db,
+            reader_style_script,
+        )?;
         let pid = child.id();
         guard.child = Some(child);
         if let Some(ref cdp) = cdp_handle {
@@ -1993,6 +2458,7 @@ fn spawn_chromium_with_cdp_pipes(
     stderr_cfg: Stdio,
     on_browser_event: Option<BrowserEventCallback>,
     history_db: Option<CabinetDb>,
+    initial_reader_style_script: Option<String>,
 ) -> CoreResult<(Child, Option<Arc<CdpPipeHandle>>)> {
     use std::os::unix::io::FromRawFd;
     use std::os::unix::process::CommandExt;
@@ -2071,7 +2537,13 @@ fn spawn_chromium_with_cdp_pipes(
         Ok(child) => {
             let cdp_write = unsafe { File::from_raw_fd(to_chrome[1]) };
             let cdp_read = unsafe { File::from_raw_fd(from_chrome[0]) };
-            let handle = CdpPipeHandle::new(cdp_write, cdp_read, on_browser_event, history_db);
+            let handle = CdpPipeHandle::new(
+                cdp_write,
+                cdp_read,
+                on_browser_event,
+                history_db,
+                initial_reader_style_script,
+            );
             Ok((child, Some(handle)))
         }
         Err(err) => {
@@ -2092,6 +2564,7 @@ fn spawn_chromium_with_cdp_pipes(
     stderr_cfg: Stdio,
     _on_browser_event: Option<BrowserEventCallback>,
     _history_db: Option<CabinetDb>,
+    _initial_reader_style_script: Option<String>,
 ) -> CoreResult<(Child, Option<Arc<CdpPipeHandle>>)> {
     let child = Command::new(bin)
         .args(args)
@@ -2102,6 +2575,298 @@ fn spawn_chromium_with_cdp_pipes(
     Ok((child, None))
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReaderStyleConfig {
+    #[serde(default = "default_reader_theme")]
+    pub theme: String,
+    #[serde(default = "default_reader_width_px")]
+    pub width_px: u32,
+    #[serde(default = "default_reader_font_size_px")]
+    pub font_size_px: u32,
+    #[serde(default = "default_reader_font_family")]
+    pub font_family: String,
+}
+
+fn default_reader_theme() -> String {
+    "sepia".to_string()
+}
+
+fn default_reader_width_px() -> u32 {
+    680
+}
+
+fn default_reader_font_size_px() -> u32 {
+    17
+}
+
+fn default_reader_font_family() -> String {
+    "\"Charter\", \"Bitstream Charter\", Georgia, serif".to_string()
+}
+
+fn sanitize_local_font_name(raw: &str) -> Option<String> {
+    let mut out = String::with_capacity(raw.len().min(100));
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        if ch.is_control() || matches!(ch, '"' | '\'' | '\\' | ';' | '{' | '}' | '<' | '>' | '`') {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+        if out.len() >= 100 {
+            break;
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() || trimmed.starts_with('.') {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("url(") || lower.contains("expression(") || lower.contains("@import") {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+pub fn sanitize_font_family_stack(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 240 {
+        return default_reader_font_family();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || matches!(c, ';' | '{' | '}' | '<' | '>' | '\\' | '`' | '@'))
+        || lower.contains("/*")
+        || lower.contains("*/")
+        || lower.contains("url(")
+        || lower.contains("expression(")
+    {
+        return default_reader_font_family();
+    }
+
+    let mut sanitized = Vec::new();
+    for part in trimmed.split(',').take(8) {
+        let token = part.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+        if token.is_empty() || token.contains('"') || token.contains('\'') {
+            continue;
+        }
+        let is_generic = matches!(
+            token,
+            "serif"
+                | "sans-serif"
+                | "monospace"
+                | "cursive"
+                | "fantasy"
+                | "system-ui"
+                | "ui-serif"
+                | "ui-sans-serif"
+                | "ui-monospace"
+                | "-apple-system"
+                | "BlinkMacSystemFont"
+        );
+        if is_generic {
+            sanitized.push(token.to_string());
+        } else if let Some(safe) = sanitize_local_font_name(token) {
+            sanitized.push(format!("\"{safe}\""));
+        }
+    }
+    if sanitized.is_empty() {
+        default_reader_font_family()
+    } else {
+        sanitized.join(", ")
+    }
+}
+
+pub fn build_reader_distiller_css(config: &ReaderStyleConfig) -> String {
+    let width_px = config.width_px.clamp(460, 1100);
+    let font_size_px = config.font_size_px.clamp(12, 30);
+    let font_family = sanitize_font_family_stack(&config.font_family);
+    let (bg, text, link, visited, code_bg, code_border, table_stripe, table_border) =
+        match config.theme.as_str() {
+            "light" => (
+                "#ffffff",
+                "#202124",
+                "#1a73e8",
+                "#7627bb",
+                "#f1f3f4",
+                "#dadce0",
+                "#f5f5f5",
+                "#dadce0",
+            ),
+            "dark" => (
+                "#2f3237",
+                "#e6e8ec",
+                "#8ab4f8",
+                "#c58af9",
+                "#25282c",
+                "rgba(255, 255, 255, 0.16)",
+                "#383c42",
+                "#525760",
+            ),
+            _ => (
+                "#f8f1e3",
+                "#3b2f24",
+                "#1a5fb4",
+                "#6b3fa0",
+                "#efe5d1",
+                "rgba(59, 47, 36, 0.22)",
+                "#efe5d1",
+                "rgba(59, 47, 36, 0.28)",
+            ),
+        };
+    format!(
+        "html {{ font-size: {font_size_px}px !important; background-color: {bg} !important; }}\n\
+         body, body.light, body.sepia, body.dark {{ background-color: {bg} !important; color: {text} !important; font-family: {font_family} !important; transition-duration: 120ms !important; }}\n\
+         #main-content {{ width: min(100%, {width_px}px) !important; max-width: 100% !important; box-sizing: border-box !important; padding-inline: 1.5rem !important; font-family: {font_family} !important; }}\n\
+         #article-header {{ margin-top: 24px !important; }}\n\
+         #settings-container {{ display: none !important; }}\n\
+         a:link {{ color: {link} !important; }}\n\
+         a:visited {{ color: {visited} !important; }}\n\
+         code, pre {{ background-color: {code_bg} !important; border-color: {code_border} !important; font-family: ui-monospace, \"SF Mono\", Menlo, Monaco, Consolas, monospace !important; }}\n\
+         tbody tr:nth-child(2n+1) {{ background-color: {table_stripe} !important; }}\n\
+         th, td {{ border-inline-start-color: {table_border} !important; }}"
+    )
+}
+
+pub fn build_reader_distiller_inject_script(config: &ReaderStyleConfig) -> String {
+    let css = build_reader_distiller_css(config);
+    let css_json = serde_json::to_string(&css).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        "(() => {{\n\
+           if (typeof location === \"undefined\" || location.protocol !== \"chrome-distiller:\") return;\n\
+           const css = {css_json};\n\
+           const apply = () => {{\n\
+             try {{\n\
+               if (typeof CSSStyleSheet === \"function\" && \"adoptedStyleSheets\" in document) {{\n\
+                 let sheet = window.__cabinetReaderSheet;\n\
+                 if (!sheet) {{\n\
+                   sheet = new CSSStyleSheet();\n\
+                   window.__cabinetReaderSheet = sheet;\n\
+                 }}\n\
+                 sheet.replaceSync(css);\n\
+                 if (!document.adoptedStyleSheets.includes(sheet)) {{\n\
+                   document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];\n\
+                 }}\n\
+                 return;\n\
+               }}\n\
+             }} catch {{}}\n\
+             const id = \"cabinet-reader-appearance\";\n\
+             let el = document.getElementById(id);\n\
+             if (!el) {{\n\
+               el = document.createElement(\"style\");\n\
+               el.id = id;\n\
+               (document.head || document.documentElement).appendChild(el);\n\
+             }}\n\
+             if (el.textContent !== css) el.textContent = css;\n\
+           }};\n\
+           apply();\n\
+           if (document.readyState === \"loading\") {{\n\
+             document.addEventListener(\"DOMContentLoaded\", apply, {{ once: true }});\n\
+           }}\n\
+         }})();"
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn query_system_font_families() -> Vec<String> {
+    use std::collections::BTreeSet;
+    use std::ffi::{CStr, c_char, c_void};
+
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+
+    #[link(name = "CoreText", kind = "framework")]
+    unsafe extern "C" {
+        fn CTFontManagerCopyAvailableFontFamilyNames() -> *const c_void;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFArrayGetCount(the_array: *const c_void) -> isize;
+        fn CFArrayGetValueAtIndex(the_array: *const c_void, idx: isize) -> *const c_void;
+        fn CFStringGetLength(the_string: *const c_void) -> isize;
+        fn CFStringGetMaximumSizeForEncoding(length: isize, encoding: u32) -> isize;
+        fn CFStringGetCString(
+            the_string: *const c_void,
+            buffer: *mut c_char,
+            buffer_size: isize,
+            encoding: u32,
+        ) -> bool;
+        fn CFRelease(cf: *const c_void);
+    }
+
+    let mut seen = BTreeSet::new();
+    unsafe {
+        let array = CTFontManagerCopyAvailableFontFamilyNames();
+        if array.is_null() {
+            return Vec::new();
+        }
+        let count = CFArrayGetCount(array);
+        for i in 0..count {
+            let cf_str = CFArrayGetValueAtIndex(array, i);
+            if cf_str.is_null() {
+                continue;
+            }
+            let len = CFStringGetLength(cf_str);
+            let max_size = CFStringGetMaximumSizeForEncoding(len, K_CF_STRING_ENCODING_UTF8) + 1;
+            if max_size <= 1 || max_size > 1024 {
+                continue;
+            }
+            let mut buf = vec![0u8; max_size as usize];
+            if CFStringGetCString(
+                cf_str,
+                buf.as_mut_ptr() as *mut c_char,
+                max_size,
+                K_CF_STRING_ENCODING_UTF8,
+            ) {
+                if let Ok(name) = CStr::from_ptr(buf.as_ptr() as *const c_char).to_str() {
+                    if let Some(safe) = sanitize_local_font_name(name) {
+                        seen.insert(safe);
+                    }
+                }
+            }
+        }
+        CFRelease(array);
+    }
+    let mut families: Vec<String> = seen.into_iter().collect();
+    families.sort_by_key(|f| f.to_ascii_lowercase());
+    families
+}
+
+#[cfg(not(target_os = "macos"))]
+fn query_system_font_families() -> Vec<String> {
+    use std::collections::BTreeSet;
+    let Ok(output) = Command::new("fc-list").args([":", "family"]).output() else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let mut seen = BTreeSet::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        for part in line.split(',') {
+            if let Some(safe) = sanitize_local_font_name(part) {
+                seen.insert(safe);
+            }
+        }
+    }
+    let mut families: Vec<String> = seen.into_iter().collect();
+    families.sort_by_key(|f| f.to_ascii_lowercase());
+    families
+}
+
+/// Returns a sorted list of locally installed font family names (cached per process).
+pub fn list_local_font_families() -> Vec<String> {
+    static CACHE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(query_system_font_families).clone()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2110,6 +2875,12 @@ mod tests {
     fn enforces_tab_url_allowlist_and_loopback_origin() {
         assert!(validate_tab_url("https://example.com/docs").is_ok());
         assert!(validate_tab_url("chrome-extension://abcdef/options.html").is_ok());
+        assert!(validate_tab_url(
+            "chrome-distiller://00000000-0000-0000-0000-000000000000_3abc9728ea73e1ff05025c89e713a6d5443b037b2d5c58d79569d0da40bfb7b6/?url=https%3A%2F%2Fexample.com%2Farticle"
+        ).is_ok());
+        assert!(validate_tab_url("chrome-distiller://00000000/?url=javascript%3Aalert(1)").is_err());
+        assert!(validate_tab_url("chrome-distiller://00000000/?url=file%3A%2F%2F%2Fetc%2Fpasswd").is_err());
+        assert!(validate_tab_url("chrome-distiller://00000000/").is_err());
         assert!(validate_tab_url("about:blank").is_ok());
         assert!(validate_tab_url("javascript:alert(1)").is_err());
         assert!(validate_tab_url("file:///etc/passwd").is_err());
@@ -2159,6 +2930,7 @@ mod tests {
             Some("https://example.com"),
         );
         assert!(args.iter().any(|a| a == "--remote-debugging-pipe"));
+        assert!(args.iter().any(|a| a == "--enable-dom-distiller"));
         assert!(args.iter().any(|a| a == "--cabinet-ui-url=http://127.0.0.1:4000"));
         assert!(args.iter().any(|a| a == "--window-size=1440,900"));
         assert!(args.iter().any(|a| a == "https://example.com"));
@@ -2260,5 +3032,143 @@ mod tests {
         assert!(!after_back.can_go_back);
         assert!(after_back.can_go_forward);
         assert_eq!(after_back.entries[0].url, "https://a.example/");
+    }
+
+    #[test]
+    fn select_active_target_from_probes_tracks_foreground_new_tabs_and_preserves_background_tabs() {
+        let probe = |id: &str, order: u64, p: TabVisibilityProbe| TabProbeResult {
+            target_id: id.to_string(),
+            created_order: order,
+            probe: p,
+        };
+
+        // Clicking a target="_blank" link switches foreground tab from A -> B.
+        assert_eq!(
+            select_active_target_from_probes(
+                Some("tab-a"),
+                &[
+                    probe("tab-a", 1, TabVisibilityProbe::Known { visible: false, focused: false }),
+                    probe("tab-b", 2, TabVisibilityProbe::Known { visible: true, focused: true }),
+                ],
+            ),
+            Some("tab-b".to_string())
+        );
+
+        // Even if both tabs transiently report visible (multi-window or host transition),
+        // prefer the focused visible tab.
+        assert_eq!(
+            select_active_target_from_probes(
+                Some("tab-a"),
+                &[
+                    probe("tab-a", 1, TabVisibilityProbe::Known { visible: true, focused: false }),
+                    probe("tab-b", 2, TabVisibilityProbe::Known { visible: true, focused: true }),
+                ],
+            ),
+            Some("tab-b".to_string())
+        );
+
+        // Cmd+click / middle-click background tab keeps A active.
+        assert_eq!(
+            select_active_target_from_probes(
+                Some("tab-a"),
+                &[
+                    probe("tab-a", 1, TabVisibilityProbe::Known { visible: true, focused: true }),
+                    probe("tab-b", 2, TabVisibilityProbe::Known { visible: false, focused: false }),
+                ],
+            ),
+            Some("tab-a".to_string())
+        );
+
+        // Focus in Cabinet shell (toolbar/sidebar): no tab has DOM focus, A is visible -> keep A.
+        assert_eq!(
+            select_active_target_from_probes(
+                Some("tab-a"),
+                &[
+                    probe("tab-a", 1, TabVisibilityProbe::Known { visible: true, focused: false }),
+                    probe("tab-b", 2, TabVisibilityProbe::Known { visible: false, focused: false }),
+                ],
+            ),
+            Some("tab-a".to_string())
+        );
+
+        // Foreground link tab opened while still mid-navigation (Unavailable) after A turned hidden -> pick newer B.
+        assert_eq!(
+            select_active_target_from_probes(
+                Some("tab-a"),
+                &[
+                    probe("tab-old-crashed", 1, TabVisibilityProbe::Unavailable),
+                    probe("tab-a", 2, TabVisibilityProbe::Known { visible: false, focused: false }),
+                    probe("tab-b", 3, TabVisibilityProbe::Unavailable),
+                ],
+            ),
+            Some("tab-b".to_string())
+        );
+
+        // Minimized window (all hidden, only an older tab is Unavailable) -> keep A, don't jump to older tab.
+        assert_eq!(
+            select_active_target_from_probes(
+                Some("tab-a"),
+                &[
+                    probe("tab-old-crashed", 1, TabVisibilityProbe::Unavailable),
+                    probe("tab-a", 2, TabVisibilityProbe::Known { visible: false, focused: false }),
+                ],
+            ),
+            Some("tab-a".to_string())
+        );
+
+        // Active tab closed (current_active = None) -> pick visible fallback.
+        assert_eq!(
+            select_active_target_from_probes(
+                None,
+                &[
+                    probe("tab-a", 1, TabVisibilityProbe::Known { visible: false, focused: false }),
+                    probe("tab-b", 2, TabVisibilityProbe::Known { visible: true, focused: false }),
+                ],
+            ),
+            Some("tab-b".to_string())
+        );
+    }
+
+    #[test]
+    fn builds_safe_reader_distiller_css_and_enumerates_local_fonts() {
+        assert_eq!(
+            sanitize_font_family_stack("\"Hoefler Text\", Georgia, serif"),
+            "\"Hoefler Text\", \"Georgia\", serif"
+        );
+        // Reject CSS injection attempts back to safe default.
+        let injected = sanitize_font_family_stack("Arial; } body { background: url(https://evil.invalid) }");
+        assert!(!injected.contains("evil.invalid"));
+        assert!(!injected.contains(';'));
+
+        let css = build_reader_distiller_css(&ReaderStyleConfig {
+            theme: "dark".to_string(),
+            width_px: 1500, // clamped to 1100
+            font_size_px: 8, // clamped to 12
+            font_family: "\"Iowan Old Style\", Georgia, serif".to_string(),
+        });
+        assert!(css.contains("#2f3237"), "dark mode must use darkish grey background");
+        assert!(css.contains("width: min(100%, 1100px) !important;"));
+        assert!(css.contains("font-size: 12px !important;"));
+        assert!(css.contains("#settings-container { display: none !important; }"));
+        assert!(css.contains("\"Iowan Old Style\""));
+
+        let script = build_reader_distiller_inject_script(&ReaderStyleConfig {
+            theme: "dark".to_string(),
+            width_px: 760,
+            font_size_px: 18,
+            font_family: "\"Charter\", serif".to_string(),
+        });
+        assert!(script.contains("chrome-distiller:"));
+        assert!(script.contains("cabinet-reader-appearance"));
+
+        #[cfg(target_os = "macos")]
+        {
+            let families = list_local_font_families();
+            assert!(!families.is_empty(), "expected macOS CoreText to enumerate installed fonts");
+            assert!(
+                families.iter().all(|f| !f.starts_with('.')),
+                "hidden dot-prefixed system fonts must be filtered out"
+            );
+        }
     }
 }

@@ -804,15 +804,25 @@ pub(crate) fn is_truthy(raw: Option<&str>) -> bool {
 }
 
 pub(crate) fn sync_md_vpath(state: &AppState, vpath: &str) {
-    let md_path = if vpath.ends_with(".md") || vpath.ends_with(".mdx") {
-        vpath.to_string()
+    let candidates = if vpath.ends_with(".md") || vpath.ends_with(".mdx") {
+        vec![vpath.to_string()]
     } else {
-        format!("{vpath}.md")
+        vec![
+            format!("{vpath}.mdx"),
+            format!("{vpath}.md"),
+            format!("{vpath}/index.mdx"),
+            format!("{vpath}/index.md"),
+        ]
     };
-    if let Ok(fs_path) =
-        cabinet_core::path_policy::resolve_content_path(&state.config.data_dir, &md_path)
-    {
-        let _ = state.search.sync_fs_path(&fs_path);
+    for candidate in candidates {
+        if let Ok(fs_path) =
+            cabinet_core::path_policy::resolve_content_path(&state.config.data_dir, &candidate)
+        {
+            if fs_path.is_file() {
+                let _ = state.search.sync_fs_path(&fs_path);
+                return;
+            }
+        }
     }
 }
 
@@ -3795,5 +3805,145 @@ mod tests {
         for t in tasks {
             t.await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn spa_system_create_file_supports_latex_typst_mdx_and_code() {
+        let (tmp, app) = test_app(None);
+
+        // 1. LaTeX document type
+        let latex_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/system/create-file")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "parentPath": "My Study/Guides",
+                            "type": "latex",
+                            "name": "Latex Guide"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(latex_res.status(), StatusCode::OK);
+        let latex_body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(latex_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(latex_body["ok"], true);
+        assert_eq!(latex_body["path"], "My Study/Guides/Latex Guide.tex");
+        assert_eq!(latex_body["isPage"], false);
+        assert!(tmp.path().join("My Study/Guides/Latex Guide.tex").is_file());
+
+        // 2. Typst document type
+        let typst_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/system/create-file")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "parentPath": "My Study/Guides",
+                            "type": "typst",
+                            "name": "Typst Guide"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(typst_res.status(), StatusCode::OK);
+        let typst_body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(typst_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(typst_body["path"], "My Study/Guides/Typst Guide.typ");
+        assert_eq!(typst_body["isPage"], false);
+
+        // 3. MDX page type + subsequent /api/pages GET + PUT round-trip
+        let mdx_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/system/create-file")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "parentPath": "My Study/Guides",
+                            "type": "mdx",
+                            "name": "MDX Guide"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(mdx_res.status(), StatusCode::OK);
+        let mdx_body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(mdx_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(mdx_body["path"], "My Study/Guides/MDX-Guide");
+        assert_eq!(mdx_body["isPage"], true);
+        assert!(tmp.path().join("My Study/Guides/MDX-Guide.mdx").is_file());
+
+        let page_get = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/pages/My%20Study/Guides/MDX-Guide")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(page_get.status(), StatusCode::OK);
+
+        // 4. Code file with .tex extension (reproducing screenshot scenario)
+        let code_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/system/create-file")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "parentPath": "My Study/Guides",
+                            "type": "code",
+                            "name": "Latex Guide",
+                            "ext": ".tex"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(code_res.status(), StatusCode::OK);
+        let code_body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(code_res.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(code_body["path"], "My Study/Guides/Latex Guide-1.tex");
     }
 }

@@ -204,3 +204,31 @@ test("browser Back navigates iframe web history in native mode", () => {
   assert.equal(iframeHistoryIndexRef.current, 0);
   assert.equal(iframeNavActionRef.current, "back");
 });
+
+test("newly opened foreground link tab updates browseUrl after transient about:blank without hijacking native pages", () => {
+  // Case 1: New link tab briefly cleared browseUrl to "" (native blank) before committing destination URL.
+  let browseUrl = "";
+  const syncFromBlank = vm.runInNewContext(syncScript, {
+    activeEngineRef: { current: "native" },
+    normalizeSessionUrl: (url: string) => url,
+    recordNavigation: () => {},
+    useAppStore: { getState: () => ({ browseUrl, browseNavigationRequest: null }) },
+    isSidecarUrl: (url: string) => /^https?:\/\//i.test(url),
+    syncBrowseUrl: (url: string) => { browseUrl = url; },
+  }) as (url: string) => void;
+  syncFromBlank("https://target.example/article");
+  assert.equal(browseUrl, "https://target.example/article");
+
+  // Case 2: Explicit native iframe page (e.g. /threejs-editor/) must NOT be hijacked by a sidecar tab echo.
+  let nativeUrl = "/threejs-editor/index.html";
+  const syncOnNative = vm.runInNewContext(syncScript, {
+    activeEngineRef: { current: "native" },
+    normalizeSessionUrl: (url: string) => url,
+    recordNavigation: () => {},
+    useAppStore: { getState: () => ({ browseUrl: nativeUrl, browseNavigationRequest: null }) },
+    isSidecarUrl: (url: string) => /^https?:\/\//i.test(url),
+    syncBrowseUrl: (url: string) => { nativeUrl = url; },
+  }) as (url: string) => void;
+  syncOnNative("https://target.example/article");
+  assert.equal(nativeUrl, "/threejs-editor/index.html");
+});

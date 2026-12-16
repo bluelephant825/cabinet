@@ -393,3 +393,70 @@ test("pickBreadcrumbDisplayMode collapses overflowing file paths to parent folde
     "full",
   );
 });
+
+test("setTabs assigns a newly opened foreground link tab to the active room and marks it active", () => {
+  const original = useBrowserStore.getState();
+  try {
+    useBrowserStore.setState({
+      ...original,
+      activeRoom: "work",
+      tabs: [
+        {
+          id: "tab-a",
+          targetId: "tab-a",
+          url: "https://source.example.com/",
+          title: "Source Page",
+          active: true,
+        },
+      ],
+      tabRoomMap: { "tab-a": "work" },
+      workspaceLoadedRooms: { work: true },
+      workspaceByRoom: {
+        work: {
+          version: 1,
+          favorites: [],
+          folders: [],
+          openTabs: [
+            {
+              url: "https://source.example.com/",
+              title: "Source Page",
+              tabId: "tab-a",
+            },
+          ],
+          lastActiveUrl: "https://source.example.com/",
+        },
+      },
+    });
+
+    // User clicks a target="_blank" link in tab-a; daemon reports tab-b as active.
+    useBrowserStore.getState().setTabs([
+      {
+        id: "tab-a",
+        targetId: "tab-a",
+        url: "https://source.example.com/",
+        title: "Source Page",
+        active: false,
+      },
+      {
+        id: "tab-b",
+        targetId: "tab-b",
+        url: "https://dest.example.com/article",
+        title: "Destination Article",
+        active: true,
+      },
+    ]);
+
+    const state = useBrowserStore.getState();
+    assert.equal(state.tabRoomMap["tab-b"], "work");
+    assert.equal(state.tabs.find((t) => t.id === "tab-a")?.active, false);
+    assert.equal(state.tabs.find((t) => t.id === "tab-b")?.active, true);
+    const ws = state.workspaceByRoom.work;
+    assert.equal(ws.lastActiveUrl, "https://dest.example.com/article");
+    assert.ok(
+      ws.openTabs.some((t) => t.tabId === "tab-b" && t.url === "https://dest.example.com/article"),
+      "new foreground link tab should be merged into room openTabs with its live tabId",
+    );
+  } finally {
+    useBrowserStore.setState(original, true);
+  }
+});

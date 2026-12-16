@@ -15,6 +15,7 @@ import {
 import { BrowserError, type BrowserExtensionRecord, type BrowserStatus, type BrowserTab } from "./types";
 import { isLoopbackOrigin } from "./chromium-manager";
 import type { BrowserAutomationService } from "./automation-service";
+import type { ReaderStylePayload } from "../../src/lib/browser/reader-appearance";
 
 type Json = Record<string, unknown>;
 
@@ -56,6 +57,8 @@ export type BrowserFacade = {
     id: string,
     viewport?: { width: number; height: number },
   ): Promise<{ ok: boolean; applied: boolean }>;
+  listFonts?(): Promise<string[]>;
+  setReaderStyle?(style: Partial<ReaderStylePayload>): Promise<{ ok: boolean; appliedTabs: number }>;
   listExtensions(): Promise<BrowserExtensionRecord[]>;
   installExtension(idOrUrl: string): Promise<BrowserExtensionRecord>;
   loadUnpackedExtension(dirPath: string): Promise<BrowserExtensionRecord>;
@@ -129,6 +132,31 @@ function validTabUrl(value: unknown): string {
   if (!url) throw new BrowserError("invalid", "url is required");
   if (url === "about:blank") return url;
   if (url.startsWith("chrome-extension://")) return url;
+  if (url.startsWith("chrome-distiller://")) {
+    try {
+      const parsed = new URL(url);
+      if (
+        parsed.protocol === "chrome-distiller:" &&
+        /^[0-9a-f-]+(?:_[0-9a-f]{64})?$/i.test(parsed.hostname) &&
+        !parsed.username &&
+        !parsed.password
+      ) {
+        const inner = parsed.searchParams.get("url");
+        if (inner) {
+          const target = new URL(inner);
+          if (
+            (target.protocol === "http:" || target.protocol === "https:") &&
+            target.hostname &&
+            !target.username &&
+            !target.password
+          ) {
+            return url;
+          }
+        }
+      }
+    } catch {}
+    throw new BrowserError("invalid", "Invalid chrome-distiller URL");
+  }
   try {
     const parsed = new URL(url);
     if (parsed.protocol === "http:" || parsed.protocol === "https:") return url;
@@ -269,6 +297,27 @@ export async function handleBrowserRequest(
         return true;
       }
       sendJson(res, 404, { error: "Unknown browser automation route", code: "not-found" });
+      return true;
+    }
+
+    if (method === "GET" && parts[1] === "fonts") {
+      const families = browser.listFonts ? await browser.listFonts() : [];
+      sendJson(res, 200, { families });
+      return true;
+    }
+
+    if (method === "POST" && parts[1] === "reader-style") {
+      const body = await readJson(req);
+      const style: Partial<ReaderStylePayload> = {
+        ...(typeof body.theme === "string" ? { theme: body.theme as ReaderStylePayload["theme"] } : {}),
+        ...(typeof body.widthPx === "number" ? { widthPx: body.widthPx } : {}),
+        ...(typeof body.fontSizePx === "number" ? { fontSizePx: body.fontSizePx } : {}),
+        ...(typeof body.fontFamily === "string" ? { fontFamily: body.fontFamily } : {}),
+      };
+      const result = browser.setReaderStyle
+        ? await browser.setReaderStyle(style)
+        : { ok: true, appliedTabs: 0 };
+      sendJson(res, 200, result);
       return true;
     }
 

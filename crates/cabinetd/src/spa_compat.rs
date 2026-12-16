@@ -29,6 +29,7 @@ use cabinet_core::auth::AuthVerifyRequest;
 use cabinet_core::clipper::{
     normalize_clip_path, parse_clip_uri, read_system_clipboard, save_clip,
 };
+use cabinet_core::create_file::{CreateFileError, CreateFileRequest, create_workspace_file};
 use cabinet_core::documents::detect_document_sidecars;
 use cabinet_core::error::CoreError;
 use cabinet_core::files::{
@@ -108,6 +109,7 @@ pub fn router() -> Router<AppState> {
                 .post(api_color_palettes_post),
         )
         .route("/api/system/data-dir", get(api_system_data_dir))
+        .route("/api/system/create-file", post(api_system_create_file))
         // Auth & Daemon WS bootstrap
         .route("/api/auth/check", get(api_auth_check))
         .route("/api/auth/login", post(api_auth_login))
@@ -256,6 +258,8 @@ pub fn router() -> Router<AppState> {
             "/api/browser/tabs/{id}/fit-width",
             post(api_browser_tabs_fit_width),
         )
+        .route("/api/browser/fonts", get(api_browser_fonts))
+        .route("/api/browser/reader-style", post(api_browser_reader_style))
         .route("/api/browser/window/bounds", post(api_browser_window_noop))
         .route("/api/browser/window/focus", post(api_browser_window_noop))
         // Phase 9 workspace utilities: documents status, uploads, canvas, user profile, skills, history, public pages, telemetry
@@ -3293,6 +3297,27 @@ async fn api_browser_tabs_fit_width(
     Ok(Json(json!({ "ok": true, "applied": false })))
 }
 
+async fn api_browser_fonts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let families = tokio::task::spawn_blocking(cabinet_core::browser::list_local_font_families)
+        .await
+        .unwrap_or_default();
+    Ok(Json(json!({ "families": families })))
+}
+
+async fn api_browser_reader_style(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<cabinet_core::browser::ReaderStyleConfig>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let applied_tabs = state.chromium.set_reader_style(body).await?;
+    Ok(Json(json!({ "ok": true, "appliedTabs": applied_tabs })))
+}
+
 async fn api_browser_window_noop(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -4819,7 +4844,9 @@ async fn api_history_file(
     let commits = git_log(&state.config.data_dir, Some(vpath), 50).unwrap_or_default();
     let mut stat_json = JsonValue::Null;
     for candidate in [
+        format!("{vpath}/index.mdx"),
         format!("{vpath}/index.md"),
+        format!("{vpath}.mdx"),
         format!("{vpath}.md"),
         vpath.to_string(),
     ] {
@@ -6596,6 +6623,37 @@ async fn threejs_editor_proxy_inner(
     }
 
     Ok((StatusCode::OK, [(header::CONTENT_TYPE, ct_header)], bytes).into_response())
+}
+
+async fn api_system_create_file(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateFileRequest>,
+) -> Result<Response, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    match create_workspace_file(&state.config.data_dir, &body) {
+        Ok(res) => {
+            if res.is_page {
+                sync_md_vpath(&state, &res.path);
+            }
+            state.tree.invalidate();
+            state
+                .events
+                .publish("files", "file:written", Some(res.path.clone()));
+            state.events.publish("tree", "tree:invalidated", None);
+            Ok((StatusCode::OK, Json(serde_json::to_value(res).unwrap_or_else(|_| json!({ "ok": true })))).into_response())
+        }
+        Err(CreateFileError::BadRequest(msg)) => {
+            Ok((StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response())
+        }
+        Err(CreateFileError::Forbidden(msg)) => {
+            Ok((StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response())
+        }
+        Err(CreateFileError::Conflict(msg)) => {
+            Ok((StatusCode::CONFLICT, Json(json!({ "error": msg }))).into_response())
+        }
+        Err(CreateFileError::Core(err)) => Err(err.into()),
+    }
 }
 
 async fn api_not_found_json(AxumPath(rest): AxumPath<String>) -> Response {

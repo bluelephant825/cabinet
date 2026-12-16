@@ -73,7 +73,7 @@ pub fn mime_type_for_path(path: &Path) -> &'static str {
         "css" => "text/css; charset=utf-8",
         "js" | "mjs" | "cjs" => "application/javascript; charset=utf-8",
         "html" | "htm" => "text/html; charset=utf-8",
-        "csv" | "typ" | "txt" | "md" | "markdown" | "mermaid" | "mmd" => {
+        "csv" | "typ" | "txt" | "md" | "mdx" | "markdown" | "mermaid" | "mmd" => {
             "text/plain; charset=utf-8"
         }
         "json" | "ipynb" => "application/json; charset=utf-8",
@@ -110,8 +110,10 @@ fn is_no_cache_ext(ext: &str) -> bool {
         ext,
         "html"
             | "tex"
+            | "latex"
             | "csv"
             | "md"
+            | "mdx"
             | "markdown"
             | "txt"
             | "json"

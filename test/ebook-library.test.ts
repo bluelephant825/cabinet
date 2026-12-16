@@ -4,6 +4,18 @@ import crypto from "node:crypto";
 import JSZip from "jszip";
 import { buildPath, parsePath } from "../src/lib/navigation/route-scheme";
 import { siblingNotesPath } from "../src/lib/library/server-store";
+import {
+  normalizeCoverQueryTitle,
+  parseAgentCoverResponse,
+  sanitizeSvgCover,
+} from "../src/lib/library/cover-resolver";
+import {
+  buildChromiumReaderUrl,
+  extractOriginalUrlFromReaderUrl,
+  isChromiumReaderUrl,
+  sha256HexUtf8,
+} from "../src/lib/browser/reader-mode";
+import { displayDomainFor, faviconUrlFor, isSidecarUrl } from "../src/lib/browser/sidecar-client";
 import { convertArticleToEpubBlob } from "../src/lib/library/rss-to-epub";
 import { SourceNormalizationService } from "../src/lib/llm-wiki/normalizers";
 import {
@@ -148,5 +160,74 @@ describe("RSS-to-EPUB adapter and LLM Wiki EpubNormalizer", () => {
     assert.equal(normalized.converter.name, "cabinet-epub");
     assert.equal(normalized.metadata.title, "Stoic Notes");
     assert.ok(normalized.markdown.includes("Guard your time carefully."));
+  });
+});
+
+describe("AI cover resolution helpers", () => {
+  it("normalizes hyphenated PDF titles for web search and generation", () => {
+    assert.equal(
+      normalizeCoverQueryTitle("Agentic-AI-Complete-Learning-Guide"),
+      "Agentic AI Complete Learning Guide"
+    );
+    assert.equal(
+      normalizeCoverQueryTitle("Shaping-the-Future-of-Mathematics-in-the-Age-of-AI"),
+      "Shaping the Future of Mathematics in the Age of AI"
+    );
+    assert.equal(
+      normalizeCoverQueryTitle("How to Live a Meaningful Life"),
+      "How to Live a Meaningful Life"
+    );
+  });
+
+  it("parses web URL, file path, and inline SVG agent responses", () => {
+    const web = parseAgentCoverResponse(
+      'Found cover:\n```json\n{"mode":"web","imageUrl":"https://covers.openlibrary.org/b/id/42-L.jpg"}\n```'
+    );
+    assert.equal(web.mode, "web");
+    assert.equal(web.imageUrl, "https://covers.openlibrary.org/b/id/42-L.jpg");
+
+    const file = parseAgentCoverResponse('Done.\n{"mode":"generated","file":"cover.png"}');
+    assert.equal(file.mode, "generated");
+    assert.equal(file.file, "cover.png");
+  });
+
+  it("sanitizes generated SVG covers against scripts, handlers, and external URLs", () => {
+    const dirty =
+      '<svg viewBox="0 0 400 600" onload="alert(1)"><script>x()</script><rect width="400" height="600" fill="#1b263b"/><image href="https://evil.example/p.png" width="10" height="10"/><text x="20" y="100" onclick="y()">Title</text></svg>';
+    const clean = sanitizeSvgCover(dirty)?.toString("utf-8") ?? "";
+    assert.ok(clean.includes('xmlns="http://www.w3.org/2000/svg"'));
+    assert.equal(clean.includes("<script"), false);
+    assert.equal(clean.includes("onload"), false);
+    assert.equal(clean.includes("onclick"), false);
+    assert.equal(clean.includes("https://evil.example"), false);
+    assert.ok(clean.includes("Title"));
+  });
+});
+
+describe("Chromium built-in Reader View URLs", () => {
+  it("builds valid SHA-256 bound chrome-distiller URLs matching Node crypto", () => {
+    const target = "https://en.wikipedia.org/wiki/Web_browser";
+    const expectedHash = crypto.createHash("sha256").update(target).digest("hex");
+    assert.equal(sha256HexUtf8(target), expectedHash);
+
+    const readerUrl = buildChromiumReaderUrl(target);
+    assert.equal(
+      readerUrl,
+      `chrome-distiller://00000000-0000-0000-0000-000000000000_${expectedHash}/?url=${encodeURIComponent(target)}`
+    );
+    assert.equal(isChromiumReaderUrl(readerUrl), true);
+    assert.equal(extractOriginalUrlFromReaderUrl(readerUrl), target);
+    assert.equal(isSidecarUrl(readerUrl), true);
+    assert.equal(displayDomainFor(readerUrl!), "en.wikipedia.org");
+    assert.equal(faviconUrlFor(readerUrl!), "https://en.wikipedia.org/favicon.ico");
+  });
+
+  it("rejects non-HTTP(S) and credentialed targets in chrome-distiller URLs", () => {
+    assert.equal(buildChromiumReaderUrl("javascript:alert(1)"), null);
+    assert.equal(buildChromiumReaderUrl("file:///etc/passwd"), null);
+    assert.equal(buildChromiumReaderUrl("https://user:pass@example.com/a"), null);
+    assert.equal(isChromiumReaderUrl("chrome-distiller://0000/?url=javascript%3Aalert(1)"), false);
+    assert.equal(isChromiumReaderUrl("chrome-distiller://0000/?url=file%3A%2F%2F%2Fetc%2Fpasswd"), false);
+    assert.equal(isSidecarUrl("chrome-distiller://0000/?url=http%3A%2F%2F127.0.0.1%3A3000%2F"), false);
   });
 });

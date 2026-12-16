@@ -5,6 +5,7 @@ import {
   Blocks,
   Bookmark,
   BookMarked,
+  BookOpen,
   ChevronLeft,
   Pencil,
   ChevronRight,
@@ -38,10 +39,30 @@ import { useLocale } from "@/i18n/use-locale";
 import { useTreeStore } from "@/stores/tree-store";
 import { useBrowserStore } from "@/stores/browser-store";
 import { findBookmarkByUrl } from "@/lib/browser/bookmarks-types";
+import {
+  buildChromiumReaderUrl,
+  extractOriginalUrlFromReaderUrl,
+  isChromiumReaderUrl,
+  unwrapReaderUrl,
+} from "@/lib/browser/reader-mode";
+import {
+  DEFAULT_READER_APPEARANCE,
+  safeReadReaderAppearance,
+  safeWriteReaderAppearance,
+  toReaderStylePayload,
+  type ReaderAppearance,
+  type ReaderStylePayload,
+} from "@/lib/browser/reader-appearance";
+import { ReaderAppearancePopover } from "@/components/layout/reader-appearance-popover";
+import {
+  BookmarkTagsView,
+  type TagBookmarkEntry,
+} from "@/components/layout/bookmark-tags-view";
 import { openExternalUrl } from "@/lib/runtime/open-url";
 import { useDaemonChannel } from "@/hooks/use-daemon-channel";
 import {
   activateTab as activateSidecarTabRequest,
+  applyReaderStyle,
   backTab as backSidecarTab,
   displayDomainFor,
   fetchBrowserHistory,
@@ -182,362 +203,6 @@ function normalizeEnteredUrl(value: string): string | null {
   return `https://${trimmed}`;
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
-type TagBookmarkEntry = {
-  name: string;
-  url: string;
-};
-
-type TagCloudEntry = {
-  key: string;
-  label: string;
-  bookmarks: TagBookmarkEntry[];
-};
-
-function collectBookmarkTagEntries(nodes: BookmarkNode[]): TagCloudEntry[] {
-  const tagsMap = new Map<string, TagCloudEntry>();
-  const walk = (items: BookmarkNode[]) => {
-    for (const node of items) {
-      if (node.type === "folder") {
-        walk(node.children);
-        continue;
-      }
-      const bookmarkName = node.name.trim() || node.url;
-      const bookmarkUrl = node.url.trim();
-      if (!bookmarkUrl) continue;
-      for (const rawTag of node.tags) {
-        const label = rawTag.trim();
-        if (!label) continue;
-        const key = label.toLocaleLowerCase();
-        const existing = tagsMap.get(key);
-        if (!existing) {
-          tagsMap.set(key, {
-            key,
-            label,
-            bookmarks: [{ name: bookmarkName, url: bookmarkUrl }],
-          });
-          continue;
-        }
-        const duplicate = existing.bookmarks.some((bookmark) => bookmark.url === bookmarkUrl && bookmark.name === bookmarkName);
-        if (!duplicate) {
-          existing.bookmarks.push({ name: bookmarkName, url: bookmarkUrl });
-        }
-      }
-    }
-  };
-  walk(nodes);
-  const entries = Array.from(tagsMap.values()).map((entry) => ({
-    ...entry,
-    bookmarks: [...entry.bookmarks].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })),
-  }));
-  return entries.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
-}
-
-function buildTagCloudHtml(entries: TagCloudEntry[]): string {
-  const tagAnchors = entries
-    .map((entry) => `  <a class="tag" href="#" data-tag-key="${escapeHtml(entry.key)}">${escapeHtml(entry.label)}</a>`)
-    .join("\n");
-  const tagsPayload = JSON.stringify(
-    entries.map((entry) => ({
-      key: entry.key,
-      label: entry.label,
-      bookmarks: entry.bookmarks,
-    }))
-  ).replaceAll("</", "<\\/");
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Bookmark Tags</title>
-<style>
-:root {
-  --tag-bg-sat: 72%;
-  --tag-bg-light: 68%;
-  --tag-text: rgba(255,255,255,0.92);
-  --tag-shadow:
-    0 2px 6px rgba(72, 76, 160, 0.18),
-    0 10px 18px rgba(72, 76, 160, 0.08);
-  --tag-highlight:
-    inset 0 1px 1px rgba(255,255,255,0.45),
-    inset 0 -1px 1px rgba(255,255,255,0.08);
-  --tag-blur: blur(10px);
-  --cloud-bg: #efedf7;
-}
-body {
-  margin: 0;
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-start;
-  padding: 24px;
-  background: var(--cloud-bg);
-  box-sizing: border-box;
-}
-.tag-cloud {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 14px;
-  width: min(95%, 1200px);
-  padding: 32px;
-  border-radius: 28px;
-  background:
-    radial-gradient(
-      circle at top left,
-      rgba(248, 238, 255, 0.9),
-      rgb(224, 216, 255)
-    );
-  font-family:
-    Inter,
-    SF Pro Display,
-    system-ui,
-    sans-serif;
-}
-.tag {
-  --hue: 240;
-  --sat-multiplier: 1;
-  --lightness: var(--tag-bg-light);
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 10px 22px;
-  border: 2px solid transparent;
-  border-radius: 999px;
-  color: var(--tag-text);
-  text-decoration: none;
-  white-space: nowrap;
-  font-size: 0.95rem;
-  font-weight: 500;
-  letter-spacing: 0.01em;
-  backdrop-filter: var(--tag-blur);
-  background:
-    linear-gradient(
-      145deg,
-      hsla(
-        var(--hue),
-        calc(var(--tag-bg-sat) * var(--sat-multiplier)),
-        calc(var(--lightness) + 6%),
-        0.92
-      ),
-      hsla(
-        var(--hue),
-        calc(var(--tag-bg-sat) * var(--sat-multiplier)),
-        var(--lightness),
-        0.95
-      )
-    );
-  box-shadow:
-    var(--tag-shadow),
-    var(--tag-highlight);
-  transition:
-    transform 160ms ease,
-    box-shadow 160ms ease,
-    filter 160ms ease;
-}
-.tag::before {
-  content: "";
-  position: absolute;
-  inset: 1px;
-  border-radius: inherit;
-  background:
-    linear-gradient(
-      to bottom,
-      rgba(255,255,255,0.22),
-      rgba(255,255,255,0.02)
-    );
-  pointer-events: none;
-}
-.tag:hover {
-  transform: translateY(-2px);
-  filter: saturate(1.08);
-  box-shadow:
-    0 6px 16px rgba(72, 76, 160, 0.22),
-    0 14px 30px rgba(72, 76, 160, 0.14),
-    var(--tag-highlight);
-}
-.tag:nth-child(8n + 1) { --hue: 225; }
-.tag:nth-child(8n + 2) { --hue: 232; }
-.tag:nth-child(8n + 3) { --hue: 238; }
-.tag:nth-child(8n + 4) { --hue: 245; }
-.tag:nth-child(8n + 5) { --hue: 252; }
-.tag:nth-child(8n + 6) { --hue: 258; }
-.tag:nth-child(8n + 7) { --hue: 235; }
-.tag:nth-child(8n + 8) { --hue: 248; }
-.tag:nth-child(3n) {
-  --sat-multiplier: 0.92;
-}
-.tag:nth-child(5n) {
-  --lightness: 72%;
-}
-.tag:nth-child(7n) {
-  --lightness: 64%;
-}
-.tag[data-weight="high"] {
-  font-weight: 600;
-  padding-inline: 26px;
-  --lightness: 60%;
-}
-.tag[data-weight="low"] {
-  opacity: 0.72;
-  --sat-multiplier: 0.72;
-}
-.tag.is-selected {
-  border: 2px solid #6d28d9;
-}
-.tag-cloud.is-filtering {
-  opacity: 0.55;
-}
-.tag-results {
-  margin-top: 16px;
-  width: min(95%, 1200px);
-  padding: 20px;
-  border-radius: 20px;
-  background: rgba(255,255,255,0.7);
-  backdrop-filter: blur(6px);
-  font-family:
-    Inter,
-    SF Pro Display,
-    system-ui,
-    sans-serif;
-}
-.tag-results-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-  font-size: 0.95rem;
-  color: rgba(50, 54, 110, 0.95);
-}
-.tag-results-close {
-  border: 0;
-  border-radius: 999px;
-  padding: 8px 14px;
-  background: rgba(72, 76, 160, 0.12);
-  color: rgba(36, 38, 93, 0.95);
-  cursor: pointer;
-}
-.tag-results-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.tag-result-link {
-  color: rgba(48, 52, 128, 0.96);
-  text-decoration: none;
-  font-size: 0.92rem;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: rgba(255,255,255,0.62);
-}
-.tag-result-link:hover {
-  background: rgba(255,255,255,0.88);
-}
-.tag-results-empty {
-  color: rgba(70, 74, 138, 0.7);
-  font-size: 0.9rem;
-}
-</style>
-</head>
-<body>
-<div class="tag-cloud" id="tagCloud">
-${tagAnchors}
-</div>
-<div class="tag-results" id="tagResults" hidden>
-  <div class="tag-results-header">
-    <span id="tagResultsTitle"></span>
-    <button type="button" id="tagResultsClose" class="tag-results-close">Close</button>
-  </div>
-  <div id="tagResultsBody" class="tag-results-body"></div>
-</div>
-<script id="tag-data" type="application/json">${tagsPayload}</script>
-<script>
-function stringToHue(str) {
-  let hash = 0;
-
-  for (let i = 0; i < str.length; i++) {
-    hash = str.charCodeAt(i) + ((hash << 5) - hash);
-  }
-
-  return 220 + (Math.abs(hash) % 40);
-}
-
-const tagsData = (() => {
-  const el = document.getElementById("tag-data");
-  if (!el) return [];
-  try {
-    return JSON.parse(el.textContent || "[]");
-  } catch {
-    return [];
-  }
-})();
-
-const tagCloud = document.getElementById("tagCloud");
-const resultsPanel = document.getElementById("tagResults");
-const resultsTitle = document.getElementById("tagResultsTitle");
-const resultsBody = document.getElementById("tagResultsBody");
-const resultsClose = document.getElementById("tagResultsClose");
-let selectedTag = null;
-
-document.querySelectorAll(".tag").forEach((element) => {
-  const text = (element.textContent || "").trim();
-  element.style.setProperty("--hue", String(stringToHue(text)));
-  element.addEventListener("click", (event) => {
-    event.preventDefault();
-    if (selectedTag) {
-      selectedTag.classList.remove("is-selected");
-    }
-    element.classList.add("is-selected");
-    selectedTag = element;
-    const tagKey = element.getAttribute("data-tag-key") || "";
-    const match = tagsData.find((entry) => String(entry.key || "") === tagKey);
-    if (!match) return;
-    const bookmarks = Array.isArray(match.bookmarks) ? match.bookmarks : [];
-    resultsTitle.textContent = String(match.label || "Tag") + " (" + String(bookmarks.length) + ")";
-    resultsBody.innerHTML = "";
-    if (bookmarks.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "tag-results-empty";
-      empty.textContent = "No bookmarks";
-      resultsBody.appendChild(empty);
-    } else {
-      bookmarks.forEach((bookmark) => {
-        const link = document.createElement("a");
-        link.className = "tag-result-link";
-        link.href = String(bookmark.url || "about:blank");
-        link.textContent = String(bookmark.name || bookmark.url || "Untitled");
-        link.title = String(bookmark.url || "");
-        resultsBody.appendChild(link);
-      });
-    }
-    resultsPanel.hidden = false;
-    tagCloud.classList.add("is-filtering");
-  });
-});
-
-resultsClose.addEventListener("click", () => {
-  resultsPanel.hidden = true;
-  tagCloud.classList.remove("is-filtering");
-  if (selectedTag) {
-    selectedTag.classList.remove("is-selected");
-    selectedTag = null;
-  }
-});
-</script>
-</body>
-</html>`;
-}
-
 const folderBookmarkIconNode: IconNode = [
   ["path", { d: "M12 6v8l3-3 3 3V6", key: "v0froi" }],
   [
@@ -556,7 +221,8 @@ function normalizeSessionUrl(value: string | null | undefined): string {
 
 function toAddressBarValue(value: string | null | undefined): string {
   const normalized = normalizeSessionUrl(value);
-  return isTagCloudDataUrl(normalized) ? "" : normalized;
+  if (isTagCloudDataUrl(normalized)) return "";
+  return unwrapReaderUrl(normalized);
 }
 
 function loadBrowserSessionState(): BrowserSessionState {
@@ -660,6 +326,19 @@ export function BrowserView() {
   const [managerOpen, setManagerOpen] = useState(false);
   const [bookmarksMenuOpen, setBookmarksMenuOpen] = useState(false);
   const [bookmarksMenuPosition, setBookmarksMenuPosition] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
+  const [readerAppearance, setReaderAppearance] = useState<ReaderAppearance>(() =>
+    safeReadReaderAppearance(typeof window !== "undefined" ? window.localStorage : null),
+  );
+  const [readerAppearanceOpen, setReaderAppearanceOpen] = useState(false);
+  const [readerAppearancePosition, setReaderAppearancePosition] = useState<{
+    top: number;
+    left: number;
+    maxHeight: number;
+  } | null>(null);
+  const readerAppearanceRef = useRef<HTMLDivElement | null>(null);
+  const readerAppearanceTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const readerStyleInflightRef = useRef(false);
+  const readerStylePendingRef = useRef<ReaderStylePayload | null>(null);
   const [managerEditDialogOpen, setManagerEditDialogOpen] = useState(false);
   const [managerEditNodeId, setManagerEditNodeId] = useState<string | null>(null);
   const [managerEditNodeType, setManagerEditNodeType] = useState<"url" | "folder">("url");
@@ -751,9 +430,76 @@ export function BrowserView() {
   }, [activeRoom, loadRoomBookmarks]);
 
   const existingBookmarkMatch = useMemo(
-    () => findBookmarkByUrl(bookmarks, url),
+    () => findBookmarkByUrl(bookmarks, unwrapReaderUrl(url)),
     [bookmarks, url],
   );
+
+  const inReaderView = isChromiumReaderUrl(url);
+  const readerOriginalUrl = extractOriginalUrlFromReaderUrl(url);
+  const canToggleReaderView =
+    activeEngine === "sidecar" &&
+    (inReaderView || Boolean(url && /^https?:\/\//i.test(url) && isSidecarUrl(url)));
+
+  const toggleReaderView = useCallback(() => {
+    if (inReaderView && readerOriginalUrl) {
+      setReaderAppearanceOpen(false);
+      setAppMode("browse", readerOriginalUrl);
+      return;
+    }
+    if (!url) return;
+    const readerUrl = buildChromiumReaderUrl(url);
+    if (readerUrl) {
+      setAppMode("browse", readerUrl);
+    }
+  }, [inReaderView, readerOriginalUrl, url, setAppMode]);
+
+  const flushReaderStyle = useCallback((payload: ReaderStylePayload) => {
+    readerStylePendingRef.current = payload;
+    if (readerStyleInflightRef.current) return;
+    const pump = () => {
+      const next = readerStylePendingRef.current;
+      if (!next) {
+        readerStyleInflightRef.current = false;
+        return;
+      }
+      readerStylePendingRef.current = null;
+      readerStyleInflightRef.current = true;
+      void applyReaderStyle(next)
+        .catch(() => {})
+        .finally(() => {
+          if (readerStylePendingRef.current) {
+            pump();
+          } else {
+            readerStyleInflightRef.current = false;
+          }
+        });
+    };
+    pump();
+  }, []);
+
+  const handleReaderAppearanceChange = useCallback(
+    (next: ReaderAppearance) => {
+      setReaderAppearance(next);
+      safeWriteReaderAppearance(typeof window !== "undefined" ? window.localStorage : null, next);
+      flushReaderStyle(toReaderStylePayload(next));
+    },
+    [flushReaderStyle],
+  );
+
+  const handleReaderAppearanceReset = useCallback(() => {
+    handleReaderAppearanceChange(DEFAULT_READER_APPEARANCE);
+  }, [handleReaderAppearanceChange]);
+
+  useEffect(() => {
+    if (!inReaderView) {
+      setReaderAppearanceOpen(false);
+    }
+  }, [inReaderView]);
+
+  useEffect(() => {
+    if (sidecarStatus?.status !== "running" && !inReaderView) return;
+    flushReaderStyle(toReaderStylePayload(readerAppearance));
+  }, [sidecarStatus?.status, inReaderView, readerAppearance, flushReaderStyle]);
 
   // Focus URL bar when "+ New Tab" is triggered from the left sidebar
   useEffect(() => {
@@ -1019,16 +765,18 @@ export function BrowserView() {
   };
 
   const openTagsCloud = () => {
-    const entries = bookmarks
-      ? collectBookmarkTagEntries([
-          bookmarks.roots.bookmark_bar,
-          bookmarks.roots.other,
-        ])
-      : [];
-    const html = buildTagCloudHtml(entries);
-    const dataUrl = `${TAG_CLOUD_DATA_URL_PREFIX}${encodeURIComponent(html)}`;
-    setAppMode("browse", dataUrl);
+    setAppMode("browse", TAG_CLOUD_DATA_URL_PREFIX);
     setAddressValue("");
+  };
+
+  const openTaggedBookmark = (bookmark: TagBookmarkEntry) => {
+    const targetUrl = normalizeBookmarkUrl(bookmark.url);
+    if (!targetUrl || targetUrl === "about:blank") return;
+    if (bookmark.id) {
+      void markBookmarkUsed(bookmark.id).catch(() => {});
+    }
+    setAppMode("browse", targetUrl);
+    setAddressValue(toAddressBarValue(targetUrl));
   };
 
   const createFolder = async () => {
@@ -1463,10 +1211,14 @@ export function BrowserView() {
   }, [refreshSidecarTabs]);
 
   const syncActiveSidecarTab = (tabUrl: string) => {
-    if (activeEngineRef.current !== "sidecar" || useAppStore.getState().browseNavigationRequest) return;
+    const appState = useAppStore.getState();
+    if (appState.browseNavigationRequest) return;
+    const currentUrl = appState.browseUrl;
+    const isBlankNative = !currentUrl || currentUrl === "about:blank";
+    if (activeEngineRef.current !== "sidecar" && !(isBlankNative && isSidecarUrl(tabUrl))) return;
     const normalized = normalizeSessionUrl(tabUrl);
     recordNavigation(normalized);
-    if (useAppStore.getState().browseUrl !== normalized) syncBrowseUrl(normalized);
+    if (appState.browseUrl !== normalized) syncBrowseUrl(normalized);
   };
   syncActiveSidecarTabRef.current = syncActiveSidecarTab;
 
@@ -2175,6 +1927,49 @@ export function BrowserView() {
     };
   }, [bookmarksMenuOpen]);
 
+  useEffect(() => {
+    if (!readerAppearanceOpen) {
+      setReaderAppearancePosition(null);
+      return;
+    }
+    const updatePosition = () => {
+      const trigger = readerAppearanceTriggerRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const menuWidth = 332;
+      const left = Math.max(8, Math.min(window.innerWidth - menuWidth - 8, rect.right - menuWidth));
+      const top = Math.min(window.innerHeight - 120, rect.bottom + 6);
+      const maxHeight = Math.max(220, window.innerHeight - top - 16);
+      setReaderAppearancePosition({ top, left, maxHeight });
+    };
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (
+        (target && readerAppearanceRef.current?.contains(target)) ||
+        (target && readerAppearanceTriggerRef.current?.contains(target))
+      ) {
+        return;
+      }
+      setReaderAppearanceOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setReaderAppearanceOpen(false);
+      }
+    };
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    window.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+      window.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [readerAppearanceOpen]);
+
   // Extension toolbar/menu data lives in the managed browser; refresh once it
   // reports running and whenever the extensions menu opens.
   useEffect(() => {
@@ -2476,6 +2271,42 @@ export function BrowserView() {
                 </div>
               )}
             </div>
+            {canToggleReaderView && (
+              <button
+                type="button"
+                onClick={toggleReaderView}
+                className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+                  inReaderView
+                    ? "border-primary/40 bg-primary/15 text-primary hover:bg-primary/20"
+                    : "border-transparent text-foreground hover:border-border hover:bg-muted"
+                }`}
+                title={inReaderView ? "Exit Reader View" : "Open in Reader View"}
+                aria-label={inReaderView ? "Exit Reader View" : "Open in Reader View"}
+                aria-pressed={inReaderView}
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                {inReaderView && <span className="hidden sm:inline">Reader View</span>}
+              </button>
+            )}
+            {inReaderView && (
+              <button
+                ref={readerAppearanceTriggerRef}
+                type="button"
+                onClick={() => setReaderAppearanceOpen((open) => !open)}
+                className={`inline-flex h-9 items-center justify-center rounded-md border px-2 text-xs font-semibold tracking-tight transition-colors ${
+                  readerAppearanceOpen
+                    ? "border-primary/40 bg-primary/15 text-primary"
+                    : "border-transparent text-foreground hover:border-border hover:bg-muted"
+                }`}
+                title="Reader appearance"
+                aria-label="Reader appearance"
+                aria-expanded={readerAppearanceOpen}
+                aria-haspopup="dialog"
+                data-reader-appearance-trigger
+              >
+                Aa
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void openBookmarkDialog()}
@@ -2718,6 +2549,11 @@ export function BrowserView() {
                 )}
               </div>
             </div>
+          ) : isTagCloudDataUrl(url) ? (
+            <BookmarkTagsView
+              bookmarks={bookmarks}
+              onOpenBookmark={openTaggedBookmark}
+            />
           ) : (
             <>
               <iframe
@@ -2767,6 +2603,15 @@ export function BrowserView() {
           )}
         </div>
       </div>
+      <ReaderAppearancePopover
+        open={readerAppearanceOpen}
+        position={readerAppearancePosition}
+        appearance={readerAppearance}
+        onChange={handleReaderAppearanceChange}
+        onReset={handleReaderAppearanceReset}
+        onClose={() => setReaderAppearanceOpen(false)}
+        popoverRef={readerAppearanceRef}
+      />
       {bookmarksMenuOpen && bookmarksMenuPosition ? (
         <div
           ref={bookmarksMenuRef}

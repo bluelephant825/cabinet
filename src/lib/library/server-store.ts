@@ -216,22 +216,106 @@ function coversDir(): string {
   return path.join(DATA_DIR, ".cache", "library", "covers");
 }
 
-function cacheCoverBytes(bytes: Buffer): string {
+export function sniffCoverMime(bytes: Buffer): string {
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return "image/png";
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
+    bytes.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  if (
+    bytes.length >= 6 &&
+    (bytes.subarray(0, 6).toString("ascii") === "GIF87a" ||
+      bytes.subarray(0, 6).toString("ascii") === "GIF89a")
+  ) {
+    return "image/gif";
+  }
+  const head = bytes.subarray(0, Math.min(bytes.length, 512)).toString("utf-8").trimStart();
+  if (head.startsWith("<svg") || (head.startsWith("<?xml") && head.includes("<svg"))) {
+    return "image/svg+xml";
+  }
+  return "image/jpeg";
+}
+
+function coverExtForMime(mime: string): string {
+  switch (mime) {
+    case "image/png":
+      return "png";
+    case "image/webp":
+      return "webp";
+    case "image/svg+xml":
+      return "svg";
+    default:
+      return "jpg";
+  }
+}
+
+export function cacheCoverBytesWithMime(bytes: Buffer, mime = sniffCoverMime(bytes)): string {
   const hash = sha256Hex(bytes);
   const dir = coversDir();
   fs.mkdirSync(dir, { recursive: true });
-  const target = path.join(dir, `${hash}.jpg`);
+  const ext = coverExtForMime(mime);
+  const target = path.join(dir, `${hash}.${ext}`);
   if (!fs.existsSync(target)) {
     fs.writeFileSync(target, bytes);
   }
   return hash;
 }
 
-export function readCachedCoverNode(sha: string): Buffer | null {
+function cacheCoverBytes(bytes: Buffer): string {
+  return cacheCoverBytesWithMime(bytes, sniffCoverMime(bytes));
+}
+
+export function readCachedCoverWithMimeNode(sha: string): { bytes: Buffer; mime: string } | null {
   if (!/^[a-f0-9]{64}$/i.test(sha)) return null;
-  const p = path.join(coversDir(), `${sha}.jpg`);
-  if (!fs.existsSync(p)) return null;
-  return fs.readFileSync(p);
+  const dir = coversDir();
+  for (const ext of ["jpg", "png", "webp", "svg"]) {
+    const p = path.join(dir, `${sha}.${ext}`);
+    if (fs.existsSync(p)) {
+      const bytes = fs.readFileSync(p);
+      return { bytes, mime: sniffCoverMime(bytes) };
+    }
+  }
+  return null;
+}
+
+export function readCachedCoverNode(sha: string): Buffer | null {
+  return readCachedCoverWithMimeNode(sha)?.bytes ?? null;
+}
+
+function removeCachedCoverIfUnusedNode(sha: string): void {
+  if (!/^[a-f0-9]{64}$/i.test(sha)) return;
+  const db = getDb();
+  const row = db
+    .prepare("SELECT COUNT(*) as cnt FROM library_items WHERE cover_sha256 = ?")
+    .get(sha) as { cnt: number } | undefined;
+  if ((row?.cnt ?? 0) > 0) return;
+  const dir = coversDir();
+  for (const ext of ["jpg", "png", "webp", "svg"]) {
+    const p = path.join(dir, `${sha}.${ext}`);
+    try {
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+    } catch {
+      // ignore cleanup failure
+    }
+  }
 }
 
 async function parseEpubNode(absPath: string) {
@@ -713,6 +797,83 @@ export function updateLibraryItemNode(id: string, patch: Partial<LibraryItem>): 
     now,
     id
   );
+  return getLibraryItemNode(id)!;
+}
+
+export function deleteLibraryItemNode(id: string): {
+  id: string;
+  kind: string;
+  virtualPath: string | null;
+} | null {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT kind, room_path, virtual_path, cover_sha256 FROM library_items WHERE id = ?")
+    .get(id) as
+    | {
+        kind: string;
+        room_path: string;
+        virtual_path: string | null;
+        cover_sha256: string | null;
+      }
+    | undefined;
+  if (!row) return null;
+
+  if ((row.kind === "epub" || row.kind === "pdf") && row.virtual_path) {
+    const abs = resolveContentPath(row.virtual_path);
+    try {
+      const st = fs.lstatSync(abs);
+      if (st.isFile() || st.isSymbolicLink()) {
+        fs.unlinkSync(abs);
+      } else {
+        throw new Error(`Refusing to delete non-file path: ${row.virtual_path}`);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        throw err;
+      }
+    }
+    invalidateTreeCache();
+  } else if (row.kind === "rss_article") {
+    const snapFile = rssSnapshotPathNode(row.room_path, id);
+    try {
+      if (fs.existsSync(snapFile)) fs.unlinkSync(snapFile);
+    } catch {
+      // ignore missing snapshot
+    }
+  }
+
+  db.prepare("DELETE FROM library_items WHERE id = ?").run(id);
+  if (row.cover_sha256) {
+    removeCachedCoverIfUnusedNode(row.cover_sha256);
+  }
+
+  return {
+    id,
+    kind: row.kind,
+    virtualPath: row.virtual_path,
+  };
+}
+
+export function setLibraryItemCoverNode(
+  id: string,
+  coverBytes: Buffer,
+  coverMime = sniffCoverMime(coverBytes)
+): LibraryItem {
+  const db = getDb();
+  const existing = db
+    .prepare("SELECT cover_sha256 FROM library_items WHERE id = ?")
+    .get(id) as { cover_sha256: string | null } | undefined;
+  if (!existing) {
+    throw new Error(`Library item not found: ${id}`);
+  }
+  const sha = cacheCoverBytesWithMime(coverBytes, coverMime);
+  const now = new Date().toISOString();
+  db.prepare(
+    "UPDATE library_items SET cover_sha256 = ?, cover_mime = ?, updated_at = ? WHERE id = ?"
+  ).run(sha, coverMime, now, id);
+  if (existing.cover_sha256 && existing.cover_sha256 !== sha) {
+    removeCachedCoverIfUnusedNode(existing.cover_sha256);
+  }
   return getLibraryItemNode(id)!;
 }
 

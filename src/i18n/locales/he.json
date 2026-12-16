@@ -693,6 +693,12 @@
     "types": {
       "markdown": "דף Markdown",
       "markdownDesc": "הערות טקסט עשיר, ניתנות לעריכה ב-Cabinet",
+      "mdx": "",
+      "mdxDesc": "",
+      "latex": "",
+      "latexDesc": "",
+      "typst": "",
+      "typstDesc": "",
       "code": "קובץ קוד",
       "codeDesc": "כל קובץ מקור/טקסט — בחרו סיומת",
       "mermaid": "תרשים Mermaid",
@@ -1106,6 +1112,9 @@
     "close": ""
   },
   "dialogs": {
+    "newFile": {
+      "trigger": ""
+    },
     "newPage": {
       "trigger": "דף חדש",
       "title": "יצירת דף חדש",

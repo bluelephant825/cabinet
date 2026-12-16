@@ -6,6 +6,7 @@ import {
   browseOpdsFeedNode,
   createShelfNode,
   deleteAnnotationNode,
+  deleteLibraryItemNode,
   deleteOpdsCatalogNode,
   downloadOpdsEpubNode,
   getLibraryItemNode,
@@ -17,7 +18,7 @@ import {
   listShelvesNode,
   listVocabularyNode,
   lookupDictionaryWordNode,
-  readCachedCoverNode,
+  readCachedCoverWithMimeNode,
   saveRssArticleNode,
   syncAnnotationsToMarkdownNode,
   syncRoomLibraryNode,
@@ -25,6 +26,7 @@ import {
   upsertAnnotationNode,
   upsertProgressNode,
 } from "@/lib/library/server-store";
+import { resolveLibraryItemCoverNode } from "@/lib/library/cover-resolver";
 
 type RouteCtx = { params: Promise<{ slug?: string[] }> };
 
@@ -65,14 +67,19 @@ export async function GET(req: NextRequest, { params }: RouteCtx) {
 
     // GET /api/library/covers/:sha
     if (segs[0] === "covers" && segs[1]) {
-      const bytes = readCachedCoverNode(segs[1]);
-      if (!bytes) return errJson("Cover not found", 404);
-      return new NextResponse(new Uint8Array(bytes), {
+      const cover = readCachedCoverWithMimeNode(segs[1]);
+      if (!cover) return errJson("Cover not found", 404);
+      const headers: Record<string, string> = {
+        "Content-Type": cover.mime,
+        "Cache-Control": "public, max-age=31536000, immutable",
+        "X-Content-Type-Options": "nosniff",
+      };
+      if (cover.mime === "image/svg+xml") {
+        headers["Content-Security-Policy"] = "sandbox";
+      }
+      return new NextResponse(new Uint8Array(cover.bytes), {
         status: 200,
-        headers: {
-          "Content-Type": "image/jpeg",
-          "Cache-Control": "public, max-age=31536000, immutable",
-        },
+        headers,
       });
     }
 
@@ -186,6 +193,11 @@ export async function POST(req: NextRequest, { params }: RouteCtx) {
     if (segs[0] === "items" && segs[1] && segs[2] === "export-notes") {
       const notesPath = syncAnnotationsToMarkdownNode(segs[1]);
       return NextResponse.json({ ok: true, notesPath });
+    }
+
+    if (segs[0] === "items" && segs[1] && segs[2] === "resolve-cover") {
+      const outcome = await resolveLibraryItemCoverNode(segs[1]);
+      return NextResponse.json(outcome);
     }
 
     if (segs[0] === "shelves") {
@@ -316,6 +328,12 @@ export async function PATCH(req: NextRequest, { params }: RouteCtx) {
 export async function DELETE(_req: NextRequest, { params }: RouteCtx) {
   try {
     const segs = (await params).slug ?? [];
+
+    if (segs[0] === "items" && segs[1] && segs.length === 2) {
+      const deleted = deleteLibraryItemNode(segs[1]);
+      if (!deleted) return errJson("Item not found", 404);
+      return NextResponse.json({ ok: true, ...deleted });
+    }
 
     if (segs[0] === "items" && segs[1] && segs[2] === "annotations" && segs[3]) {
       deleteAnnotationNode(segs[1], segs[3]);

@@ -22,12 +22,14 @@ use cabinet_core::library::{
     CreateVocabularyRequest, LibraryListQuery, LibraryScanOutcome, SaveRssArticleRequest,
     UpdateLibraryItemPatch, UpsertAnnotationRequest, UpsertProgressRequest,
     convert_epub_to_markdown_file, create_shelf, create_vocabulary, delete_annotation,
-    delete_shelf, delete_vocabulary, get_library_item, get_locations_blob, get_saved_rss_article,
-    index_file_item, list_annotations, list_library_items, list_shelves, list_vocabulary,
-    lookup_dictionary_word, read_cached_cover, rename_shelf, save_rss_article_to_library,
-    set_locations_blob, set_shelf_membership, sync_annotations_to_markdown, sync_room_library,
-    update_library_item, upsert_annotation, upsert_reading_progress,
+    delete_library_item, delete_shelf, delete_vocabulary, get_library_item, get_locations_blob,
+    get_saved_rss_article, index_file_item, list_annotations, list_library_items, list_shelves,
+    list_vocabulary, lookup_dictionary_word, read_cached_cover_with_mime, rename_shelf,
+    save_rss_article_to_library, set_locations_blob, set_shelf_membership,
+    sync_annotations_to_markdown, sync_room_library, update_library_item, upsert_annotation,
+    upsert_reading_progress,
 };
+use cabinet_core::library_cover::{CoverResolutionOutcome, resolve_library_item_cover};
 use cabinet_core::opds::{
     add_opds_catalog, delete_opds_catalog, download_opds_epub_to_room, fetch_opds_feed,
     list_opds_catalogs,
@@ -39,6 +41,71 @@ static NATIVE_TTS_CHILD: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
 type InFlightScanSender = broadcast::Sender<Result<LibraryScanOutcome, String>>;
 static IN_FLIGHT_LIBRARY_SCANS: OnceLock<tokio::sync::Mutex<HashMap<String, InFlightScanSender>>> =
     OnceLock::new();
+
+type InFlightCoverSender = broadcast::Sender<Result<CoverResolutionOutcome, String>>;
+static IN_FLIGHT_COVER_RESOLUTIONS: OnceLock<
+    tokio::sync::Mutex<HashMap<String, InFlightCoverSender>>,
+> = OnceLock::new();
+
+fn in_flight_cover_resolutions() -> &'static tokio::sync::Mutex<HashMap<String, InFlightCoverSender>>
+{
+    IN_FLIGHT_COVER_RESOLUTIONS.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
+}
+
+async fn run_coalesced_cover_resolution(
+    data_dir: PathBuf,
+    db: CabinetDb,
+    item_id: String,
+) -> Result<CoverResolutionOutcome, ApiError> {
+    let key = format!("{}::{item_id}", data_dir.display());
+    let mut existing_rx = None;
+    let tx = {
+        let mut map = in_flight_cover_resolutions().lock().await;
+        if let Some(sender) = map.get(&key) {
+            existing_rx = Some(sender.subscribe());
+            None
+        } else {
+            let (sender, _) = broadcast::channel(1);
+            map.insert(key.clone(), sender.clone());
+            Some(sender)
+        }
+    };
+
+    if let Some(mut rx) = existing_rx {
+        return match rx.recv().await {
+            Ok(Ok(outcome)) => Ok(outcome),
+            Ok(Err(msg)) => Err(CoreError::Internal(msg).into()),
+            Err(_) => Err(CoreError::Internal("shared cover resolution cancelled".into()).into()),
+        };
+    }
+
+    let sender = tx.expect("sender created for leader cover resolution");
+    let res = tokio::task::spawn_blocking(move || {
+        resolve_library_item_cover(&data_dir, &db, &item_id)
+    })
+    .await;
+
+    {
+        let mut map = in_flight_cover_resolutions().lock().await;
+        map.remove(&key);
+    }
+
+    match res {
+        Ok(Ok(outcome)) => {
+            let _ = sender.send(Ok(outcome.clone()));
+            Ok(outcome)
+        }
+        Ok(Err(err)) => {
+            let _ = sender.send(Err(err.to_string()));
+            Err(err.into())
+        }
+        Err(join_err) => {
+            let msg = format!("cover resolution worker failed: {join_err}");
+            let _ = sender.send(Err(msg.clone()));
+            Err(CoreError::Internal(msg).into())
+        }
+    }
+}
 
 fn in_flight_scans() -> &'static tokio::sync::Mutex<HashMap<String, InFlightScanSender>> {
     IN_FLIGHT_LIBRARY_SCANS.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
@@ -133,7 +200,13 @@ pub fn router() -> Router<AppState> {
         .route("/api/library/items/by-path", get(api_library_item_by_path))
         .route(
             "/api/library/items/{id}",
-            get(api_library_item_get).patch(api_library_item_patch),
+            get(api_library_item_get)
+                .patch(api_library_item_patch)
+                .delete(api_library_item_delete),
+        )
+        .route(
+            "/api/library/items/{id}/resolve-cover",
+            post(api_library_item_resolve_cover),
         )
         .route(
             "/api/library/items/{id}/progress",
@@ -319,6 +392,47 @@ async fn api_library_item_patch(
     require_browser_auth(&state, &headers)?;
     let item = update_library_item(&state.db, &id, &patch)?;
     Ok(Json(json!({ "item": item })))
+}
+
+async fn api_library_item_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let data_dir = state.config.data_dir.clone();
+    let db = state.db.clone();
+    let deleted = tokio::task::spawn_blocking(move || delete_library_item(&data_dir, &db, &id))
+        .await
+        .map_err(|e| CoreError::Internal(e.to_string()))??;
+    if deleted.virtual_path.is_some() {
+        state.tree.invalidate();
+    }
+    Ok(Json(json!({
+        "ok": true,
+        "id": deleted.id,
+        "kind": deleted.kind,
+        "virtualPath": deleted.virtual_path
+    })))
+}
+
+async fn api_library_item_resolve_cover(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let outcome = run_coalesced_cover_resolution(
+        state.config.data_dir.clone(),
+        state.db.clone(),
+        id,
+    )
+    .await?;
+    Ok(Json(json!({
+        "item": outcome.item,
+        "source": outcome.source,
+        "provider": outcome.provider
+    })))
 }
 
 async fn api_library_progress_put(
@@ -550,18 +664,24 @@ async fn api_library_cover_get(
     AxumPath(sha): AxumPath<String>,
 ) -> Result<Response, ApiError> {
     require_browser_auth(&state, &headers)?;
-    let bytes = read_cached_cover(&state.config.data_dir, &sha)?;
-    Ok((
-        [
-            (header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg")),
-            (
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("public, max-age=31536000, immutable"),
-            ),
-        ],
-        bytes,
-    )
-        .into_response())
+    let (bytes, mime) = read_cached_cover_with_mime(&state.config.data_dir, &sha)?;
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    resp_headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    resp_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if mime == "image/svg+xml" {
+        resp_headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("sandbox"),
+        );
+    }
+    Ok((resp_headers, bytes).into_response())
 }
 
 async fn api_ebooks_prefetch(
