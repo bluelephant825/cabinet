@@ -26,6 +26,10 @@ use cabinet_core::assets::{
     delete_asset, write_asset_atomic, write_uploaded_asset_atomic,
 };
 use cabinet_core::auth::AuthVerifyRequest;
+use cabinet_core::automation::{
+    BrowserAutomationCallRequest, BrowserAutomationReleaseRequest, BrowserRunContextRequest,
+    UpdateBrowserAutomationSettingsRequest, UpdateBrowserAutomationSettingsResponse,
+};
 use cabinet_core::clipper::{
     normalize_clip_path, parse_clip_uri, read_system_clipboard, save_clip,
 };
@@ -53,7 +57,7 @@ use cabinet_core::ssrf::validate_public_http_url;
 
 use crate::{
     ApiError, AppState, ConversationListQuery, SearchQuery, TreeQuery, is_truthy,
-    sync_md_vpath,
+    require_auth, require_loopback_browser_automation, sync_md_vpath,
 };
 
 const KB_AUTH_COOKIE: &str = "kb-auth";
@@ -392,6 +396,50 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/browser/automation/status",
             get(api_browser_automation_status),
+        )
+        .route(
+            "/api/browser/automation/settings",
+            post(api_browser_automation_settings),
+        )
+        .route(
+            "/api/browser/automation/tools",
+            get(api_browser_automation_tools),
+        )
+        .route(
+            "/api/browser/automation/context",
+            post(api_browser_automation_context),
+        )
+        .route(
+            "/api/browser/automation/call",
+            post(api_browser_automation_call),
+        )
+        .route(
+            "/api/browser/automation/release",
+            post(api_browser_automation_release),
+        )
+        .route(
+            "/browser/automation/status",
+            get(daemon_browser_automation_status),
+        )
+        .route(
+            "/browser/automation/settings",
+            post(daemon_browser_automation_settings),
+        )
+        .route(
+            "/browser/automation/tools",
+            get(daemon_browser_automation_tools),
+        )
+        .route(
+            "/browser/automation/context",
+            post(daemon_browser_automation_context),
+        )
+        .route(
+            "/browser/automation/call",
+            post(daemon_browser_automation_call),
+        )
+        .route(
+            "/browser/automation/release",
+            post(daemon_browser_automation_release),
         )
         .route("/api/system/pick-directory", post(api_system_pick_directory))
         .route("/api/data-locations", get(api_data_locations))
@@ -5171,17 +5219,137 @@ async fn api_browser_automation_status(
     headers: HeaderMap,
 ) -> Result<Json<JsonValue>, ApiError> {
     require_browser_auth(&state, &headers)?;
-    Ok(Json(json!({
-        "enabled": false,
-        "supported": true,
-        "installed": false,
-        "installing": false,
-        "platform": std::env::consts::OS,
-        "version": "0.4.4",
-        "source": JsonValue::Null,
-        "maxObservationTokens": 8000,
-        "compactTools": false,
-    })))
+    require_loopback_browser_automation(&headers)?;
+    let status = state.browser_automation.status();
+    Ok(Json(serde_json::to_value(status).unwrap_or_else(|_| json!({}))))
+}
+
+async fn api_browser_automation_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<UpdateBrowserAutomationSettingsRequest>,
+) -> Result<Json<UpdateBrowserAutomationSettingsResponse>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let settings = state.browser_automation.update_settings(body).await?;
+    state.events.publish("browser", "browser:status", None);
+    let status = state.browser_automation.status();
+    Ok(Json(UpdateBrowserAutomationSettingsResponse { settings, status }))
+}
+
+async fn api_browser_automation_tools(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    Ok(Json(json!({ "tools": state.browser_automation.tools() })))
+}
+
+async fn api_browser_automation_context(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<BrowserRunContextRequest>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    state.browser_automation.register_run(body)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn api_browser_automation_call(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<BrowserAutomationCallRequest>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let res = state.browser_automation.call(body).await?;
+    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
+}
+
+async fn api_browser_automation_release(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<BrowserAutomationReleaseRequest>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let run_id = body.run_id.trim();
+    if run_id.is_empty() {
+        return Err(CoreError::InvalidPath("runId is required".into()).into());
+    }
+    state.browser_automation.release_run(run_id).await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn daemon_browser_automation_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let status = state.browser_automation.status();
+    Ok(Json(serde_json::to_value(status).unwrap_or_else(|_| json!({}))))
+}
+
+async fn daemon_browser_automation_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<UpdateBrowserAutomationSettingsRequest>,
+) -> Result<Json<UpdateBrowserAutomationSettingsResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let settings = state.browser_automation.update_settings(body).await?;
+    state.events.publish("browser", "browser:status", None);
+    let status = state.browser_automation.status();
+    Ok(Json(UpdateBrowserAutomationSettingsResponse { settings, status }))
+}
+
+async fn daemon_browser_automation_tools(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    Ok(Json(json!({ "tools": state.browser_automation.tools() })))
+}
+
+async fn daemon_browser_automation_context(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<BrowserRunContextRequest>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    state.browser_automation.register_run(body)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn daemon_browser_automation_call(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<BrowserAutomationCallRequest>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let res = state.browser_automation.call(body).await?;
+    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
+}
+
+async fn daemon_browser_automation_release(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<BrowserAutomationReleaseRequest>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let run_id = body.run_id.trim();
+    if run_id.is_empty() {
+        return Err(CoreError::InvalidPath("runId is required".into()).into());
+    }
+    state.browser_automation.release_run(run_id).await;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn api_data_locations(

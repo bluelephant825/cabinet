@@ -2,6 +2,7 @@ pub mod agents;
 pub mod ai_manager;
 pub mod assets;
 pub mod auth;
+pub mod automation;
 pub mod browser;
 pub mod cdp;
 pub mod clipper;

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use cabinet_analysis::AnalysisOrchestrator;
 use cabinet_core::ai_manager::AiManager;
 use cabinet_core::auth::KbAuthGate;
+use cabinet_core::automation::AlohaJetManager;
 use cabinet_core::browser::{AutomationRunRegistry, ChromiumHostManager};
 use cabinet_core::config::CoreConfig;
 use cabinet_core::db::CabinetDb;
@@ -16,6 +17,7 @@ use cabinet_core::scheduler::JobScheduler;
 use cabinet_core::search::SearchEngine;
 use cabinet_core::tree::TreeCache;
 use cabinet_core::watcher::FileWatcherHandle;
+use cabinetd::automation_service::BrowserAutomationService;
 use cabinetd::{AppState, build_router, openapi_json_pretty};
 use tracing::{info, warn};
 
@@ -107,6 +109,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     chromium.set_history_db(db.clone());
     let browser_extensions = ExtensionManager::from_env(&config.data_parent_dir);
     chromium.set_extensions(browser_extensions.clone());
+    let alohajet_manager = AlohaJetManager::from_env(&config.data_parent_dir);
+    let browser_automation = BrowserAutomationService::new(
+        alohajet_manager,
+        chromium.clone(),
+        config.data_dir.clone(),
+        search.clone(),
+        tree.clone(),
+        events.clone(),
+    );
     let browser_events = events.clone();
     chromium.set_event_callback(Arc::new(move |event_type: &str| {
         browser_events.publish("browser", event_type, None);
@@ -127,6 +138,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ai_manager,
         analysis,
         auth: KbAuthGate::new(),
+        browser_automation,
         browser_extensions,
         browser_runs: AutomationRunRegistry::new(),
         chromium,

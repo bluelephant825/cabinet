@@ -2865,6 +2865,180 @@
         }
       }
     },
+    "/v1/browser/automation/call": {
+      "post": {
+        "tags": [],
+        "operationId": "browser_automation_call_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BrowserAutomationCallRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Invoke a portable browser automation or Cabinet-native import tool",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserToolResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid tool call or automation disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Remote origin or SSRF target rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/browser/automation/context": {
+      "post": {
+        "tags": [],
+        "operationId": "browser_automation_context_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BrowserRunContextRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Register active automation run identity and room scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserOkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid run context",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Remote origin rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/browser/automation/release": {
+      "post": {
+        "tags": [],
+        "operationId": "browser_automation_release_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BrowserAutomationReleaseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Release an automation run and close its bridge + AlohaJet session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserOkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid runId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Remote origin rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/browser/automation/runs": {
       "get": {
         "tags": [],
@@ -3087,6 +3261,140 @@
           },
           "404": {
             "description": "Run not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/browser/automation/settings": {
+      "post": {
+        "tags": [],
+        "operationId": "browser_automation_settings_v1",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateBrowserAutomationSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Update browser automation settings (installs AlohaJet if enabled)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateBrowserAutomationSettingsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid settings or unsupported platform",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Remote origin rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/browser/automation/status": {
+      "get": {
+        "tags": [],
+        "operationId": "browser_automation_status_v1",
+        "responses": {
+          "200": {
+            "description": "AlohaJet browser automation status and settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserAutomationStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Remote origin rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/browser/automation/tools": {
+      "get": {
+        "tags": [],
+        "operationId": "browser_automation_tools_v1",
+        "responses": {
+          "200": {
+            "description": "Portable Cabinet browser MCP tool descriptors",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserAutomationToolsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Remote origin rejected",
             "content": {
               "application/json": {
                 "schema": {
@@ -6725,6 +7033,121 @@
           "unknown"
         ]
       },
+      "BrowserAutomationCallRequest": {
+        "type": "object",
+        "required": [
+          "runId",
+          "name"
+        ],
+        "properties": {
+          "arguments": {},
+          "name": {
+            "type": "string"
+          },
+          "runId": {
+            "type": "string"
+          }
+        }
+      },
+      "BrowserAutomationReleaseRequest": {
+        "type": "object",
+        "required": [
+          "runId"
+        ],
+        "properties": {
+          "runId": {
+            "type": "string"
+          }
+        }
+      },
+      "BrowserAutomationSettings": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "maxObservationTokens",
+          "compactTools"
+        ],
+        "properties": {
+          "compactTools": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "maxObservationTokens": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "BrowserAutomationStatus": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "supported",
+          "installed",
+          "installing",
+          "platform",
+          "version",
+          "maxObservationTokens",
+          "compactTools"
+        ],
+        "properties": {
+          "compactTools": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "installing": {
+            "type": "boolean"
+          },
+          "maxObservationTokens": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "platform": {
+            "type": "string"
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "supported": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "BrowserAutomationToolsResponse": {
+        "type": "object",
+        "required": [
+          "tools"
+        ],
+        "properties": {
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BrowserToolDescriptor"
+            }
+          }
+        }
+      },
       "BrowserExtensionRecord": {
         "type": "object",
         "required": [
@@ -6832,6 +7255,29 @@
           }
         }
       },
+      "BrowserRunContextRequest": {
+        "type": "object",
+        "required": [
+          "runId"
+        ],
+        "properties": {
+          "agentSlug": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cabinetPath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runId": {
+            "type": "string"
+          }
+        }
+      },
       "BrowserTab": {
         "type": "object",
         "required": [
@@ -6882,6 +7328,65 @@
               "$ref": "#/components/schemas/BrowserTab"
             }
           }
+        }
+      },
+      "BrowserToolAnnotations": {
+        "type": "object",
+        "required": [
+          "readOnlyHint",
+          "destructiveHint",
+          "openWorldHint"
+        ],
+        "properties": {
+          "destructiveHint": {
+            "type": "boolean"
+          },
+          "openWorldHint": {
+            "type": "boolean"
+          },
+          "readOnlyHint": {
+            "type": "boolean"
+          }
+        }
+      },
+      "BrowserToolDescriptor": {
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "inputSchema",
+          "annotations"
+        ],
+        "properties": {
+          "annotations": {
+            "$ref": "#/components/schemas/BrowserToolAnnotations"
+          },
+          "description": {
+            "type": "string"
+          },
+          "inputSchema": {},
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "BrowserToolResult": {
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "array",
+            "items": {}
+          },
+          "isError": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "structuredContent": {}
         }
       },
       "BudgetPolicy": {
@@ -12646,6 +13151,46 @@
           },
           "type": {
             "type": "string"
+          }
+        }
+      },
+      "UpdateBrowserAutomationSettingsRequest": {
+        "type": "object",
+        "properties": {
+          "compactTools": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "maxObservationTokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "UpdateBrowserAutomationSettingsResponse": {
+        "type": "object",
+        "required": [
+          "settings",
+          "status"
+        ],
+        "properties": {
+          "settings": {
+            "$ref": "#/components/schemas/BrowserAutomationSettings"
+          },
+          "status": {
+            "$ref": "#/components/schemas/BrowserAutomationStatus"
           }
         }
       },

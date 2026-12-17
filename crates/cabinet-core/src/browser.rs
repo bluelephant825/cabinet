@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
+use std::future::Future;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,7 +16,7 @@ use tokio::sync::oneshot;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::cdp::{CdpPipeParser, encode_cdp_message};
+use crate::cdp::{CdpEventMessage, CdpPipeParser, encode_cdp_message};
 use crate::db::CabinetDb;
 use crate::error::{CoreError, CoreResult};
 
@@ -794,6 +796,47 @@ impl CdpSessionState {
 }
 
 type BrowserEventCallback = Arc<dyn Fn(&str) + Send + Sync>;
+pub type IsolatedCdpEventHandler = Arc<dyn Fn(CdpEventMessage) + Send + Sync>;
+
+pub trait BridgeCdpTransport: Send + Sync {
+    fn send_command<'a>(
+        &'a self,
+        method: &'a str,
+        params: Option<Value>,
+        session_id: Option<&'a str>,
+    ) -> Pin<Box<dyn Future<Output = CoreResult<Value>> + Send + 'a>>;
+
+    fn claim_isolated_session(
+        &self,
+        session_id: String,
+        handler: IsolatedCdpEventHandler,
+    ) -> CoreResult<()>;
+
+    fn release_isolated_session(&self, session_id: &str);
+}
+
+impl BridgeCdpTransport for CdpPipeHandle {
+    fn send_command<'a>(
+        &'a self,
+        method: &'a str,
+        params: Option<Value>,
+        session_id: Option<&'a str>,
+    ) -> Pin<Box<dyn Future<Output = CoreResult<Value>> + Send + 'a>> {
+        Box::pin(self.send_cdp(method, params, session_id))
+    }
+
+    fn claim_isolated_session(
+        &self,
+        session_id: String,
+        handler: IsolatedCdpEventHandler,
+    ) -> CoreResult<()> {
+        CdpPipeHandle::claim_isolated_session(self, session_id, handler)
+    }
+
+    fn release_isolated_session(&self, session_id: &str) {
+        CdpPipeHandle::release_isolated_session(self, session_id);
+    }
+}
 
 enum PendingReply {
     Async(oneshot::Sender<CoreResult<Value>>),
@@ -820,6 +863,7 @@ pub struct CdpPipeHandle {
     writer: Arc<Mutex<File>>,
     pending: Arc<Mutex<HashMap<u64, PendingReply>>>,
     state: Arc<Mutex<CdpSessionState>>,
+    isolated_sessions: Arc<Mutex<HashMap<String, IsolatedCdpEventHandler>>>,
     closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -841,12 +885,15 @@ impl CdpPipeHandle {
             reader_style_script: initial_reader_style_script,
             reader_script_ids: HashMap::new(),
         }));
+        let isolated_sessions: Arc<Mutex<HashMap<String, IsolatedCdpEventHandler>>> =
+            Arc::new(Mutex::new(HashMap::new()));
         let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let writer = Arc::new(Mutex::new(writer));
         let next_id = Arc::new(AtomicU64::new(1));
 
         let pending_bg = Arc::clone(&pending);
         let state_bg = Arc::clone(&state);
+        let isolated_bg = Arc::clone(&isolated_sessions);
         let closed_bg = Arc::clone(&closed);
         let writer_bg = Arc::clone(&writer);
         let next_id_bg = Arc::clone(&next_id);
@@ -883,6 +930,17 @@ impl CdpPipeHandle {
                             };
                             let params = msg.get("params");
                             let session_id = msg.get("sessionId").and_then(Value::as_str);
+                            if let Some(sid) = session_id {
+                                let handler = isolated_bg.lock().unwrap().get(sid).cloned();
+                                if let Some(cb) = handler {
+                                    cb(CdpEventMessage {
+                                        method: method.to_string(),
+                                        params: params.cloned(),
+                                        session_id: Some(sid.to_string()),
+                                    });
+                                    continue;
+                                }
+                            }
                             let mut emit_tab = false;
 
                             match method {
@@ -1207,6 +1265,7 @@ impl CdpPipeHandle {
             writer,
             pending,
             state,
+            isolated_sessions,
             closed,
         });
         // Enable Target discovery + auto-attach so Chromium streams
@@ -1247,6 +1306,32 @@ impl CdpPipeHandle {
         w.write_all(&encoded).map_err(CoreError::Io)?;
         let _ = w.flush();
         Ok(())
+    }
+
+    pub fn claim_isolated_session(
+        &self,
+        session_id: String,
+        handler: IsolatedCdpEventHandler,
+    ) -> CoreResult<()> {
+        let mut map = self.isolated_sessions.lock().unwrap();
+        if map.contains_key(&session_id) {
+            return Err(CoreError::InvalidPath("CDP session is already owned".into()));
+        }
+        map.insert(session_id, handler);
+        Ok(())
+    }
+
+    pub fn release_isolated_session(&self, session_id: &str) {
+        self.isolated_sessions.lock().unwrap().remove(session_id);
+    }
+
+    pub async fn send_cdp(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        session_id: Option<&str>,
+    ) -> CoreResult<Value> {
+        self.send(method, params, session_id).await
     }
 
     pub(crate) async fn send(
@@ -1689,6 +1774,17 @@ impl ChromiumHostManager {
             .cdp
             .clone()
             .filter(|h| !h.is_closed())
+    }
+
+    pub fn default_ui_origin(&self) -> Option<String> {
+        let raw = self.inner.lock().unwrap().default_ui_url.clone()?;
+        let trimmed = raw.trim();
+        let (scheme, rest) = trimmed.split_once("://")?;
+        let authority = rest.split(['/', '?', '#']).next()?.trim();
+        if scheme.is_empty() || authority.is_empty() {
+            return None;
+        }
+        Some(format!("{scheme}://{authority}"))
     }
 
     fn emit_browser_event(&self, event_type: &str) {

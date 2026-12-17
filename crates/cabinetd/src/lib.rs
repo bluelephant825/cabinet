@@ -1,6 +1,8 @@
 mod ai_routes;
 mod analysis_routes;
 mod asset_streaming;
+pub mod automation_service;
+pub mod cdp_bridge;
 mod library_routes;
 mod search_service;
 mod spa_compat;
@@ -67,6 +69,12 @@ use cabinet_core::assets::{
 use cabinet_core::auth::{
     AuthStatusResponse, AuthVerifyRequest, AuthVerifyResponse, KbAuthGate,
 };
+use cabinet_core::automation::{
+    BrowserAutomationCallRequest, BrowserAutomationReleaseRequest, BrowserAutomationSettings,
+    BrowserAutomationStatus, BrowserAutomationToolsResponse, BrowserRunContextRequest,
+    BrowserToolAnnotations, BrowserToolDescriptor, BrowserToolResult,
+    UpdateBrowserAutomationSettingsRequest, UpdateBrowserAutomationSettingsResponse,
+};
 use cabinet_core::browser::{
     AutomationRunInfo, AutomationRunRegistry, BrowserOkResponse, BrowserTab, BrowserTabResponse,
     BrowserTabsResponse, ChromiumHostManager, ChromiumHostStatus, CreateAutomationRunRequest,
@@ -126,6 +134,7 @@ pub struct AppState {
     pub ai_manager: AiManager,
     pub analysis: AnalysisOrchestrator,
     pub auth: KbAuthGate,
+    pub browser_automation: automation_service::BrowserAutomationService,
     pub browser_extensions: ExtensionManager,
     pub browser_runs: AutomationRunRegistry,
     pub chromium: ChromiumHostManager,
@@ -385,6 +394,12 @@ pub struct CabinetHintQuery {
         reload_browser_extension_v1,
         pin_browser_extension_v1,
         unpin_browser_extension_v1,
+        browser_automation_status_v1,
+        browser_automation_settings_v1,
+        browser_automation_tools_v1,
+        browser_automation_context_v1,
+        browser_automation_call_v1,
+        browser_automation_release_v1,
         ai_routes::ai_overview_v1,
         ai_routes::ai_config_get_v1,
         ai_routes::ai_config_put_v1,
@@ -535,6 +550,17 @@ pub struct CabinetHintQuery {
         BrowserExtensionResponse,
         InstallExtensionRequest,
         LoadUnpackedExtensionRequest,
+        BrowserAutomationSettings,
+        UpdateBrowserAutomationSettingsRequest,
+        BrowserAutomationStatus,
+        UpdateBrowserAutomationSettingsResponse,
+        BrowserToolAnnotations,
+        BrowserToolDescriptor,
+        BrowserAutomationToolsResponse,
+        BrowserRunContextRequest,
+        BrowserAutomationCallRequest,
+        BrowserAutomationReleaseRequest,
+        BrowserToolResult,
         TabNavigationEntry,
         TabNavigationHistory,
         ExtractedTabContent,
@@ -818,6 +844,30 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/browser/extensions/{id}/unpin",
             post(unpin_browser_extension_v1),
+        )
+        .route(
+            "/v1/browser/automation/status",
+            get(browser_automation_status_v1),
+        )
+        .route(
+            "/v1/browser/automation/settings",
+            post(browser_automation_settings_v1),
+        )
+        .route(
+            "/v1/browser/automation/tools",
+            get(browser_automation_tools_v1),
+        )
+        .route(
+            "/v1/browser/automation/context",
+            post(browser_automation_context_v1),
+        )
+        .route(
+            "/v1/browser/automation/call",
+            post(browser_automation_call_v1),
+        )
+        .route(
+            "/v1/browser/automation/release",
+            post(browser_automation_release_v1),
         )
         .route("/browser/launch", post(browser_host_launch_compat))
         .route("/v1/events", get(events_sse_v1))
@@ -2740,6 +2790,157 @@ async fn unpin_browser_extension_v1(
     Ok(Json(BrowserExtensionResponse { extension }))
 }
 
+pub(crate) fn require_loopback_browser_automation(headers: &HeaderMap) -> Result<(), ApiError> {
+    let origin = headers
+        .get("x-cabinet-client-origin")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            headers
+                .get(header::ORIGIN)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+    if !is_loopback_origin(origin) {
+        return Err(CoreError::PathTraversal("Browser automation is local-only".into()).into());
+    }
+    Ok(())
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/browser/automation/status",
+    responses(
+        (status = 200, description = "AlohaJet browser automation status and settings", body = BrowserAutomationStatus),
+        (status = 403, description = "Remote origin rejected", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn browser_automation_status_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<BrowserAutomationStatus>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    Ok(Json(state.browser_automation.status()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/automation/settings",
+    request_body = UpdateBrowserAutomationSettingsRequest,
+    responses(
+        (status = 200, description = "Update browser automation settings (installs AlohaJet if enabled)", body = UpdateBrowserAutomationSettingsResponse),
+        (status = 400, description = "Invalid settings or unsupported platform", body = ApiErrorBody),
+        (status = 403, description = "Remote origin rejected", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn browser_automation_settings_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<UpdateBrowserAutomationSettingsRequest>,
+) -> Result<Json<UpdateBrowserAutomationSettingsResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let settings = state.browser_automation.update_settings(payload).await?;
+    state.events.publish("browser", "browser:status", None);
+    let status = state.browser_automation.status();
+    Ok(Json(UpdateBrowserAutomationSettingsResponse { settings, status }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/browser/automation/tools",
+    responses(
+        (status = 200, description = "Portable Cabinet browser MCP tool descriptors", body = BrowserAutomationToolsResponse),
+        (status = 403, description = "Remote origin rejected", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn browser_automation_tools_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<BrowserAutomationToolsResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    Ok(Json(BrowserAutomationToolsResponse {
+        tools: state.browser_automation.tools(),
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/automation/context",
+    request_body = BrowserRunContextRequest,
+    responses(
+        (status = 200, description = "Register active automation run identity and room scope", body = BrowserOkResponse),
+        (status = 400, description = "Invalid run context", body = ApiErrorBody),
+        (status = 403, description = "Remote origin rejected", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn browser_automation_context_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<BrowserRunContextRequest>,
+) -> Result<Json<BrowserOkResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    state.browser_automation.register_run(payload)?;
+    Ok(Json(BrowserOkResponse { ok: true }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/automation/call",
+    request_body = BrowserAutomationCallRequest,
+    responses(
+        (status = 200, description = "Invoke a portable browser automation or Cabinet-native import tool", body = BrowserToolResult),
+        (status = 400, description = "Invalid tool call or automation disabled", body = ApiErrorBody),
+        (status = 403, description = "Remote origin or SSRF target rejected", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn browser_automation_call_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<BrowserAutomationCallRequest>,
+) -> Result<Json<BrowserToolResult>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let result = state.browser_automation.call(payload).await?;
+    Ok(Json(result))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/automation/release",
+    request_body = BrowserAutomationReleaseRequest,
+    responses(
+        (status = 200, description = "Release an automation run and close its bridge + AlohaJet session", body = BrowserOkResponse),
+        (status = 400, description = "Invalid runId", body = ApiErrorBody),
+        (status = 403, description = "Remote origin rejected", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn browser_automation_release_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<BrowserAutomationReleaseRequest>,
+) -> Result<Json<BrowserOkResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let run_id = payload.run_id.trim();
+    if run_id.is_empty() {
+        return Err(CoreError::InvalidPath("runId is required".into()).into());
+    }
+    state.browser_automation.release_run(run_id).await;
+    Ok(Json(BrowserOkResponse { ok: true }))
+}
+
 async fn browser_host_launch_compat(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2863,6 +3064,34 @@ mod tests {
         let chromium = ChromiumHostManager::from_env(&config.data_parent_dir);
         let browser_extensions =
             ExtensionManager::new(config.data_parent_dir.join(".cabinet-state").join("browser"));
+        let alohajet_manager = cabinet_core::automation::AlohaJetManager::with_paths(
+            "darwin".into(),
+            "arm64".into(),
+            config
+                .data_parent_dir
+                .join(".cabinet-state")
+                .join("browser")
+                .join("alohajet")
+                .join(cabinet_core::automation::ALOHAJET_VERSION),
+            config
+                .data_parent_dir
+                .join(".devin")
+                .join("browser-automation.json"),
+            std::env::var("CABINET_ALOHAJET_PATH")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from),
+            None,
+        );
+        let browser_automation = automation_service::BrowserAutomationService::new(
+            alohajet_manager,
+            chromium.clone(),
+            config.data_dir.clone(),
+            search.clone(),
+            tree.clone(),
+            events.clone(),
+        );
         let config = Arc::new(config);
         let ai_manager = AiManager::new(config.clone(), db.clone(), events.clone());
         let analysis = AnalysisOrchestrator::new(
@@ -2876,6 +3105,7 @@ mod tests {
             ai_manager,
             analysis,
             auth: KbAuthGate::new(),
+            browser_automation,
             browser_extensions,
             browser_runs: AutomationRunRegistry::new(),
             chromium,
@@ -4790,5 +5020,205 @@ mod tests {
             .unwrap();
         assert_eq!(removed.status(), StatusCode::OK);
         assert!(ext_dir.join("manifest.json").is_file());
+    }
+
+    #[tokio::test]
+    async fn browser_automation_routes_enforce_loopback_and_persist_settings() {
+        let (tmp, app) = test_app(Some("auto-secret"));
+        let mock_bin = tmp.path().join("mock-alohajet-bin");
+        std::fs::write(&mock_bin, "#!/bin/sh\necho \"alohajet 0.4.4\"\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&mock_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        // Build router with explicit override executable to stay 100% offline.
+        let data_dir = tmp.path().to_path_buf();
+        let config = CoreConfig {
+            data_dir: data_dir.clone(),
+            data_parent_dir: data_dir.clone(),
+            search_db_path: data_dir.join(".cabinet-state/search-index.db"),
+            bearer_token: Some("auto-secret".into()),
+            host: "127.0.0.1".into(),
+            port: 0,
+            watch: false,
+            static_dir: None,
+        };
+        let db = CabinetDb::open_in_memory().unwrap();
+        let search = SearchEngine::open_in_memory(data_dir.clone()).unwrap();
+        let tree = TreeCache::new(data_dir.clone());
+        let events = EventBus::new(32);
+        let pty = PtyManager::new(data_dir.clone(), events.clone());
+        let runner = AgentRunner::new(data_dir.clone(), events.clone());
+        let scheduler = JobScheduler::new(events.clone()).with_runner(runner.clone());
+        let rss = RssManager::new(config.data_dir.clone());
+        let chromium = ChromiumHostManager::from_env(&config.data_parent_dir);
+        let browser_extensions = ExtensionManager::new(data_dir.join(".cabinet-state/browser"));
+        let alohajet_manager = cabinet_core::automation::AlohaJetManager::with_paths(
+            "darwin".into(),
+            "arm64".into(),
+            data_dir.join(".cabinet-state/browser/alohajet/0.4.4"),
+            data_dir.join(".devin/browser-automation.json"),
+            Some(mock_bin),
+            None,
+        );
+        let browser_automation = automation_service::BrowserAutomationService::new(
+            alohajet_manager,
+            chromium.clone(),
+            data_dir.clone(),
+            search.clone(),
+            tree.clone(),
+            events.clone(),
+        );
+        let cfg = Arc::new(config);
+        let ai_manager = AiManager::new(cfg.clone(), db.clone(), events.clone());
+        let analysis = AnalysisOrchestrator::new(data_dir, db.clone(), search.clone(), events.clone());
+        drop(app);
+        let app = build_router(AppState {
+            config: cfg,
+            ai_manager,
+            analysis,
+            auth: KbAuthGate::new(),
+            browser_automation,
+            browser_extensions,
+            browser_runs: AutomationRunRegistry::new(),
+            chromium,
+            db,
+            search,
+            tree,
+            pty,
+            runner,
+            scheduler,
+            rss,
+            events,
+            watcher: Arc::new(FileWatcherHandle::disabled()),
+            started_at: Instant::now(),
+        });
+
+        // Default status has enabled=false
+        for uri in ["/api/browser/automation/status", "/browser/automation/status", "/v1/browser/automation/status"] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header("authorization", "Bearer auto-secret")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "{uri}");
+            let st: BrowserAutomationStatus = serde_json::from_slice(
+                &axum::body::to_bytes(res.into_body(), 1024 * 1024).await.unwrap(),
+            )
+            .unwrap();
+            assert!(!st.enabled);
+            assert!(st.installed);
+            assert_eq!(st.source.as_deref(), Some("override"));
+        }
+
+        // Remote origin rejected with 403 across all automation route families
+        for uri in ["/api/browser/automation/status", "/browser/automation/status", "/v1/browser/automation/status"] {
+            let forbidden = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header("authorization", "Bearer auto-secret")
+                        .header("x-cabinet-client-origin", "https://lan-peer.local:3000")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(forbidden.status(), StatusCode::FORBIDDEN, "{uri}");
+        }
+
+        // Enable settings + read tools + register context + release via /v1, /api, /browser
+        let updated = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/browser/automation/settings")
+                    .header("authorization", "Bearer auto-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "enabled": true,
+                            "maxObservationTokens": 12000,
+                            "compactTools": true
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.status(), StatusCode::OK);
+        let upd_body: UpdateBrowserAutomationSettingsResponse = serde_json::from_slice(
+            &axum::body::to_bytes(updated.into_body(), 1024 * 1024).await.unwrap(),
+        )
+        .unwrap();
+        assert!(upd_body.settings.enabled);
+        assert!(upd_body.status.enabled);
+        assert_eq!(upd_body.settings.max_observation_tokens, 12000);
+
+        let tools_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/browser/automation/tools")
+                    .header("authorization", "Bearer auto-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tools_res.status(), StatusCode::OK);
+        let tools_body: BrowserAutomationToolsResponse = serde_json::from_slice(
+            &axum::body::to_bytes(tools_res.into_body(), 1024 * 1024).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(tools_body.tools.len(), 12);
+
+        let ctx_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/browser/automation/context")
+                    .header("authorization", "Bearer auto-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "runId": "run-router-1",
+                            "agentSlug": "researcher",
+                            "cabinetPath": "research"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ctx_res.status(), StatusCode::OK);
+
+        let rel_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/browser/automation/release")
+                    .header("authorization", "Bearer auto-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::json!({ "runId": "run-router-1" }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rel_res.status(), StatusCode::OK);
     }
 }

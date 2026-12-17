@@ -9,11 +9,16 @@ import type {
   AuthVerifyRequest,
   AuthVerifyResponse,
   AutomationRunInfo,
+  BrowserAutomationCallRequest,
+  BrowserAutomationStatus,
+  BrowserAutomationToolsResponse,
   BrowserExtensionResponse,
   BrowserExtensionsResponse,
   BrowserOkResponse,
+  BrowserRunContextRequest,
   BrowserTabResponse,
   BrowserTabsResponse,
+  BrowserToolResult,
   ChromiumHostStatus,
   ConversationDetail,
   ConversationSummary,
@@ -60,6 +65,8 @@ import type {
   SystemInfoResponse,
   TargetPolicyCheckResponse,
   TreeNode,
+  UpdateBrowserAutomationSettingsRequest,
+  UpdateBrowserAutomationSettingsResponse,
   UpdateConversationRequest,
   UpdateRoomRequest,
   UpsertScheduledJobRequest,
@@ -768,6 +775,53 @@ export class CabinetCoreClient {
       `/v1/browser/extensions/${encodeURIComponent(id)}/${pinned ? "pin" : "unpin"}`,
       { method: "POST" },
     );
+  }
+
+  browserAutomationStatus(): Promise<BrowserAutomationStatus> {
+    return this.request<BrowserAutomationStatus>("/v1/browser/automation/status");
+  }
+
+  updateBrowserAutomationSettings(
+    payload: UpdateBrowserAutomationSettingsRequest,
+  ): Promise<UpdateBrowserAutomationSettingsResponse> {
+    return this.request<UpdateBrowserAutomationSettingsResponse>(
+      "/v1/browser/automation/settings",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    );
+  }
+
+  listBrowserAutomationTools(): Promise<BrowserAutomationToolsResponse> {
+    return this.request<BrowserAutomationToolsResponse>(
+      "/v1/browser/automation/tools",
+    );
+  }
+
+  registerBrowserAutomationContext(
+    payload: BrowserRunContextRequest,
+  ): Promise<BrowserOkResponse> {
+    return this.request<BrowserOkResponse>("/v1/browser/automation/context", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  callBrowserAutomationTool(
+    payload: BrowserAutomationCallRequest,
+  ): Promise<BrowserToolResult> {
+    return this.request<BrowserToolResult>("/v1/browser/automation/call", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  }
+
+  releaseBrowserAutomationRun(runId: string): Promise<BrowserOkResponse> {
+    return this.request<BrowserOkResponse>("/v1/browser/automation/release", {
+      method: "POST",
+      body: JSON.stringify({ runId }),
+    });
   }
 
   // ===== Cabinet AI Manager (`/v1/ai/*`) =====
