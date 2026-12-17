@@ -12,6 +12,7 @@ pub mod documents;
 pub mod epub;
 pub mod error;
 pub mod events;
+pub mod extensions;
 pub mod files;
 pub mod git;
 pub mod library;

@@ -8,6 +8,7 @@ use cabinet_core::browser::{AutomationRunRegistry, ChromiumHostManager};
 use cabinet_core::config::CoreConfig;
 use cabinet_core::db::CabinetDb;
 use cabinet_core::events::EventBus;
+use cabinet_core::extensions::ExtensionManager;
 use cabinet_core::pty::PtyManager;
 use cabinet_core::rss::RssManager;
 use cabinet_core::runner::AgentRunner;
@@ -104,6 +105,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
     let chromium = ChromiumHostManager::from_env(&config.data_parent_dir);
     chromium.set_history_db(db.clone());
+    let browser_extensions = ExtensionManager::from_env(&config.data_parent_dir);
+    chromium.set_extensions(browser_extensions.clone());
     let browser_events = events.clone();
     chromium.set_event_callback(Arc::new(move |event_type: &str| {
         browser_events.publish("browser", event_type, None);
@@ -124,6 +127,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ai_manager,
         analysis,
         auth: KbAuthGate::new(),
+        browser_extensions,
         browser_runs: AutomationRunRegistry::new(),
         chromium,
         db,

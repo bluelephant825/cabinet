@@ -10,7 +10,7 @@ use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use futures_util::stream::{self, Stream};
@@ -357,11 +357,43 @@ pub fn router() -> Router<AppState> {
         .route("/api/pages/public", get(api_pages_public))
         .route("/api/pages/links", get(api_pages_links))
         .route("/api/browser/status", get(api_browser_status))
-        .route("/api/browser/extensions", get(api_browser_extensions))
+        .route(
+            "/api/browser/extensions",
+            get(api_browser_extensions_list).post(api_browser_extensions_install),
+        )
+        .route(
+            "/api/browser/extensions/unpacked",
+            post(api_browser_extensions_unpacked),
+        )
+        .route(
+            "/api/browser/extensions/{id}",
+            delete(api_browser_extensions_uninstall),
+        )
+        .route(
+            "/api/browser/extensions/{id}/enable",
+            post(api_browser_extensions_enable),
+        )
+        .route(
+            "/api/browser/extensions/{id}/disable",
+            post(api_browser_extensions_disable),
+        )
+        .route(
+            "/api/browser/extensions/{id}/reload",
+            post(api_browser_extensions_reload),
+        )
+        .route(
+            "/api/browser/extensions/{id}/pin",
+            post(api_browser_extensions_pin),
+        )
+        .route(
+            "/api/browser/extensions/{id}/unpin",
+            post(api_browser_extensions_unpin),
+        )
         .route(
             "/api/browser/automation/status",
             get(api_browser_automation_status),
         )
+        .route("/api/system/pick-directory", post(api_system_pick_directory))
         .route("/api/data-locations", get(api_data_locations))
         .route(
             "/api/ingestion/inbox",
@@ -4925,12 +4957,213 @@ async fn api_agents_cabinet_env_get(
     Ok(Json(json!({ "entries": entries })))
 }
 
-async fn api_browser_extensions(
+async fn api_browser_extensions_list(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<JsonValue>, ApiError> {
     require_browser_auth(&state, &headers)?;
-    Ok(Json(json!({ "extensions": [] })))
+    Ok(Json(json!({ "extensions": state.browser_extensions.list() })))
+}
+
+async fn api_browser_extensions_install(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<JsonValue>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let id_or_url = body
+        .get("idOrUrl")
+        .or_else(|| body.get("id"))
+        .and_then(JsonValue::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CoreError::InvalidPath("idOrUrl is required".into()))?;
+    let cdp = state.chromium.cdp_handle_if_running();
+    let extension = state
+        .browser_extensions
+        .install(id_or_url, cdp.as_ref())
+        .await?;
+    state.events.publish("browser", "browser:extension", None);
+    Ok(Json(json!({ "extension": extension })))
+}
+
+async fn api_browser_extensions_unpacked(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<JsonValue>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let dir_path = body
+        .get("path")
+        .and_then(JsonValue::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CoreError::InvalidPath("path is required".into()))?;
+    let cdp = state.chromium.cdp_handle_if_running();
+    let extension = state
+        .browser_extensions
+        .install_unpacked(dir_path, cdp.as_ref())
+        .await?;
+    state.events.publish("browser", "browser:extension", None);
+    Ok(Json(json!({ "extension": extension })))
+}
+
+async fn api_browser_extensions_uninstall(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let cdp = state.chromium.cdp_handle_if_running();
+    state
+        .browser_extensions
+        .uninstall(&id, cdp.as_ref())
+        .await?;
+    state.events.publish("browser", "browser:extension", None);
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn api_browser_extensions_enable(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let cdp = state.chromium.cdp_handle_if_running();
+    let extension = state.browser_extensions.enable(&id, cdp.as_ref()).await?;
+    state.events.publish("browser", "browser:extension", None);
+    Ok(Json(json!({ "extension": extension })))
+}
+
+async fn api_browser_extensions_disable(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let cdp = state.chromium.cdp_handle_if_running();
+    let extension = state.browser_extensions.disable(&id, cdp.as_ref()).await?;
+    state.events.publish("browser", "browser:extension", None);
+    Ok(Json(json!({ "extension": extension })))
+}
+
+async fn api_browser_extensions_reload(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let cdp = state.chromium.cdp_handle_if_running();
+    let extension = state.browser_extensions.reload(&id, cdp.as_ref()).await?;
+    state.events.publish("browser", "browser:extension", None);
+    Ok(Json(json!({ "extension": extension })))
+}
+
+async fn api_browser_extensions_pin(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let extension = state.browser_extensions.set_pinned(&id, true)?;
+    state.events.publish("browser", "browser:extension", None);
+    Ok(Json(json!({ "extension": extension })))
+}
+
+async fn api_browser_extensions_unpin(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let extension = state.browser_extensions.set_pinned(&id, false)?;
+    state.events.publish("browser", "browser:extension", None);
+    Ok(Json(json!({ "extension": extension })))
+}
+
+fn sanitize_picker_prompt(raw: Option<&str>) -> String {
+    let cleaned: String = raw
+        .unwrap_or("")
+        .replace(['\r', '\n'], " ")
+        .trim()
+        .chars()
+        .take(120)
+        .collect();
+    if cleaned.is_empty() {
+        "Select local repository folder".to_string()
+    } else {
+        cleaned
+    }
+}
+
+async fn api_system_pick_directory(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let parsed: JsonValue = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    let prompt = sanitize_picker_prompt(parsed.get("prompt").and_then(JsonValue::as_str));
+
+    let output = if cfg!(target_os = "macos") {
+        let escaped = prompt.replace('\\', "\\\\").replace('"', "\\\"");
+        tokio::process::Command::new("osascript")
+            .args([
+                "-e",
+                &format!("set chosenFolder to choose folder with prompt \"{escaped}\""),
+                "-e",
+                "POSIX path of chosenFolder",
+            ])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .map_err(|e| CoreError::Internal(format!("Failed to run folder picker: {e}")))?
+    } else if cfg!(target_os = "windows") {
+        tokio::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Add-Type -AssemblyName System.Windows.Forms; $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = $env:CABINET_PICKER_PROMPT; $dialog.UseDescriptionForTitle = $true; if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.SelectedPath }",
+            ])
+            .env("CABINET_PICKER_PROMPT", &prompt)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .map_err(|e| CoreError::Internal(format!("Failed to run folder picker: {e}")))?
+    } else {
+        tokio::process::Command::new("sh")
+            .args([
+                "-lc",
+                "if command -v zenity >/dev/null 2>&1; then zenity --file-selection --directory --title=\"$CABINET_PICKER_PROMPT\"; elif command -v kdialog >/dev/null 2>&1; then kdialog --getexistingdirectory ~ \"$CABINET_PICKER_PROMPT\"; else exit 127; fi",
+            ])
+            .env("CABINET_PICKER_PROMPT", &prompt)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .map_err(|e| CoreError::Internal(format!("Failed to run folder picker: {e}")))?
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let combined = format!("{stdout}\n{stderr}").to_lowercase();
+    if combined.contains("user canceled")
+        || combined.contains("user cancelled")
+        || combined.contains("error number -128")
+    {
+        return Ok(Json(json!({ "cancelled": true })));
+    }
+    if !output.status.success() {
+        let msg = if stderr.is_empty() {
+            format!("Command exited with status {}", output.status)
+        } else {
+            stderr
+        };
+        return Err(CoreError::Internal(msg).into());
+    }
+    if stdout.is_empty() {
+        return Ok(Json(json!({ "cancelled": true })));
+    }
+    Ok(Json(json!({ "ok": true, "path": stdout })))
 }
 
 async fn api_browser_automation_status(

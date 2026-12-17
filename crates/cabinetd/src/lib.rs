@@ -82,6 +82,10 @@ use cabinet_core::documents::{
 };
 use cabinet_core::error::{ApiErrorBody, CoreError};
 use cabinet_core::events::{CoreEvent, EventBus};
+use cabinet_core::extensions::{
+    BrowserExtensionRecord, BrowserExtensionResponse, BrowserExtensionsResponse, ExtensionManager,
+    InstallExtensionRequest, LoadUnpackedExtensionRequest,
+};
 use cabinet_core::files::{
     DeletePageResponse, DirectoryEntry, DirectoryListing, MovePageRequest, MovePageResponse,
     PageDocument, WritePageRequest, WritePageResponse, delete_page, list_directory, move_page,
@@ -122,6 +126,7 @@ pub struct AppState {
     pub ai_manager: AiManager,
     pub analysis: AnalysisOrchestrator,
     pub auth: KbAuthGate,
+    pub browser_extensions: ExtensionManager,
     pub browser_runs: AutomationRunRegistry,
     pub chromium: ChromiumHostManager,
     pub db: CabinetDb,
@@ -371,6 +376,15 @@ pub struct CabinetHintQuery {
         close_browser_tab_v1,
         navigate_browser_tab_v1,
         extract_browser_tab_v1,
+        list_browser_extensions_v1,
+        install_browser_extension_v1,
+        load_unpacked_browser_extension_v1,
+        uninstall_browser_extension_v1,
+        enable_browser_extension_v1,
+        disable_browser_extension_v1,
+        reload_browser_extension_v1,
+        pin_browser_extension_v1,
+        unpin_browser_extension_v1,
         ai_routes::ai_overview_v1,
         ai_routes::ai_config_get_v1,
         ai_routes::ai_config_put_v1,
@@ -516,6 +530,11 @@ pub struct CabinetHintQuery {
         OpenTabRequest,
         NavigateTabRequest,
         BrowserOkResponse,
+        BrowserExtensionRecord,
+        BrowserExtensionsResponse,
+        BrowserExtensionResponse,
+        InstallExtensionRequest,
+        LoadUnpackedExtensionRequest,
         TabNavigationEntry,
         TabNavigationHistory,
         ExtractedTabContent,
@@ -768,6 +787,38 @@ pub fn build_router(state: AppState) -> Router {
             post(navigate_browser_tab_v1),
         )
         .route("/v1/browser/tabs/{id}/extract", get(extract_browser_tab_v1))
+        .route(
+            "/v1/browser/extensions",
+            get(list_browser_extensions_v1).post(install_browser_extension_v1),
+        )
+        .route(
+            "/v1/browser/extensions/unpacked",
+            post(load_unpacked_browser_extension_v1),
+        )
+        .route(
+            "/v1/browser/extensions/{id}",
+            delete(uninstall_browser_extension_v1),
+        )
+        .route(
+            "/v1/browser/extensions/{id}/enable",
+            post(enable_browser_extension_v1),
+        )
+        .route(
+            "/v1/browser/extensions/{id}/disable",
+            post(disable_browser_extension_v1),
+        )
+        .route(
+            "/v1/browser/extensions/{id}/reload",
+            post(reload_browser_extension_v1),
+        )
+        .route(
+            "/v1/browser/extensions/{id}/pin",
+            post(pin_browser_extension_v1),
+        )
+        .route(
+            "/v1/browser/extensions/{id}/unpin",
+            post(unpin_browser_extension_v1),
+        )
         .route("/browser/launch", post(browser_host_launch_compat))
         .route("/v1/events", get(events_sse_v1))
         // Drop-in compatibility alias for legacy daemon `/search`
@@ -2488,6 +2539,207 @@ async fn extract_browser_tab_v1(
     Ok(Json(extracted))
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/browser/extensions",
+    responses(
+        (status = 200, description = "List registered browser extensions", body = BrowserExtensionsResponse),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn list_browser_extensions_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<BrowserExtensionsResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    Ok(Json(BrowserExtensionsResponse {
+        extensions: state.browser_extensions.list(),
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/extensions",
+    request_body = InstallExtensionRequest,
+    responses(
+        (status = 200, description = "Install a Chrome Web Store extension by ID or URL", body = BrowserExtensionResponse),
+        (status = 400, description = "Invalid extension ID or archive", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn install_browser_extension_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<InstallExtensionRequest>,
+) -> Result<Json<BrowserExtensionResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let cdp = state.chromium.cdp_handle_if_running();
+    let extension = state
+        .browser_extensions
+        .install(&payload.id_or_url, cdp.as_ref())
+        .await?;
+    state.events.publish("browser", "browser:extension", None);
+    Ok(Json(BrowserExtensionResponse { extension }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/extensions/unpacked",
+    request_body = LoadUnpackedExtensionRequest,
+    responses(
+        (status = 200, description = "Register a user-selected unpacked extension folder in place", body = BrowserExtensionResponse),
+        (status = 400, description = "Invalid folder or manifest.json", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn load_unpacked_browser_extension_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<LoadUnpackedExtensionRequest>,
+) -> Result<Json<BrowserExtensionResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let cdp = state.chromium.cdp_handle_if_running();
+    let extension = state
+        .browser_extensions
+        .install_unpacked(&payload.path, cdp.as_ref())
+        .await?;
+    state.events.publish("browser", "browser:extension", None);
+    Ok(Json(BrowserExtensionResponse { extension }))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/v1/browser/extensions/{id}",
+    params(("id" = String, Path, description = "Extension ID")),
+    responses(
+        (status = 200, description = "Uninstall or unregister an extension", body = BrowserOkResponse),
+        (status = 404, description = "Extension not found", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn uninstall_browser_extension_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<BrowserOkResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let cdp = state.chromium.cdp_handle_if_running();
+    state
+        .browser_extensions
+        .uninstall(&id, cdp.as_ref())
+        .await?;
+    state.events.publish("browser", "browser:extension", None);
+    Ok(Json(BrowserOkResponse { ok: true }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/extensions/{id}/enable",
+    params(("id" = String, Path, description = "Extension ID")),
+    responses(
+        (status = 200, description = "Enable a browser extension", body = BrowserExtensionResponse),
+        (status = 404, description = "Extension not found", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn enable_browser_extension_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<BrowserExtensionResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let cdp = state.chromium.cdp_handle_if_running();
+    let extension = state.browser_extensions.enable(&id, cdp.as_ref()).await?;
+    state.events.publish("browser", "browser:extension", None);
+    Ok(Json(BrowserExtensionResponse { extension }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/extensions/{id}/disable",
+    params(("id" = String, Path, description = "Extension ID")),
+    responses(
+        (status = 200, description = "Disable a browser extension", body = BrowserExtensionResponse),
+        (status = 404, description = "Extension not found", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn disable_browser_extension_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<BrowserExtensionResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let cdp = state.chromium.cdp_handle_if_running();
+    let extension = state.browser_extensions.disable(&id, cdp.as_ref()).await?;
+    state.events.publish("browser", "browser:extension", None);
+    Ok(Json(BrowserExtensionResponse { extension }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/extensions/{id}/reload",
+    params(("id" = String, Path, description = "Extension ID")),
+    responses(
+        (status = 200, description = "Reload extension metadata and runtime registration", body = BrowserExtensionResponse),
+        (status = 404, description = "Extension not found", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn reload_browser_extension_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<BrowserExtensionResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let cdp = state.chromium.cdp_handle_if_running();
+    let extension = state.browser_extensions.reload(&id, cdp.as_ref()).await?;
+    state.events.publish("browser", "browser:extension", None);
+    Ok(Json(BrowserExtensionResponse { extension }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/extensions/{id}/pin",
+    params(("id" = String, Path, description = "Extension ID")),
+    responses(
+        (status = 200, description = "Pin a browser extension", body = BrowserExtensionResponse),
+        (status = 404, description = "Extension not found", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn pin_browser_extension_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<BrowserExtensionResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let extension = state.browser_extensions.set_pinned(&id, true)?;
+    state.events.publish("browser", "browser:extension", None);
+    Ok(Json(BrowserExtensionResponse { extension }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/extensions/{id}/unpin",
+    params(("id" = String, Path, description = "Extension ID")),
+    responses(
+        (status = 200, description = "Unpin a browser extension", body = BrowserExtensionResponse),
+        (status = 404, description = "Extension not found", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn unpin_browser_extension_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<BrowserExtensionResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    let extension = state.browser_extensions.set_pinned(&id, false)?;
+    state.events.publish("browser", "browser:extension", None);
+    Ok(Json(BrowserExtensionResponse { extension }))
+}
+
 async fn browser_host_launch_compat(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2609,6 +2861,8 @@ mod tests {
         let scheduler = JobScheduler::new(events.clone()).with_runner(runner.clone());
         let rss = RssManager::new(config.data_dir.clone());
         let chromium = ChromiumHostManager::from_env(&config.data_parent_dir);
+        let browser_extensions =
+            ExtensionManager::new(config.data_parent_dir.join(".cabinet-state").join("browser"));
         let config = Arc::new(config);
         let ai_manager = AiManager::new(config.clone(), db.clone(), events.clone());
         let analysis = AnalysisOrchestrator::new(
@@ -2622,6 +2876,7 @@ mod tests {
             ai_manager,
             analysis,
             auth: KbAuthGate::new(),
+            browser_extensions,
             browser_runs: AutomationRunRegistry::new(),
             chromium,
             db,
@@ -4315,5 +4570,225 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(ok_update.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn browser_extension_routes_support_unpacked_lifecycle_and_errors() {
+        let (tmp, app) = test_app(Some("ext-secret"));
+        let ext_dir = tmp.path().join("sample-unpacked-ext");
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        std::fs::write(
+            ext_dir.join("manifest.json"),
+            serde_json::json!({
+                "manifest_version": 3,
+                "name": "Router Ext",
+                "version": "1.0.0",
+                "description": "Route test"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let empty_v1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/browser/extensions")
+                    .header("authorization", "Bearer ext-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_v1.status(), StatusCode::OK);
+        let list_before: BrowserExtensionsResponse = serde_json::from_slice(
+            &axum::body::to_bytes(empty_v1.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(list_before.extensions.is_empty());
+
+        // Missing manifest.json returns 400 invalid
+        let bad_dir = tmp.path().join("empty-dir");
+        std::fs::create_dir_all(&bad_dir).unwrap();
+        let bad_unpacked = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/browser/extensions/unpacked")
+                    .header("authorization", "Bearer ext-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "path": bad_dir }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_unpacked.status(), StatusCode::BAD_REQUEST);
+
+        // Invalid extension ID on install returns 400
+        let bad_id = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/browser/extensions")
+                    .header("authorization", "Bearer ext-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "idOrUrl": "not-valid" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_id.status(), StatusCode::BAD_REQUEST);
+
+        // Install unpacked via /v1
+        let installed = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/browser/extensions/unpacked")
+                    .header("authorization", "Bearer ext-secret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "path": ext_dir }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(installed.status(), StatusCode::OK);
+        let ins_body: BrowserExtensionResponse = serde_json::from_slice(
+            &axum::body::to_bytes(installed.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let ext_id = ins_body.extension.id.clone();
+        assert_eq!(ins_body.extension.name, "Router Ext");
+        assert_eq!(ins_body.extension.unpacked, Some(true));
+        assert!(ins_body.extension.enabled);
+        assert!(!ins_body.extension.pinned);
+
+        // List via /api sees the registered extension
+        let api_list = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/browser/extensions")
+                    .header("authorization", "Bearer ext-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(api_list.status(), StatusCode::OK);
+        let api_list_body: BrowserExtensionsResponse = serde_json::from_slice(
+            &axum::body::to_bytes(api_list.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(api_list_body.extensions.len(), 1);
+
+        // Pin -> Unpin -> Disable -> Enable via /api and /v1
+        for (method, uri, expected_enabled, expected_pinned) in [
+            ("POST", format!("/api/browser/extensions/{ext_id}/pin"), true, true),
+            ("POST", format!("/v1/browser/extensions/{ext_id}/unpin"), true, false),
+            ("POST", format!("/api/browser/extensions/{ext_id}/disable"), false, false),
+            ("POST", format!("/v1/browser/extensions/{ext_id}/enable"), true, false),
+        ] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("authorization", "Bearer ext-secret")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let parsed: BrowserExtensionResponse = serde_json::from_slice(
+                &axum::body::to_bytes(res.into_body(), 1024 * 1024)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(parsed.extension.enabled, expected_enabled);
+            assert_eq!(parsed.extension.pinned, expected_pinned);
+        }
+
+        // Update manifest and reload
+        std::fs::write(
+            ext_dir.join("manifest.json"),
+            serde_json::json!({
+                "manifest_version": 3,
+                "name": "Router Ext Reloaded",
+                "version": "1.1.0"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let reloaded = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/browser/extensions/{ext_id}/reload"))
+                    .header("authorization", "Bearer ext-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reloaded.status(), StatusCode::OK);
+        let rel_body: BrowserExtensionResponse = serde_json::from_slice(
+            &axum::body::to_bytes(reloaded.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(rel_body.extension.name, "Router Ext Reloaded");
+        assert_eq!(rel_body.extension.version, "1.1.0");
+
+        // Unknown ID returns 404
+        let missing = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/browser/extensions/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/enable")
+                    .header("authorization", "Bearer ext-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        // Uninstall removes registration without deleting user's unpacked dir
+        let removed = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/browser/extensions/{ext_id}"))
+                    .header("authorization", "Bearer ext-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(removed.status(), StatusCode::OK);
+        assert!(ext_dir.join("manifest.json").is_file());
     }
 }

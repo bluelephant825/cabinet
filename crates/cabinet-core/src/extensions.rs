@@ -1,0 +1,1413 @@
+use std::collections::HashSet;
+use std::fs;
+use std::io::{Cursor, Read};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use base64::Engine as _;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tracing::warn;
+use utoipa::ToSchema;
+
+use crate::auth::sha256;
+use crate::browser::{CdpPipeHandle, strip_crx_header};
+use crate::error::{CoreError, CoreResult};
+
+const DEFAULT_CHROME_VERSION: &str = "160.0.0.0";
+const MAX_ICON_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_CRX_DOWNLOAD_BYTES: &str = "104857600";
+const MAX_UNPACK_ENTRIES: usize = 10_000;
+const MAX_UNPACK_BYTES: u64 = 200 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserExtensionRecord {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub path: String,
+    pub description: String,
+    pub icon_data_url: Option<String>,
+    pub popup_html: Option<String>,
+    pub options_page: Option<String>,
+    #[serde(default)]
+    pub content_script_matches: Vec<String>,
+    pub enabled: bool,
+    pub pinned: bool,
+    pub runtime_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpacked: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserExtensionsResponse {
+    pub extensions: Vec<BrowserExtensionRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserExtensionResponse {
+    pub extension: BrowserExtensionRecord,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallExtensionRequest {
+    #[serde(alias = "id")]
+    pub id_or_url: String,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadUnpackedExtensionRequest {
+    pub path: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExtensionMetadata {
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub icon_data_url: Option<String>,
+    pub popup_html: Option<String>,
+    pub options_page: Option<String>,
+    pub content_script_matches: Vec<String>,
+    pub manifest: Value,
+}
+
+/// Extract a 32-character `[a-p]{32}` Chrome Web Store extension ID from a raw
+/// ID or store URL.
+pub fn extract_extension_id(input: &str) -> Option<String> {
+    static EXT_ID_RE: OnceLock<Regex> = OnceLock::new();
+    let re = EXT_ID_RE.get_or_init(|| Regex::new(r"[a-p]{32}").unwrap());
+    re.find(input.trim()).map(|m| m.as_str().to_string())
+}
+
+fn is_valid_extension_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b))
+}
+
+/// Chromium's deterministic unpacked extension ID (`id_util::GenerateId`):
+/// SHA-256 over base64-decoded `manifest.key` when present, else the UTF-8
+/// bytes of the extension directory path; first 16 digest bytes map nibbles
+/// `0..15` to `'a'..'p'`.
+pub fn derive_extension_id(dir: &Path, manifest: &Value) -> String {
+    let key_str = manifest
+        .get("key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let decoded_key = key_str.and_then(|raw| base64::engine::general_purpose::STANDARD.decode(raw).ok());
+    let fallback_path = fs::canonicalize(dir)
+        .unwrap_or_else(|_| dir.to_path_buf())
+        .to_string_lossy()
+        .into_owned();
+    let hash_input: &[u8] = match decoded_key.as_deref() {
+        Some(bytes) if !bytes.is_empty() => bytes,
+        _ => fallback_path.as_bytes(),
+    };
+    let digest = sha256(hash_input);
+    let mut out = String::with_capacity(32);
+    for byte in digest.iter().take(16) {
+        out.push((b'a' + (byte >> 4)) as char);
+        out.push((b'a' + (byte & 0x0f)) as char);
+    }
+    out
+}
+
+/// Resolve `__MSG_<key>__` placeholders against `_locales/<default_locale>/messages.json`,
+/// falling back to `_locales/en/messages.json` with case-insensitive key lookup.
+pub fn resolve_i18n_message(dir: &Path, manifest: &Value, raw: &str) -> String {
+    if !raw.starts_with("__MSG_") || !raw.ends_with("__") || raw.len() <= 8 {
+        return raw.to_string();
+    }
+    let msg_key = &raw[6..raw.len() - 2];
+    let default_locale = manifest
+        .get("default_locale")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty() && !s.contains('/') && !s.contains('\\') && !s.contains("..")
+        })
+        .unwrap_or("en");
+
+    let mut candidates = vec![default_locale];
+    if default_locale != "en" {
+        candidates.push("en");
+    }
+
+    for locale in candidates {
+        let messages_path = dir.join("_locales").join(locale).join("messages.json");
+        let Ok(content) = fs::read_to_string(&messages_path) else {
+            continue;
+        };
+        let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&content) else {
+            continue;
+        };
+        if let Some(msg) = map
+            .get(msg_key)
+            .and_then(|v| v.get("message"))
+            .and_then(Value::as_str)
+        {
+            return msg.to_string();
+        }
+        let lower = msg_key.to_lowercase();
+        for (k, v) in &map {
+            if k.to_lowercase() == lower {
+                if let Some(msg) = v.get("message").and_then(Value::as_str) {
+                    return msg.to_string();
+                }
+            }
+        }
+    }
+
+    raw.to_string()
+}
+
+fn mime_for_icon_path(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("svg") => "image/svg+xml",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("ico") => "image/x-icon",
+        Some("png") | _ => "image/png",
+    }
+}
+
+/// Read an extension icon inside `dir` (with path-traversal guard) and encode
+/// it as a `data:image/...;base64,...` URL.
+pub fn icon_data_url_for(dir: &Path, manifest: &Value) -> Option<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(icons) = manifest.get("icons").and_then(Value::as_object) {
+        for size in ["128", "48", "16"] {
+            if let Some(rel) = icons.get(size).and_then(Value::as_str) {
+                candidates.push(rel.to_string());
+            }
+        }
+    }
+    let action_icon = manifest
+        .get("action")
+        .or_else(|| manifest.get("browser_action"))
+        .and_then(|a| a.get("default_icon"));
+    match action_icon {
+        Some(Value::String(rel)) => candidates.push(rel.clone()),
+        Some(Value::Object(map)) => {
+            for size in ["128", "48", "32", "16"] {
+                if let Some(rel) = map.get(size).and_then(Value::as_str) {
+                    candidates.push(rel.to_string());
+                }
+            }
+            for v in map.values() {
+                if let Some(rel) = v.as_str() {
+                    candidates.push(rel.to_string());
+                }
+            }
+        }
+        _ => {}
+    }
+
+    let dir_canon = fs::canonicalize(dir).ok()?;
+    for rel in candidates {
+        let trimmed = rel.trim().trim_start_matches(['/', '\\']);
+        if trimmed.is_empty() {
+            continue;
+        }
+        let rel_path = Path::new(trimmed);
+        if rel_path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+        {
+            continue;
+        }
+        let candidate = dir.join(rel_path);
+        let Ok(canon) = fs::canonicalize(&candidate) else {
+            continue;
+        };
+        if !canon.starts_with(&dir_canon) || !canon.is_file() {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&canon) else {
+            continue;
+        };
+        if meta.len() > MAX_ICON_BYTES {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&canon) else {
+            continue;
+        };
+        let mime = mime_for_icon_path(&canon);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        return Some(format!("data:{mime};base64,{b64}"));
+    }
+    None
+}
+
+fn read_manifest_json(dir: &Path) -> CoreResult<Value> {
+    let manifest_path = dir.join("manifest.json");
+    if !manifest_path.is_file() {
+        return Err(CoreError::InvalidPath(
+            "No manifest.json found in extension folder".into(),
+        ));
+    }
+    let raw = fs::read_to_string(&manifest_path)?;
+    let parsed: Value = serde_json::from_str(&raw)
+        .map_err(|_| CoreError::InvalidPath("manifest.json is not valid JSON".into()))?;
+    if !parsed.is_object() {
+        return Err(CoreError::InvalidPath(
+            "manifest.json must be a JSON object".into(),
+        ));
+    }
+    Ok(parsed)
+}
+
+fn validate_unpacked_manifest(manifest: &Value) -> CoreResult<()> {
+    let has_mv = manifest
+        .get("manifest_version")
+        .and_then(Value::as_u64)
+        .is_some();
+    let has_name = manifest
+        .get("name")
+        .and_then(Value::as_str)
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    if !has_mv || !has_name {
+        return Err(CoreError::InvalidPath(
+            "manifest.json is missing required fields (manifest_version, name)".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Extract normalized extension metadata from `<dir>/manifest.json`.
+pub fn describe_extension(dir: &Path, id: &str) -> CoreResult<ExtensionMetadata> {
+    let manifest = read_manifest_json(dir)?;
+    Ok(describe_extension_from_manifest(dir, id, manifest))
+}
+
+fn describe_extension_from_manifest(
+    dir: &Path,
+    id: &str,
+    manifest: Value,
+) -> ExtensionMetadata {
+    let raw_name = manifest.get("name").and_then(Value::as_str).unwrap_or("");
+    let resolved_name = if raw_name.trim().is_empty() {
+        format!("Extension {}", &id[..8.min(id.len())])
+    } else {
+        resolve_i18n_message(dir, &manifest, raw_name)
+    };
+
+    let version = manifest
+        .get("version")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("0.0.0")
+        .to_string();
+
+    let raw_desc = manifest
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let description = if raw_desc.is_empty() {
+        String::new()
+    } else {
+        resolve_i18n_message(dir, &manifest, raw_desc)
+    };
+
+    let icon_data_url = icon_data_url_for(dir, &manifest);
+
+    let popup_html = manifest
+        .get("action")
+        .and_then(|v| v.get("default_popup"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            manifest
+                .get("browser_action")
+                .and_then(|v| v.get("default_popup"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
+            manifest
+                .get("page_action")
+                .and_then(|v| v.get("default_popup"))
+                .and_then(Value::as_str)
+        })
+        .map(str::to_string);
+
+    let options_page = manifest
+        .get("options_ui")
+        .and_then(|v| v.get("page"))
+        .and_then(Value::as_str)
+        .or_else(|| manifest.get("options_page").and_then(Value::as_str))
+        .map(str::to_string);
+
+    let mut content_script_matches = Vec::new();
+    if let Some(scripts) = manifest.get("content_scripts").and_then(Value::as_array) {
+        for cs in scripts {
+            if let Some(matches) = cs.get("matches").and_then(Value::as_array) {
+                for m in matches {
+                    if let Some(pattern) = m.as_str() {
+                        let pat = pattern.to_string();
+                        if !content_script_matches.contains(&pat) {
+                            content_script_matches.push(pat);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    ExtensionMetadata {
+        name: resolved_name,
+        version,
+        description,
+        icon_data_url,
+        popup_html,
+        options_page,
+        content_script_matches,
+        manifest,
+    }
+}
+
+/// Unpack a CRX2/CRX3 buffer or raw ZIP archive into `out_dir`, staging via a
+/// sibling temporary directory and rejecting zip-slip traversal or oversized archives.
+pub fn unpack_crx_or_zip_to_dir(bytes: &[u8], out_dir: &Path) -> CoreResult<()> {
+    let zip_slice = if bytes.starts_with(b"Cr24") {
+        strip_crx_header(bytes)?
+    } else if bytes.starts_with(b"PK\x03\x04") {
+        bytes
+    } else {
+        return Err(CoreError::InvalidPath(
+            "Downloaded file is not a valid CRX or ZIP archive".into(),
+        ));
+    };
+
+    let mut archive = zip::ZipArchive::new(Cursor::new(zip_slice))
+        .map_err(|e| CoreError::InvalidPath(format!("Invalid extension ZIP archive: {e}")))?;
+
+    if archive.len() > MAX_UNPACK_ENTRIES {
+        return Err(CoreError::InvalidPath(
+            "Extension archive contains too many entries".into(),
+        ));
+    }
+
+    let parent = out_dir.parent().ok_or_else(|| {
+        CoreError::InvalidPath("Invalid extension output directory".into())
+    })?;
+    fs::create_dir_all(parent)?;
+    let stage = tempfile::Builder::new()
+        .prefix(".ext-unpack-")
+        .tempdir_in(parent)?;
+
+    let mut total_bytes: u64 = 0;
+    for idx in 0..archive.len() {
+        let mut entry = archive
+            .by_index(idx)
+            .map_err(|e| CoreError::InvalidPath(format!("Corrupt archive entry: {e}")))?;
+        let Some(enclosed) = entry.enclosed_name().map(PathBuf::from) else {
+            return Err(CoreError::PathTraversal(
+                "Extension archive contains unsafe path traversal entry".into(),
+            ));
+        };
+        if enclosed.as_os_str().is_empty() {
+            continue;
+        }
+        let target = stage.path().join(&enclosed);
+        if entry.is_dir() {
+            fs::create_dir_all(&target)?;
+            continue;
+        }
+        if let Some(p) = target.parent() {
+            fs::create_dir_all(p)?;
+        }
+        let mut buf = Vec::new();
+        let read_limit = MAX_UNPACK_BYTES.saturating_sub(total_bytes).saturating_add(1);
+        entry
+            .by_ref()
+            .take(read_limit)
+            .read_to_end(&mut buf)?;
+        total_bytes = total_bytes.saturating_add(buf.len() as u64);
+        if total_bytes > MAX_UNPACK_BYTES {
+            return Err(CoreError::InvalidPath(
+                "Extension archive exceeds maximum uncompressed size".into(),
+            ));
+        }
+        fs::write(&target, &buf)?;
+    }
+
+    let stage_path = stage.keep();
+    if out_dir.exists() {
+        fs::remove_dir_all(out_dir)?;
+    }
+    if let Err(err) = fs::rename(&stage_path, out_dir) {
+        let _ = fs::remove_dir_all(&stage_path);
+        return Err(CoreError::Io(err));
+    }
+    Ok(())
+}
+
+fn sanitize_chrome_version(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    if cleaned.is_empty() {
+        DEFAULT_CHROME_VERSION.to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn parse_chrome_version_from_product(product: &str) -> Option<String> {
+    product.split_whitespace().find_map(|tok| {
+        tok.strip_prefix("Chrome/")
+            .map(sanitize_chrome_version)
+            .filter(|v| !v.is_empty())
+    })
+}
+
+/// Download CRX bytes from Chrome Web Store's `update2/crx` endpoint via `/usr/bin/curl`.
+pub fn download_crx_bytes(id: &str, chrome_version: &str) -> CoreResult<Vec<u8>> {
+    if !is_valid_extension_id(id) {
+        return Err(CoreError::InvalidPath("Invalid extension ID".into()));
+    }
+    let ver = sanitize_chrome_version(chrome_version);
+    let url = format!(
+        "https://clients2.google.com/service/update2/crx?response=redirect&prodversion={ver}&acceptformat=crx2,crx3&x=id%3D{id}%26uc"
+    );
+    let ua = format!(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{ver} Safari/537.36"
+    );
+    let out = Command::new("/usr/bin/curl")
+        .args([
+            "-fsSL",
+            "--max-redirs",
+            "5",
+            "--max-time",
+            "60",
+            "--max-filesize",
+            MAX_CRX_DOWNLOAD_BYTES,
+            "--user-agent",
+            &ua,
+            &url,
+        ])
+        .output()
+        .map_err(|e| CoreError::Internal(format!("Failed to run /usr/bin/curl: {e}")))?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(CoreError::Internal(if stderr.is_empty() {
+            format!("Failed to download extension CRX (curl exited with {})", out.status)
+        } else {
+            format!("Failed to download extension CRX: {stderr}")
+        }));
+    }
+    if out.stdout.is_empty() {
+        return Err(CoreError::InvalidPath(
+            "Chrome Web Store returned no CRX data. Check the extension ID and availability.".into(),
+        ));
+    }
+    Ok(out.stdout)
+}
+
+#[derive(Clone)]
+pub struct ExtensionManager {
+    browser_dir: PathBuf,
+    records: Arc<Mutex<Option<Vec<BrowserExtensionRecord>>>>,
+    op_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl ExtensionManager {
+    pub fn from_env(data_parent_dir: &Path) -> Self {
+        let browser_dir = std::env::var("CABINET_USER_DATA")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(|d| PathBuf::from(d).join("Browser"))
+            .unwrap_or_else(|| data_parent_dir.join(".cabinet-state").join("browser"));
+        Self::new(browser_dir)
+    }
+
+    pub fn new(browser_dir: PathBuf) -> Self {
+        Self {
+            browser_dir,
+            records: Arc::new(Mutex::new(None)),
+            op_lock: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+
+    pub fn browser_dir(&self) -> &Path {
+        &self.browser_dir
+    }
+
+    fn state_path(&self) -> PathBuf {
+        self.browser_dir.join("extensions.json")
+    }
+
+    fn extensions_root(&self) -> PathBuf {
+        self.browser_dir.join("Extensions")
+    }
+
+    fn load_records_from_disk(&self) -> Vec<BrowserExtensionRecord> {
+        let path = self.state_path();
+        let Ok(raw) = fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        serde_json::from_str::<Vec<BrowserExtensionRecord>>(&raw).unwrap_or_default()
+    }
+
+    fn save_records_atomic(&self, records: &[BrowserExtensionRecord]) -> CoreResult<()> {
+        fs::create_dir_all(&self.browser_dir)?;
+        let path = self.state_path();
+        let tmp = self.browser_dir.join("extensions.json.tmp");
+        let body = serde_json::to_string_pretty(records)
+            .map_err(|e| CoreError::Internal(format!("Serialize extensions: {e}")))?;
+        fs::write(&tmp, body)?;
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    fn snapshot_records(&self) -> Vec<BrowserExtensionRecord> {
+        let mut guard = self.records.lock().unwrap();
+        if let Some(ref cached) = *guard {
+            return cached.clone();
+        }
+        let loaded = self.load_records_from_disk();
+        *guard = Some(loaded.clone());
+        loaded
+    }
+
+    fn commit_records(&self, next: Vec<BrowserExtensionRecord>) -> CoreResult<()> {
+        self.save_records_atomic(&next)?;
+        *self.records.lock().unwrap() = Some(next);
+        Ok(())
+    }
+
+    pub fn list(&self) -> Vec<BrowserExtensionRecord> {
+        self.snapshot_records()
+    }
+
+    pub async fn install(
+        &self,
+        id_or_url: &str,
+        cdp: Option<&Arc<CdpPipeHandle>>,
+    ) -> CoreResult<BrowserExtensionRecord> {
+        let id = extract_extension_id(id_or_url).ok_or_else(|| {
+            CoreError::InvalidPath("Invalid Chrome Web Store URL or extension ID".into())
+        })?;
+
+        let _op = self.op_lock.lock().await;
+        let existing_records = self.snapshot_records();
+        let existing = existing_records.iter().find(|r| r.id == id).cloned();
+
+        let chrome_version = query_chrome_version_async(cdp).await;
+        let id_dl = id.clone();
+        let ver_dl = chrome_version.clone();
+        let crx_bytes =
+            tokio::task::spawn_blocking(move || download_crx_bytes(&id_dl, &ver_dl))
+                .await
+                .map_err(|e| CoreError::Internal(format!("Download task failed: {e}")))??;
+
+        let out_dir = self.extensions_root().join(&id);
+        let out_dir_unpack = out_dir.clone();
+        tokio::task::spawn_blocking(move || unpack_crx_or_zip_to_dir(&crx_bytes, &out_dir_unpack))
+            .await
+            .map_err(|e| CoreError::Internal(format!("Unpack task failed: {e}")))??;
+
+        let meta = describe_extension(&out_dir, &id)?;
+        let out_dir_str = out_dir.to_string_lossy().into_owned();
+        let existing_runtime_id = existing.as_ref().and_then(|r| r.runtime_id.clone());
+        let pinned = existing.as_ref().map(|r| r.pinned).unwrap_or(false);
+
+        if let Some(rid) = existing_runtime_id.as_deref() {
+            uninstall_runtime_async(cdp, rid).await;
+        }
+
+        let runtime_id = if let Some(handle) = cdp {
+            let pre_targets = snapshot_extension_targets_async(handle).await;
+            let loaded_id = load_unpacked_async(handle, &out_dir_str).await?;
+            sweep_new_extension_tabs_async(handle, &pre_targets, loaded_id.as_deref()).await;
+            loaded_id
+        } else {
+            None
+        };
+
+        let record = BrowserExtensionRecord {
+            id: id.clone(),
+            name: meta.name,
+            version: meta.version,
+            path: out_dir_str,
+            description: meta.description,
+            icon_data_url: meta.icon_data_url,
+            popup_html: meta.popup_html,
+            options_page: meta.options_page,
+            content_script_matches: meta.content_script_matches,
+            enabled: true,
+            pinned,
+            runtime_id,
+            unpacked: None,
+        };
+
+        let mut next = self.snapshot_records();
+        if let Some(slot) = next.iter_mut().find(|r| r.id == id) {
+            *slot = record.clone();
+        } else {
+            next.push(record.clone());
+        }
+        self.commit_records(next)?;
+        Ok(record)
+    }
+
+    pub async fn install_unpacked(
+        &self,
+        raw_dir: &str,
+        cdp: Option<&Arc<CdpPipeHandle>>,
+    ) -> CoreResult<BrowserExtensionRecord> {
+        let trimmed = raw_dir.trim();
+        if trimmed.is_empty() {
+            return Err(CoreError::InvalidPath("path is required".into()));
+        }
+        let dir_path = Path::new(trimmed);
+        if !dir_path.is_dir() {
+            return Err(CoreError::InvalidPath(
+                "The selected path is not a folder".into(),
+            ));
+        }
+        let canon_dir = fs::canonicalize(dir_path)?;
+        let manifest = read_manifest_json(&canon_dir)?;
+        validate_unpacked_manifest(&manifest)?;
+
+        let _op = self.op_lock.lock().await;
+        let canon_str = canon_dir.to_string_lossy().into_owned();
+        let derived_id = derive_extension_id(&canon_dir, &manifest);
+        let existing_records = self.snapshot_records();
+        let existing_idx = existing_records
+            .iter()
+            .position(|entry| entry.id == derived_id || (entry.unpacked == Some(true) && entry.path == canon_str));
+        let existing = existing_idx.map(|i| existing_records[i].clone());
+        let mut id = existing
+            .as_ref()
+            .map(|r| r.id.clone())
+            .unwrap_or(derived_id);
+        let pinned = existing.as_ref().map(|r| r.pinned).unwrap_or(false);
+        let existing_runtime_id = existing.as_ref().and_then(|r| r.runtime_id.clone());
+
+        let meta = describe_extension_from_manifest(&canon_dir, &id, manifest);
+
+        if let Some(rid) = existing_runtime_id.as_deref() {
+            uninstall_runtime_async(cdp, rid).await;
+        }
+
+        let runtime_id = if let Some(handle) = cdp {
+            let pre_targets = snapshot_extension_targets_async(handle).await;
+            let loaded_id = match load_unpacked_async(handle, &canon_str).await {
+                Ok(rid) => rid,
+                Err(err) => {
+                    let msg = err.to_string().to_lowercase();
+                    if existing_runtime_id.is_some()
+                        && (msg.contains("already") || msg.contains("duplicate"))
+                    {
+                        existing_runtime_id.clone()
+                    } else {
+                        return Err(err);
+                    }
+                }
+            };
+            if let Some(ref rid) = loaded_id {
+                id = rid.clone();
+                sweep_new_extension_tabs_async(handle, &pre_targets, Some(rid)).await;
+            }
+            loaded_id
+        } else {
+            None
+        };
+
+        let record = BrowserExtensionRecord {
+            id: id.clone(),
+            name: meta.name,
+            version: meta.version,
+            path: canon_str.clone(),
+            description: meta.description,
+            icon_data_url: meta.icon_data_url,
+            popup_html: meta.popup_html,
+            options_page: meta.options_page,
+            content_script_matches: meta.content_script_matches,
+            enabled: true,
+            pinned,
+            runtime_id,
+            unpacked: Some(true),
+        };
+
+        let mut next = self.snapshot_records();
+        let target_idx = existing.as_ref().and_then(|prev| {
+            next.iter().position(|r| r.id == prev.id)
+        }).or_else(|| next.iter().position(|r| r.id == id || (r.unpacked == Some(true) && r.path == canon_str)));
+        if let Some(idx) = target_idx {
+            next[idx] = record.clone();
+        } else {
+            next.push(record.clone());
+        }
+        self.commit_records(next)?;
+        Ok(record)
+    }
+
+    pub async fn uninstall(
+        &self,
+        id: &str,
+        cdp: Option<&Arc<CdpPipeHandle>>,
+    ) -> CoreResult<()> {
+        let _op = self.op_lock.lock().await;
+        let records = self.snapshot_records();
+        let rec = records
+            .iter()
+            .find(|r| r.id == id)
+            .cloned()
+            .ok_or_else(|| CoreError::NotFound(format!("Extension not found: {id}")))?;
+
+        if let Some(rid) = rec.runtime_id.as_deref() {
+            uninstall_runtime_async(cdp, rid).await;
+        }
+
+        // Only remove managed extension directories copied under <browser_dir>/Extensions/<id>.
+        // User-selected unpacked folders (unpacked == Some(true)) are never deleted on disk.
+        if rec.unpacked != Some(true) && is_valid_extension_id(&rec.id) {
+            let managed_dir = self.extensions_root().join(&rec.id);
+            if Path::new(&rec.path) == managed_dir && managed_dir.exists() {
+                let _ = fs::remove_dir_all(&managed_dir);
+            }
+        }
+
+        let mut next = self.snapshot_records();
+        next.retain(|r| r.id != id);
+        self.commit_records(next)?;
+        Ok(())
+    }
+
+    pub async fn enable(
+        &self,
+        id: &str,
+        cdp: Option<&Arc<CdpPipeHandle>>,
+    ) -> CoreResult<BrowserExtensionRecord> {
+        let _op = self.op_lock.lock().await;
+        let records = self.snapshot_records();
+        let mut rec = records
+            .iter()
+            .find(|r| r.id == id)
+            .cloned()
+            .ok_or_else(|| CoreError::NotFound(format!("Extension not found: {id}")))?;
+
+        let dir = Path::new(&rec.path);
+        if !dir.is_dir() {
+            return Err(CoreError::NotFound(
+                "The extension folder no longer exists".into(),
+            ));
+        }
+        let meta = describe_extension(dir, &rec.id)?;
+        rec.name = meta.name;
+        rec.version = meta.version;
+        rec.description = meta.description;
+        rec.icon_data_url = meta.icon_data_url;
+        rec.popup_html = meta.popup_html;
+        rec.options_page = meta.options_page;
+        rec.content_script_matches = meta.content_script_matches;
+        rec.enabled = true;
+
+        rec.runtime_id = if let Some(handle) = cdp {
+            let pre_targets = snapshot_extension_targets_async(handle).await;
+            let loaded_id = load_unpacked_async(handle, &rec.path).await?;
+            sweep_new_extension_tabs_async(handle, &pre_targets, loaded_id.as_deref()).await;
+            loaded_id
+        } else {
+            None
+        };
+
+        let mut next = self.snapshot_records();
+        let slot = next
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("Extension not found: {id}")))?;
+        *slot = rec.clone();
+        self.commit_records(next)?;
+        Ok(rec)
+    }
+
+    pub async fn disable(
+        &self,
+        id: &str,
+        cdp: Option<&Arc<CdpPipeHandle>>,
+    ) -> CoreResult<BrowserExtensionRecord> {
+        let _op = self.op_lock.lock().await;
+        let records = self.snapshot_records();
+        let mut rec = records
+            .iter()
+            .find(|r| r.id == id)
+            .cloned()
+            .ok_or_else(|| CoreError::NotFound(format!("Extension not found: {id}")))?;
+
+        if let Some(rid) = rec.runtime_id.as_deref() {
+            uninstall_runtime_async(cdp, rid).await;
+        }
+        rec.enabled = false;
+        rec.runtime_id = None;
+
+        let mut next = self.snapshot_records();
+        let slot = next
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("Extension not found: {id}")))?;
+        *slot = rec.clone();
+        self.commit_records(next)?;
+        Ok(rec)
+    }
+
+    pub async fn reload(
+        &self,
+        id: &str,
+        cdp: Option<&Arc<CdpPipeHandle>>,
+    ) -> CoreResult<BrowserExtensionRecord> {
+        let _op = self.op_lock.lock().await;
+        let records = self.snapshot_records();
+        let mut rec = records
+            .iter()
+            .find(|r| r.id == id)
+            .cloned()
+            .ok_or_else(|| CoreError::NotFound(format!("Extension not found: {id}")))?;
+
+        let dir = Path::new(&rec.path);
+        if !dir.is_dir() {
+            return Err(CoreError::NotFound(
+                "The extension folder no longer exists".into(),
+            ));
+        }
+        let manifest = read_manifest_json(dir)?;
+        if rec.unpacked == Some(true) {
+            validate_unpacked_manifest(&manifest)?;
+        }
+
+        let mut next_id = if rec.unpacked == Some(true) {
+            derive_extension_id(dir, &manifest)
+        } else {
+            rec.id.clone()
+        };
+        let meta = describe_extension_from_manifest(dir, &next_id, manifest);
+        rec.name = meta.name;
+        rec.version = meta.version;
+        rec.description = meta.description;
+        rec.icon_data_url = meta.icon_data_url;
+        rec.popup_html = meta.popup_html;
+        rec.options_page = meta.options_page;
+        rec.content_script_matches = meta.content_script_matches;
+
+        if let Some(rid) = rec.runtime_id.as_deref() {
+            uninstall_runtime_async(cdp, rid).await;
+        }
+
+        rec.runtime_id = if rec.enabled {
+            if let Some(handle) = cdp {
+                let pre_targets = snapshot_extension_targets_async(handle).await;
+                let loaded_id = match load_unpacked_async(handle, &rec.path).await {
+                    Ok(rid) => rid,
+                    Err(err) => {
+                        let msg = err.to_string().to_lowercase();
+                        if msg.contains("already") || msg.contains("duplicate") {
+                            uninstall_runtime_async(Some(handle), &rec.id).await;
+                            load_unpacked_async(handle, &rec.path).await?
+                        } else {
+                            return Err(err);
+                        }
+                    }
+                };
+                if let Some(ref rid) = loaded_id {
+                    next_id = rid.clone();
+                    sweep_new_extension_tabs_async(handle, &pre_targets, Some(rid)).await;
+                }
+                loaded_id
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        rec.id = next_id;
+
+        let mut next = self.snapshot_records();
+        let pos = next
+            .iter()
+            .position(|r| r.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("Extension not found: {id}")))?;
+        next[pos] = rec.clone();
+        self.commit_records(next)?;
+        Ok(rec)
+    }
+
+    pub fn set_pinned(&self, id: &str, pinned: bool) -> CoreResult<BrowserExtensionRecord> {
+        let mut records = self.snapshot_records();
+        let slot = records
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("Extension not found: {id}")))?;
+        slot.pinned = pinned;
+        let updated = slot.clone();
+        self.commit_records(records)?;
+        Ok(updated)
+    }
+
+    /// Re-load every enabled extension right after Chromium starts (CDP
+    /// `Extensions.loadUnpacked` registrations do not persist across browser exits).
+    /// Also closes onboarding `chrome-extension://` tabs opened on install.
+    pub fn apply_all_blocking(&self, cdp: &CdpPipeHandle) -> usize {
+        if cdp.is_closed() {
+            return 0;
+        }
+        let mut records = self.load_records_from_disk();
+        if records.is_empty() {
+            *self.records.lock().unwrap() = Some(records);
+            return 0;
+        }
+
+        let pre_targets = snapshot_extension_targets_blocking(cdp);
+        let mut loaded_count = 0usize;
+
+        for rec in &mut records {
+            if !rec.enabled {
+                rec.runtime_id = None;
+                continue;
+            }
+            if !Path::new(&rec.path).is_dir() {
+                warn!(id = %rec.id, path = %rec.path, "extension directory missing on disk; skipping");
+                rec.runtime_id = None;
+                continue;
+            }
+            match cdp.send_blocking(
+                "Extensions.loadUnpacked",
+                Some(json!({ "path": rec.path })),
+                Duration::from_secs(10),
+            ) {
+                Ok(val) => {
+                    let rid = val
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    if rid.is_some() {
+                        loaded_count += 1;
+                    }
+                    rec.runtime_id = rid;
+                }
+                Err(err) => {
+                    warn!(id = %rec.id, error = %err, "failed to load extension on launch");
+                    rec.runtime_id = None;
+                }
+            }
+        }
+
+        if let Err(err) = self.commit_records(records) {
+            warn!(error = %err, "failed to persist extension runtime IDs after launch");
+        }
+
+        if loaded_count > 0 && !cdp.is_closed() {
+            std::thread::sleep(Duration::from_millis(750));
+            sweep_new_extension_tabs_blocking(cdp, &pre_targets);
+        }
+
+        loaded_count
+    }
+}
+
+async fn query_chrome_version_async(cdp: Option<&Arc<CdpPipeHandle>>) -> String {
+    let Some(handle) = cdp else {
+        return DEFAULT_CHROME_VERSION.to_string();
+    };
+    if handle.is_closed() {
+        return DEFAULT_CHROME_VERSION.to_string();
+    }
+    match handle.send("Browser.getVersion", None, None).await {
+        Ok(val) => val
+            .get("product")
+            .and_then(Value::as_str)
+            .and_then(parse_chrome_version_from_product)
+            .unwrap_or_else(|| DEFAULT_CHROME_VERSION.to_string()),
+        Err(_) => DEFAULT_CHROME_VERSION.to_string(),
+    }
+}
+
+async fn load_unpacked_async(
+    cdp: &CdpPipeHandle,
+    extension_dir: &str,
+) -> CoreResult<Option<String>> {
+    let res = cdp
+        .send(
+            "Extensions.loadUnpacked",
+            Some(json!({ "path": extension_dir })),
+            None,
+        )
+        .await?;
+    Ok(res.get("id").and_then(Value::as_str).map(str::to_string))
+}
+
+async fn uninstall_runtime_async(cdp: Option<&Arc<CdpPipeHandle>>, runtime_id: &str) {
+    let Some(handle) = cdp else {
+        return;
+    };
+    if handle.is_closed() {
+        return;
+    }
+    let _ = handle
+        .send(
+            "Extensions.uninstall",
+            Some(json!({ "id": runtime_id })),
+            None,
+        )
+        .await;
+}
+
+async fn snapshot_extension_targets_async(cdp: &CdpPipeHandle) -> HashSet<String> {
+    let Ok(res) = cdp.send("Target.getTargets", None, None).await else {
+        return HashSet::new();
+    };
+    collect_extension_target_ids(&res)
+}
+
+fn snapshot_extension_targets_blocking(cdp: &CdpPipeHandle) -> HashSet<String> {
+    let Ok(res) = cdp.send_blocking("Target.getTargets", None, Duration::from_secs(3)) else {
+        return HashSet::new();
+    };
+    collect_extension_target_ids(&res)
+}
+
+fn collect_extension_target_ids(targets_res: &Value) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    let Some(infos) = targets_res.get("targetInfos").and_then(Value::as_array) else {
+        return ids;
+    };
+    for info in infos {
+        let is_page = info.get("type").and_then(Value::as_str) == Some("page");
+        let is_ext_url = info
+            .get("url")
+            .and_then(Value::as_str)
+            .map(|u| u.starts_with("chrome-extension://"))
+            .unwrap_or(false);
+        if is_page && is_ext_url {
+            if let Some(tid) = info.get("targetId").and_then(Value::as_str) {
+                ids.insert(tid.to_string());
+            }
+        }
+    }
+    ids
+}
+
+async fn sweep_new_extension_tabs_async(
+    cdp: &CdpPipeHandle,
+    pre_existing: &HashSet<String>,
+    runtime_id: Option<&str>,
+) {
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    if cdp.is_closed() {
+        return;
+    }
+    let Ok(res) = cdp.send("Target.getTargets", None, None).await else {
+        return;
+    };
+    let Some(infos) = res.get("targetInfos").and_then(Value::as_array) else {
+        return;
+    };
+    let expected_prefix = runtime_id.map(|rid| format!("chrome-extension://{rid}/"));
+    for info in infos {
+        if info.get("type").and_then(Value::as_str) != Some("page") {
+            continue;
+        }
+        let Some(tid) = info.get("targetId").and_then(Value::as_str) else {
+            continue;
+        };
+        if pre_existing.contains(tid) {
+            continue;
+        }
+        let url = info.get("url").and_then(Value::as_str).unwrap_or("");
+        let matches = match expected_prefix.as_deref() {
+            Some(prefix) => url.starts_with(prefix),
+            None => url.starts_with("chrome-extension://"),
+        };
+        if matches {
+            let _ = cdp
+                .send("Target.closeTarget", Some(json!({ "targetId": tid })), None)
+                .await;
+        }
+    }
+}
+
+fn sweep_new_extension_tabs_blocking(cdp: &CdpPipeHandle, pre_existing: &HashSet<String>) {
+    let Ok(res) = cdp.send_blocking("Target.getTargets", None, Duration::from_secs(3)) else {
+        return;
+    };
+    let Some(infos) = res.get("targetInfos").and_then(Value::as_array) else {
+        return;
+    };
+    for info in infos {
+        if info.get("type").and_then(Value::as_str) != Some("page") {
+            continue;
+        }
+        let Some(tid) = info.get("targetId").and_then(Value::as_str) else {
+            continue;
+        };
+        if pre_existing.contains(tid) {
+            continue;
+        }
+        let url = info.get("url").and_then(Value::as_str).unwrap_or("");
+        if url.starts_with("chrome-extension://") {
+            let _ = cdp.send_blocking(
+                "Target.closeTarget",
+                Some(json!({ "targetId": tid })),
+                Duration::from_secs(3),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::tempdir;
+    use zip::ZipWriter;
+    use zip::write::SimpleFileOptions;
+
+    // 1x1 transparent PNG
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    fn build_zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = ZipWriter::new(&mut cursor);
+            let options = SimpleFileOptions::default();
+            for (name, data) in entries {
+                writer.start_file(name, options).unwrap();
+                writer.write_all(data).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn extract_extension_id_handles_urls_and_raw_ids() {
+        let ublock = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
+        assert_eq!(extract_extension_id(ublock).as_deref(), Some(ublock));
+        assert_eq!(
+            extract_extension_id(
+                "https://chromewebstore.google.com/detail/ublock-origin/cjpalhdlnbpafiamejdnhcphjbkeiagm?hl=en"
+            )
+            .as_deref(),
+            Some(ublock)
+        );
+        assert_eq!(
+            extract_extension_id(
+                "https://chrome.google.com/webstore/detail/foo/cjpalhdlnbpafiamejdnhcphjbkeiagm"
+            )
+            .as_deref(),
+            Some(ublock)
+        );
+        assert_eq!(extract_extension_id("not-an-id"), None);
+        assert_eq!(extract_extension_id("zzz_0123456789_not_a_to_p_32chars"), None);
+    }
+
+    #[test]
+    fn derive_extension_id_matches_key_and_path_deterministically() {
+        let dir = Path::new("/tmp/sample-ext");
+        let manifest_with_key = json!({
+            "manifest_version": 3,
+            "name": "Keyed",
+            "key": base64::engine::general_purpose::STANDARD.encode(b"cabinet-test-public-key")
+        });
+        let id1 = derive_extension_id(dir, &manifest_with_key);
+        let id2 = derive_extension_id(Path::new("/tmp/other-dir"), &manifest_with_key);
+        assert_eq!(id1.len(), 32);
+        assert!(id1.bytes().all(|b| (b'a'..=b'p').contains(&b)));
+        assert_eq!(id1, id2, "key-based ID must be independent of directory path");
+
+        let unkeyed = json!({ "manifest_version": 3, "name": "Unkeyed" });
+        let path_id_a = derive_extension_id(Path::new("/tmp/ext-a"), &unkeyed);
+        let path_id_b = derive_extension_id(Path::new("/tmp/ext-b"), &unkeyed);
+        assert_ne!(path_id_a, path_id_b);
+        assert!(path_id_a.bytes().all(|b| (b'a'..=b'p').contains(&b)));
+    }
+
+    #[test]
+    fn resolve_i18n_and_icon_data_url_enforce_bounds_and_locales() {
+        let tmp = tempdir().unwrap();
+        let ext_dir = tmp.path().join("ext");
+        fs::create_dir_all(ext_dir.join("_locales/en")).unwrap();
+        fs::create_dir_all(ext_dir.join("icons")).unwrap();
+        fs::write(
+            ext_dir.join("_locales/en/messages.json"),
+            r#"{"appName": {"message": "Localized Name"}}"#,
+        )
+        .unwrap();
+        fs::write(ext_dir.join("icons/icon.png"), TINY_PNG).unwrap();
+        let outside_secret = tmp.path().join("secret.png");
+        fs::write(&outside_secret, TINY_PNG).unwrap();
+
+        let manifest = json!({
+            "manifest_version": 3,
+            "default_locale": "fr",
+            "name": "__MSG_appname__",
+            "icons": { "48": "icons/icon.png" }
+        });
+        // Case-insensitive lookup + fallback from missing fr locale to en
+        assert_eq!(
+            resolve_i18n_message(&ext_dir, &manifest, "__MSG_appname__"),
+            "Localized Name"
+        );
+        assert_eq!(
+            resolve_i18n_message(&ext_dir, &manifest, "__MSG_missingKey__"),
+            "__MSG_missingKey__"
+        );
+        let icon = icon_data_url_for(&ext_dir, &manifest).unwrap();
+        assert!(icon.starts_with("data:image/png;base64,"));
+
+        let traversal_manifest = json!({
+            "icons": { "128": "../secret.png" }
+        });
+        assert_eq!(icon_data_url_for(&ext_dir, &traversal_manifest), None);
+    }
+
+    #[test]
+    fn unpack_crx3_and_raw_zip_and_reject_zip_slip() {
+        let tmp = tempdir().unwrap();
+        let zip_bytes = build_zip_bytes(&[
+            ("manifest.json", br#"{"manifest_version":3,"name":"ZipExt","version":"1.0"}"#),
+            ("bg/worker.js", b"console.log('ok');"),
+        ]);
+
+        // Raw ZIP unpack
+        let raw_out = tmp.path().join("raw");
+        unpack_crx_or_zip_to_dir(&zip_bytes, &raw_out).unwrap();
+        assert!(raw_out.join("manifest.json").is_file());
+        assert!(raw_out.join("bg/worker.js").is_file());
+
+        // CRX3 header + ZIP unpack
+        let mut crx3 = Vec::new();
+        crx3.extend_from_slice(b"Cr24");
+        crx3.extend_from_slice(&3u32.to_le_bytes());
+        crx3.extend_from_slice(&4u32.to_le_bytes());
+        crx3.extend_from_slice(&[1, 2, 3, 4]);
+        crx3.extend_from_slice(&zip_bytes);
+        let crx_out = tmp.path().join("crx3");
+        unpack_crx_or_zip_to_dir(&crx3, &crx_out).unwrap();
+        assert!(crx_out.join("manifest.json").is_file());
+
+        // Zip-slip traversal must fail
+        let evil_zip = build_zip_bytes(&[("../evil.txt", b"pwned")]);
+        let evil_out = tmp.path().join("evil");
+        let err = unpack_crx_or_zip_to_dir(&evil_zip, &evil_out).unwrap_err();
+        assert!(matches!(err, CoreError::PathTraversal(_)));
+        assert!(!tmp.path().join("evil.txt").exists());
+
+        // Corrupt bytes must fail
+        let bad = unpack_crx_or_zip_to_dir(b"not-a-crx", &tmp.path().join("bad"));
+        assert!(bad.is_err());
+    }
+
+    #[tokio::test]
+    async fn extension_manager_unpacked_lifecycle_persists_and_preserves_source() {
+        let tmp = tempdir().unwrap();
+        let browser_dir = tmp.path().join("browser");
+        let ext_dir = tmp.path().join("my-unpacked-ext");
+        fs::create_dir_all(ext_dir.join("_locales/en")).unwrap();
+        fs::write(
+            ext_dir.join("_locales/en/messages.json"),
+            r#"{"extTitle":{"message":"Cabinet Clip"}}"#,
+        )
+        .unwrap();
+        fs::write(ext_dir.join("icon.png"), TINY_PNG).unwrap();
+        fs::write(
+            ext_dir.join("manifest.json"),
+            json!({
+                "manifest_version": 3,
+                "name": "__MSG_extTitle__",
+                "version": "1.0.0",
+                "description": "Test description",
+                "icons": { "128": "icon.png" },
+                "action": { "default_popup": "popup.html" },
+                "options_ui": { "page": "options.html" },
+                "content_scripts": [{ "matches": ["https://*.example.com/*"], "js": ["cs.js"] }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mgr = ExtensionManager::new(browser_dir.clone());
+        assert!(mgr.list().is_empty());
+
+        let rec = mgr
+            .install_unpacked(&ext_dir.to_string_lossy(), None)
+            .await
+            .unwrap();
+        assert_eq!(rec.name, "Cabinet Clip");
+        assert_eq!(rec.version, "1.0.0");
+        assert_eq!(rec.unpacked, Some(true));
+        assert!(rec.enabled);
+        assert!(!rec.pinned);
+        assert!(rec.icon_data_url.as_deref().unwrap().starts_with("data:image/png;base64,"));
+        assert_eq!(rec.popup_html.as_deref(), Some("popup.html"));
+        assert_eq!(rec.options_page.as_deref(), Some("options.html"));
+        assert_eq!(rec.content_script_matches, vec!["https://*.example.com/*"]);
+
+        let pinned = mgr.set_pinned(&rec.id, true).unwrap();
+        assert!(pinned.pinned);
+
+        let disabled = mgr.disable(&rec.id, None).await.unwrap();
+        assert!(!disabled.enabled);
+
+        let enabled = mgr.enable(&rec.id, None).await.unwrap();
+        assert!(enabled.enabled);
+
+        // Update manifest version + add key to test reload metadata & ID update
+        let new_key = base64::engine::general_purpose::STANDARD.encode(b"new-key-bytes");
+        fs::write(
+            ext_dir.join("manifest.json"),
+            json!({
+                "manifest_version": 3,
+                "name": "__MSG_extTitle__",
+                "version": "2.0.0",
+                "key": new_key
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let reloaded = mgr.reload(&rec.id, None).await.unwrap();
+        assert_eq!(reloaded.version, "2.0.0");
+        assert_ne!(reloaded.id, rec.id);
+        assert!(reloaded.pinned);
+
+        // Fresh ExtensionManager reads extensions.json back from disk
+        let mgr_restarted = ExtensionManager::new(browser_dir);
+        let persisted = mgr_restarted.list();
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(persisted[0].id, reloaded.id);
+        assert_eq!(persisted[0].version, "2.0.0");
+
+        // Uninstall must drop registration without deleting user's unpacked folder
+        mgr_restarted.uninstall(&reloaded.id, None).await.unwrap();
+        assert!(mgr_restarted.list().is_empty());
+        assert!(ext_dir.join("manifest.json").is_file());
+    }
+}

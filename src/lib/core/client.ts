@@ -9,6 +9,8 @@ import type {
   AuthVerifyRequest,
   AuthVerifyResponse,
   AutomationRunInfo,
+  BrowserExtensionResponse,
+  BrowserExtensionsResponse,
   BrowserOkResponse,
   BrowserTabResponse,
   BrowserTabsResponse,
@@ -706,6 +708,65 @@ export class CabinetCoreClient {
   extractBrowserTab(id: string): Promise<ExtractedTabContent> {
     return this.request<ExtractedTabContent>(
       `/v1/browser/tabs/${encodeURIComponent(id)}/extract`,
+    );
+  }
+
+  listBrowserExtensions(): Promise<BrowserExtensionsResponse> {
+    return this.request<BrowserExtensionsResponse>("/v1/browser/extensions");
+  }
+
+  installBrowserExtension(idOrUrl: string): Promise<BrowserExtensionResponse> {
+    return this.request<BrowserExtensionResponse>("/v1/browser/extensions", {
+      method: "POST",
+      body: JSON.stringify({ idOrUrl }),
+    });
+  }
+
+  loadUnpackedBrowserExtension(path: string): Promise<BrowserExtensionResponse> {
+    return this.request<BrowserExtensionResponse>(
+      "/v1/browser/extensions/unpacked",
+      {
+        method: "POST",
+        body: JSON.stringify({ path }),
+      },
+    );
+  }
+
+  uninstallBrowserExtension(id: string): Promise<BrowserOkResponse> {
+    return this.request<BrowserOkResponse>(
+      `/v1/browser/extensions/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  enableBrowserExtension(id: string): Promise<BrowserExtensionResponse> {
+    return this.request<BrowserExtensionResponse>(
+      `/v1/browser/extensions/${encodeURIComponent(id)}/enable`,
+      { method: "POST" },
+    );
+  }
+
+  disableBrowserExtension(id: string): Promise<BrowserExtensionResponse> {
+    return this.request<BrowserExtensionResponse>(
+      `/v1/browser/extensions/${encodeURIComponent(id)}/disable`,
+      { method: "POST" },
+    );
+  }
+
+  reloadBrowserExtension(id: string): Promise<BrowserExtensionResponse> {
+    return this.request<BrowserExtensionResponse>(
+      `/v1/browser/extensions/${encodeURIComponent(id)}/reload`,
+      { method: "POST" },
+    );
+  }
+
+  pinBrowserExtension(
+    id: string,
+    pinned: boolean,
+  ): Promise<BrowserExtensionResponse> {
+    return this.request<BrowserExtensionResponse>(
+      `/v1/browser/extensions/${encodeURIComponent(id)}/${pinned ? "pin" : "unpin"}`,
+      { method: "POST" },
     );
   }
 

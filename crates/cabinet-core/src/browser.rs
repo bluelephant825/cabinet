@@ -815,7 +815,7 @@ impl PendingReply {
 
 /// Thread-safe CDP pipe handle communicating with `cabinet-chromium` over
 /// parent ends of `--remote-debugging-pipe` (child FD 3 write / FD 4 read).
-struct CdpPipeHandle {
+pub struct CdpPipeHandle {
     next_id: Arc<AtomicU64>,
     writer: Arc<Mutex<File>>,
     pending: Arc<Mutex<HashMap<u64, PendingReply>>>,
@@ -1249,7 +1249,7 @@ impl CdpPipeHandle {
         Ok(())
     }
 
-    async fn send(
+    pub(crate) async fn send(
         &self,
         method: &str,
         params: Option<Value>,
@@ -1290,7 +1290,7 @@ impl CdpPipeHandle {
         }
     }
 
-    fn send_blocking(
+    pub(crate) fn send_blocking(
         &self,
         method: &str,
         params: Option<Value>,
@@ -1329,7 +1329,7 @@ impl CdpPipeHandle {
         }
     }
 
-    fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Relaxed)
     }
 
@@ -1623,6 +1623,7 @@ struct ChromiumHostInner {
     cdp: Option<Arc<CdpPipeHandle>>,
     on_browser_event: Option<BrowserEventCallback>,
     history_db: Option<CabinetDb>,
+    extensions: Option<crate::extensions::ExtensionManager>,
     reader_style_script: Option<String>,
 }
 
@@ -1663,6 +1664,7 @@ impl ChromiumHostManager {
                 cdp: None,
                 on_browser_event: None,
                 history_db: None,
+                extensions: None,
                 reader_style_script: None,
             })),
         }
@@ -1674,6 +1676,19 @@ impl ChromiumHostManager {
 
     pub fn set_history_db(&self, db: CabinetDb) {
         self.inner.lock().unwrap().history_db = Some(db);
+    }
+
+    pub fn set_extensions(&self, extensions: crate::extensions::ExtensionManager) {
+        self.inner.lock().unwrap().extensions = Some(extensions);
+    }
+
+    pub fn cdp_handle_if_running(&self) -> Option<Arc<CdpPipeHandle>> {
+        self.inner
+            .lock()
+            .unwrap()
+            .cdp
+            .clone()
+            .filter(|h| !h.is_closed())
     }
 
     fn emit_browser_event(&self, event_type: &str) {
@@ -2244,6 +2259,8 @@ impl ChromiumHostManager {
             .unwrap_or_else(|_| Stdio::null());
 
         let on_event = guard.on_browser_event.clone();
+        let on_event_ext = guard.on_browser_event.clone();
+        let extensions = guard.extensions.clone();
         let history_db = guard.history_db.clone();
         let reader_style_script = guard.reader_style_script.clone();
         let (child, cdp_handle) = spawn_chromium_with_cdp_pipes(
@@ -2259,6 +2276,29 @@ impl ChromiumHostManager {
         guard.child = Some(child);
         if let Some(ref cdp) = cdp_handle {
             spawn_window_bounds_tracker(Arc::clone(cdp), state_path, saved_bounds);
+            if let Some(ext_mgr) = extensions {
+                let cdp_ext = Arc::clone(cdp);
+                std::thread::spawn(move || {
+                    for _ in 0..50 {
+                        if cdp_ext.is_closed() {
+                            return;
+                        }
+                        if cdp_ext
+                            .send_blocking("Browser.getVersion", None, Duration::from_secs(2))
+                            .is_ok()
+                        {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                    let loaded = ext_mgr.apply_all_blocking(&cdp_ext);
+                    if loaded > 0 {
+                        if let Some(cb) = on_event_ext {
+                            cb("browser:extension");
+                        }
+                    }
+                });
+            }
         }
         guard.cdp = cdp_handle;
 
