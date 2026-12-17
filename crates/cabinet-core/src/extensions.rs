@@ -968,7 +968,7 @@ impl ExtensionManager {
 
     /// Re-load every enabled extension right after Chromium starts (CDP
     /// `Extensions.loadUnpacked` registrations do not persist across browser exits).
-    /// Also closes onboarding `chrome-extension://` tabs opened on install.
+    /// Also closes onboarding `chrome-extension://` and extension-welcome tabs opened on install.
     pub fn apply_all_blocking(&self, cdp: &CdpPipeHandle) -> usize {
         if cdp.is_closed() {
             return 0;
@@ -979,7 +979,7 @@ impl ExtensionManager {
             return 0;
         }
 
-        let pre_targets = snapshot_extension_targets_blocking(cdp);
+        let pre_targets = snapshot_page_targets_blocking(cdp);
         let mut loaded_count = 0usize;
 
         for rec in &mut records {
@@ -1021,6 +1021,10 @@ impl ExtensionManager {
         if loaded_count > 0 && !cdp.is_closed() {
             std::thread::sleep(Duration::from_millis(750));
             sweep_new_extension_tabs_blocking(cdp, &pre_targets);
+            if !cdp.is_closed() {
+                std::thread::sleep(Duration::from_millis(1750));
+                sweep_new_extension_tabs_blocking(cdp, &pre_targets);
+            }
         }
 
         loaded_count
@@ -1081,11 +1085,59 @@ async fn snapshot_extension_targets_async(cdp: &CdpPipeHandle) -> HashSet<String
     collect_extension_target_ids(&res)
 }
 
-fn snapshot_extension_targets_blocking(cdp: &CdpPipeHandle) -> HashSet<String> {
+fn snapshot_page_targets_blocking(cdp: &CdpPipeHandle) -> HashSet<String> {
     let Ok(res) = cdp.send_blocking("Target.getTargets", None, Duration::from_secs(3)) else {
         return HashSet::new();
     };
-    collect_extension_target_ids(&res)
+    let mut ids = HashSet::new();
+    let Some(infos) = res.get("targetInfos").and_then(Value::as_array) else {
+        return ids;
+    };
+    for info in infos {
+        if info.get("type").and_then(Value::as_str) == Some("page") {
+            if let Some(tid) = info.get("targetId").and_then(Value::as_str) {
+                ids.insert(tid.to_string());
+            }
+        }
+    }
+    ids
+}
+
+/// Returns true for `chrome-extension://` tabs and well-known HTTP(S) onboarding
+/// URLs opened by extensions on startup (when `onInstalled("install")` fires).
+pub fn is_extension_onboarding_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.starts_with("chrome-extension://") {
+        return true;
+    }
+    let rest = if let Some(r) = trimmed.strip_prefix("https://") {
+        r
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        r
+    } else {
+        return false;
+    };
+    let Some(slash_idx) = rest.find('/') else {
+        return false;
+    };
+    let path_and_query = &rest[slash_idx..];
+    let path = path_and_query
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    const ONBOARDING_PATH_SEGMENTS: &[&str] = &[
+        "/extension-installed",
+        "/extension_installed",
+        "/installed",
+        "/welcome",
+        "/onboarding",
+        "/thank-you",
+        "/thanks",
+    ];
+    ONBOARDING_PATH_SEGMENTS
+        .iter()
+        .any(|needle| path.contains(needle))
 }
 
 fn collect_extension_target_ids(targets_res: &Value) -> HashSet<String> {
@@ -1155,7 +1207,14 @@ fn sweep_new_extension_tabs_blocking(cdp: &CdpPipeHandle, pre_existing: &HashSet
     let Some(infos) = res.get("targetInfos").and_then(Value::as_array) else {
         return;
     };
+    let mut remaining_pages = infos
+        .iter()
+        .filter(|info| info.get("type").and_then(Value::as_str) == Some("page"))
+        .count();
     for info in infos {
+        if remaining_pages <= 1 {
+            break;
+        }
         if info.get("type").and_then(Value::as_str) != Some("page") {
             continue;
         }
@@ -1166,12 +1225,17 @@ fn sweep_new_extension_tabs_blocking(cdp: &CdpPipeHandle, pre_existing: &HashSet
             continue;
         }
         let url = info.get("url").and_then(Value::as_str).unwrap_or("");
-        if url.starts_with("chrome-extension://") {
-            let _ = cdp.send_blocking(
-                "Target.closeTarget",
-                Some(json!({ "targetId": tid })),
-                Duration::from_secs(3),
-            );
+        if is_extension_onboarding_url(url) {
+            if cdp
+                .send_blocking(
+                    "Target.closeTarget",
+                    Some(json!({ "targetId": tid })),
+                    Duration::from_secs(3),
+                )
+                .is_ok()
+            {
+                remaining_pages = remaining_pages.saturating_sub(1);
+            }
         }
     }
 }
@@ -1409,5 +1473,17 @@ mod tests {
         mgr_restarted.uninstall(&reloaded.id, None).await.unwrap();
         assert!(mgr_restarted.list().is_empty());
         assert!(ext_dir.join("manifest.json").is_file());
+    }
+
+    #[test]
+    fn identifies_extension_onboarding_urls() {
+        assert!(is_extension_onboarding_url("chrome-extension://abcdefgh/welcome.html"));
+        assert!(is_extension_onboarding_url("https://www.wikiwand.com/extension-installed"));
+        assert!(is_extension_onboarding_url("https://example.com/Welcome?src=crx#top"));
+        assert!(is_extension_onboarding_url("http://localhost:8080/onboarding/step1"));
+        assert!(is_extension_onboarding_url("https://example.org/thank-you"));
+        assert!(!is_extension_onboarding_url("https://github.com/org/repo"));
+        assert!(!is_extension_onboarding_url("about:blank"));
+        assert!(!is_extension_onboarding_url("http://127.0.0.1:52658/#/tasks"));
     }
 }

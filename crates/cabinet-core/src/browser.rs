@@ -1381,6 +1381,16 @@ impl CdpPipeHandle {
         params: Option<Value>,
         timeout: Duration,
     ) -> CoreResult<Value> {
+        self.send_blocking_session(method, params, None, timeout)
+    }
+
+    pub(crate) fn send_blocking_session(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        session_id: Option<&str>,
+        timeout: Duration,
+    ) -> CoreResult<Value> {
         if self.closed.load(Ordering::Relaxed) {
             return Err(CoreError::Internal("CDP pipe closed".into()));
         }
@@ -1388,6 +1398,9 @@ impl CdpPipeHandle {
         let mut msg = json!({ "id": id, "method": method });
         if let Some(p) = params {
             msg["params"] = p;
+        }
+        if let Some(sid) = session_id {
+            msg["sessionId"] = Value::String(sid.to_string());
         }
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         self.pending
@@ -1778,13 +1791,7 @@ impl ChromiumHostManager {
 
     pub fn default_ui_origin(&self) -> Option<String> {
         let raw = self.inner.lock().unwrap().default_ui_url.clone()?;
-        let trimmed = raw.trim();
-        let (scheme, rest) = trimmed.split_once("://")?;
-        let authority = rest.split(['/', '?', '#']).next()?.trim();
-        if scheme.is_empty() || authority.is_empty() {
-            return None;
-        }
-        Some(format!("{scheme}://{authority}"))
+        origin_from_url(&raw)
     }
 
     fn emit_browser_event(&self, event_type: &str) {
@@ -2354,6 +2361,7 @@ impl ChromiumHostManager {
             .map(Stdio::from)
             .unwrap_or_else(|_| Stdio::null());
 
+        let expected_origin = ui_url.and_then(origin_from_url);
         let on_event = guard.on_browser_event.clone();
         let on_event_ext = guard.on_browser_event.clone();
         let extensions = guard.extensions.clone();
@@ -2372,29 +2380,15 @@ impl ChromiumHostManager {
         guard.child = Some(child);
         if let Some(ref cdp) = cdp_handle {
             spawn_window_bounds_tracker(Arc::clone(cdp), state_path, saved_bounds);
-            if let Some(ext_mgr) = extensions {
-                let cdp_ext = Arc::clone(cdp);
-                std::thread::spawn(move || {
-                    for _ in 0..50 {
-                        if cdp_ext.is_closed() {
-                            return;
-                        }
-                        if cdp_ext
-                            .send_blocking("Browser.getVersion", None, Duration::from_secs(2))
-                            .is_ok()
-                        {
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(200));
-                    }
-                    let loaded = ext_mgr.apply_all_blocking(&cdp_ext);
-                    if loaded > 0 {
-                        if let Some(cb) = on_event_ext {
-                            cb("browser:extension");
-                        }
-                    }
-                });
-            }
+            let cdp_startup = Arc::clone(cdp);
+            std::thread::spawn(move || {
+                run_post_launch_startup_blocking(
+                    &cdp_startup,
+                    expected_origin.as_deref(),
+                    extensions.as_ref(),
+                    on_event_ext.as_ref(),
+                );
+            });
         }
         guard.cdp = cdp_handle;
 
@@ -2423,6 +2417,277 @@ impl ChromiumHostManager {
             profile_dir: guard.profile_dir.to_string_lossy().into_owned(),
             host_mode: guard.host_mode,
         })
+    }
+}
+
+fn origin_from_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let (scheme, rest) = trimmed.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?.trim();
+    if scheme.is_empty() || authority.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}://{authority}"))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HostShellProbe {
+    target_id: String,
+    url: String,
+    ready_state: String,
+    has_host: bool,
+    root_children: usize,
+    body_text_len: usize,
+    body_text_sample: String,
+}
+
+fn is_host_shell_probe_ready(probe: &HostShellProbe) -> bool {
+    probe.ready_state == "complete"
+        && probe.has_host
+        && probe.root_children > 0
+        && probe.body_text_len > 0
+        && probe.body_text_sample.trim() != "Loading Cabinet…"
+}
+
+fn find_browser_ui_target_blocking(
+    cdp: &CdpPipeHandle,
+    expected_origin: Option<&str>,
+    timeout: Duration,
+) -> Option<(String, String)> {
+    let res = cdp
+        .send_blocking_session("Target.getTargets", None, None, timeout)
+        .ok()?;
+    let infos = res.get("targetInfos")?.as_array()?;
+    let mut fallback: Option<(String, String)> = None;
+    for info in infos {
+        if info.get("type").and_then(Value::as_str) != Some("browser_ui") {
+            continue;
+        }
+        let Some(tid) = info.get("targetId").and_then(Value::as_str) else {
+            continue;
+        };
+        let url = info.get("url").and_then(Value::as_str).unwrap_or("");
+        if let Some(origin) = expected_origin {
+            if url.starts_with(origin) {
+                return Some((tid.to_string(), url.to_string()));
+            }
+        }
+        if fallback.is_none() {
+            fallback = Some((tid.to_string(), url.to_string()));
+        }
+    }
+    fallback
+}
+
+fn probe_host_shell_blocking(
+    cdp: &CdpPipeHandle,
+    target_id: &str,
+    url: &str,
+    timeout: Duration,
+) -> Option<HostShellProbe> {
+    let attach = cdp
+        .send_blocking_session(
+            "Target.attachToTarget",
+            Some(json!({ "targetId": target_id, "flatten": true })),
+            None,
+            timeout,
+        )
+        .ok()?;
+    let sid = attach.get("sessionId").and_then(Value::as_str)?.to_string();
+
+    let eval_res = cdp.send_blocking_session(
+        "Runtime.evaluate",
+        Some(json!({
+            "expression": r#"(() => {
+                const root = document.getElementById("root");
+                const text = (document.body?.innerText || "").trim();
+                return {
+                    readyState: document.readyState || "",
+                    hasHost: Boolean(window.cabinetHost),
+                    rootChildren: root ? root.children.length : 0,
+                    bodyTextLen: text.length,
+                    bodyTextSample: text.slice(0, 64),
+                };
+            })()"#,
+            "returnByValue": true,
+        })),
+        Some(&sid),
+        timeout,
+    );
+
+    let _ = cdp.send_blocking_session(
+        "Target.detachFromTarget",
+        Some(json!({ "sessionId": sid })),
+        None,
+        Duration::from_secs(1),
+    );
+
+    let val = eval_res.ok()?.get("result")?.get("value")?.clone();
+    Some(HostShellProbe {
+        target_id: target_id.to_string(),
+        url: url.to_string(),
+        ready_state: val
+            .get("readyState")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        has_host: val.get("hasHost").and_then(Value::as_bool).unwrap_or(false),
+        root_children: val
+            .get("rootChildren")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize,
+        body_text_len: val
+            .get("bodyTextLen")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize,
+        body_text_sample: val
+            .get("bodyTextSample")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+    })
+}
+
+fn reload_host_shell_blocking(cdp: &CdpPipeHandle, target_id: &str, timeout: Duration) -> bool {
+    let Ok(attach) = cdp.send_blocking_session(
+        "Target.attachToTarget",
+        Some(json!({ "targetId": target_id, "flatten": true })),
+        None,
+        timeout,
+    ) else {
+        return false;
+    };
+    let Some(sid) = attach.get("sessionId").and_then(Value::as_str) else {
+        return false;
+    };
+    let reloaded = cdp
+        .send_blocking_session(
+            "Page.reload",
+            Some(json!({ "ignoreCache": true })),
+            Some(sid),
+            timeout,
+        )
+        .is_ok();
+    let _ = cdp.send_blocking_session(
+        "Target.detachFromTarget",
+        Some(json!({ "sessionId": sid })),
+        None,
+        Duration::from_secs(1),
+    );
+    reloaded
+}
+
+fn run_post_launch_startup_blocking(
+    cdp: &CdpPipeHandle,
+    expected_origin: Option<&str>,
+    extensions: Option<&crate::extensions::ExtensionManager>,
+    on_event_ext: Option<&BrowserEventCallback>,
+) {
+    for _ in 0..50 {
+        if cdp.is_closed() {
+            return;
+        }
+        if cdp
+            .send_blocking("Browser.getVersion", None, Duration::from_secs(2))
+            .is_ok()
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    if expected_origin.is_some() {
+        let start = std::time::Instant::now();
+        let mut first_reload_done = false;
+        let mut second_reload_done = false;
+        loop {
+            if cdp.is_closed() {
+                return;
+            }
+            if let Some((tid, url)) =
+                find_browser_ui_target_blocking(cdp, expected_origin, Duration::from_secs(2))
+            {
+                if let Some(probe) =
+                    probe_host_shell_blocking(cdp, &tid, &url, Duration::from_secs(2))
+                {
+                    if is_host_shell_probe_ready(&probe) {
+                        break;
+                    }
+                    let elapsed = start.elapsed();
+                    if !first_reload_done && elapsed >= Duration::from_secs(4) {
+                        tracing::warn!(
+                            target_id = %probe.target_id,
+                            url = %probe.url,
+                            ready_state = %probe.ready_state,
+                            has_host = probe.has_host,
+                            root_children = probe.root_children,
+                            body_text_len = probe.body_text_len,
+                            "host shell stalled during startup; forcing ignore-cache reload"
+                        );
+                        reload_host_shell_blocking(cdp, &tid, Duration::from_secs(3));
+                        first_reload_done = true;
+                    } else if first_reload_done
+                        && !second_reload_done
+                        && elapsed >= Duration::from_secs(10)
+                    {
+                        tracing::warn!(
+                            target_id = %probe.target_id,
+                            url = %probe.url,
+                            ready_state = %probe.ready_state,
+                            has_host = probe.has_host,
+                            root_children = probe.root_children,
+                            body_text_len = probe.body_text_len,
+                            "host shell still stalled after first reload; retrying reload"
+                        );
+                        reload_host_shell_blocking(cdp, &tid, Duration::from_secs(3));
+                        second_reload_done = true;
+                    }
+                }
+            }
+            let elapsed = start.elapsed();
+            if (!first_reload_done && elapsed >= Duration::from_secs(6))
+                || (first_reload_done && elapsed >= Duration::from_secs(12))
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
+    if let Some(ext_mgr) = extensions {
+        let loaded = ext_mgr.apply_all_blocking(cdp);
+        if loaded > 0 {
+            if let Some(cb) = on_event_ext {
+                cb("browser:extension");
+            }
+        }
+    }
+
+    if expected_origin.is_some() && !cdp.is_closed() {
+        std::thread::sleep(Duration::from_millis(1500));
+        if cdp.is_closed() {
+            return;
+        }
+        if let Some((tid, url)) =
+            find_browser_ui_target_blocking(cdp, expected_origin, Duration::from_secs(2))
+        {
+            if let Some(probe) =
+                probe_host_shell_blocking(cdp, &tid, &url, Duration::from_secs(2))
+            {
+                if !is_host_shell_probe_ready(&probe) {
+                    tracing::warn!(
+                        target_id = %probe.target_id,
+                        url = %probe.url,
+                        ready_state = %probe.ready_state,
+                        has_host = probe.has_host,
+                        root_children = probe.root_children,
+                        body_text_len = probe.body_text_len,
+                        "host shell became unrendered after extension load; forcing ignore-cache reload"
+                    );
+                    reload_host_shell_blocking(cdp, &tid, Duration::from_secs(3));
+                }
+            }
+        }
     }
 }
 
@@ -3456,5 +3721,45 @@ mod tests {
         assert_eq!(fallback["folders"], json!([]));
         assert_eq!(fallback["openTabs"], json!([]));
         assert!(fallback["lastActiveUrl"].is_null());
+    }
+
+    #[test]
+    fn host_shell_probe_readiness_checks_dom_host_and_suspense() {
+        let ready = HostShellProbe {
+            target_id: "shell-1".into(),
+            url: "http://127.0.0.1:52658/".into(),
+            ready_state: "complete".into(),
+            has_host: true,
+            root_children: 1,
+            body_text_len: 120,
+            body_text_sample: "Cabinet\nMY STUDY".into(),
+        };
+        assert!(is_host_shell_probe_ready(&ready));
+
+        let blank_root = HostShellProbe {
+            root_children: 0,
+            body_text_len: 0,
+            body_text_sample: String::new(),
+            ..ready.clone()
+        };
+        assert!(!is_host_shell_probe_ready(&blank_root));
+
+        let stuck_suspense = HostShellProbe {
+            body_text_sample: "Loading Cabinet…".into(),
+            ..ready.clone()
+        };
+        assert!(!is_host_shell_probe_ready(&stuck_suspense));
+
+        let missing_host = HostShellProbe {
+            has_host: false,
+            ..ready.clone()
+        };
+        assert!(!is_host_shell_probe_ready(&missing_host));
+
+        let loading_state = HostShellProbe {
+            ready_state: "interactive".into(),
+            ..ready
+        };
+        assert!(!is_host_shell_probe_ready(&loading_state));
     }
 }

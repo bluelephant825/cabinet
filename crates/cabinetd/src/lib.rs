@@ -2955,6 +2955,27 @@ async fn browser_host_launch_compat(
     Ok(Json(state.chromium.launch(req)?))
 }
 
+fn is_static_asset_request(req_path: &str) -> bool {
+    const STATIC_PREFIXES: &[&str] = &[
+        "/assets/",
+        "/monaco/",
+        "/icons/",
+        "/providers/",
+        "/agent-avatars/",
+        "/brand/",
+        "/codecogs/",
+        "/drawio/",
+        "/excalidraw-assets/",
+        "/latex-js/",
+        "/logos/",
+    ];
+    if STATIC_PREFIXES.iter().any(|p| req_path.starts_with(p)) {
+        return true;
+    }
+    let rel = req_path.trim_start_matches('/');
+    !rel.contains('/') && !rel.is_empty() && rel != "." && rel != ".." && rel.contains('.')
+}
+
 /// Optional static SPA host (`CABINET_STATIC_DIR`): serves built frontend files directly
 /// from `cabinetd` with safe path confinement and `index.html` fallback for client routes.
 async fn static_spa_fallback(State(state): State<AppState>, uri: Uri) -> Response {
@@ -2972,7 +2993,12 @@ async fn static_spa_fallback(State(state): State<AppState>, uri: Uri) -> Respons
     } else {
         match cabinet_core::path_policy::resolve_content_path(static_dir, rel) {
             Ok(p) if p.is_file() => p,
-            Ok(_) => static_dir.join("index.html"),
+            Ok(_) => {
+                if is_static_asset_request(req_path) {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
+                static_dir.join("index.html")
+            }
             Err(_) => return StatusCode::FORBIDDEN.into_response(),
         }
     };
@@ -3040,6 +3066,13 @@ mod tests {
     use tower::ServiceExt;
 
     fn test_state(token: Option<&str>) -> (TempDir, AppState) {
+        test_state_with_static_dir(token, None)
+    }
+
+    fn test_state_with_static_dir(
+        token: Option<&str>,
+        static_dir: Option<std::path::PathBuf>,
+    ) -> (TempDir, AppState) {
         let tmp = TempDir::new().unwrap();
         let data_dir = tmp.path().to_path_buf();
         let config = CoreConfig {
@@ -3050,7 +3083,7 @@ mod tests {
             host: "127.0.0.1".into(),
             port: 0,
             watch: false,
-            static_dir: None,
+            static_dir,
         };
         let db = CabinetDb::open_in_memory().unwrap();
         let search = SearchEngine::open_in_memory(data_dir.clone()).unwrap();
@@ -5220,5 +5253,100 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rel_res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn static_spa_fallback_returns_404_for_missing_assets_and_html_for_client_routes() {
+        let spa_tmp = TempDir::new().unwrap();
+        std::fs::create_dir_all(spa_tmp.path().join("assets")).unwrap();
+        std::fs::write(
+            spa_tmp.path().join("index.html"),
+            "<!doctype html><html><body>Cabinet SPA</body></html>",
+        )
+        .unwrap();
+        std::fs::write(
+            spa_tmp.path().join("assets").join("present.js"),
+            "console.log('ok');",
+        )
+        .unwrap();
+
+        let (_tmp, state) = test_state_with_static_dir(None, Some(spa_tmp.path().to_path_buf()));
+        let app = build_router(state);
+
+        let root_res = app
+            .clone()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(root_res.status(), StatusCode::OK);
+        assert_eq!(
+            root_res.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/html; charset=utf-8"
+        );
+
+        let client_route = app
+            .clone()
+            .oneshot(Request::builder().uri("/tasks").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(client_route.status(), StatusCode::OK);
+        assert_eq!(
+            client_route.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/html; charset=utf-8"
+        );
+
+        let clean_file_route = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/room/notes/data.csv")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(clean_file_route.status(), StatusCode::OK);
+        assert_eq!(
+            clean_file_route
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .unwrap(),
+            "text/html; charset=utf-8"
+        );
+
+        let present_asset = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/present.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(present_asset.status(), StatusCode::OK);
+
+        let missing_chunk = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/missing-chunk.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_chunk.status(), StatusCode::NOT_FOUND);
+
+        let missing_ext = app
+            .oneshot(
+                Request::builder()
+                    .uri("/favicon.ico")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_ext.status(), StatusCode::NOT_FOUND);
     }
 }
