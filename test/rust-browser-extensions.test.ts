@@ -286,3 +286,108 @@ test("cabinetd manages browser extensions across /api and /v1 with persistence a
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("cabinetd persists MV3 fixture with service worker, popup, commands, and side panel", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cabinet-mv3-fixture-"));
+  const dataDir = path.join(tmpRoot, "cabinet");
+  const userDataDir = path.join(tmpRoot, "user-data");
+  const homeDir = path.join(tmpRoot, "home");
+  const extDir = path.join(tmpRoot, "mv3-fixture");
+  const token = "mv3-fixture-secret";
+
+  fs.cpSync(SEED_CABINET, dataDir, { recursive: true });
+  fs.mkdirSync(userDataDir, { recursive: true });
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(extDir, { recursive: true });
+  fs.writeFileSync(path.join(extDir, "icon.png"), TINY_PNG);
+  fs.writeFileSync(
+    path.join(extDir, "background.js"),
+    `chrome.runtime.onInstalled.addListener(() => {
+  chrome.storage.local.set({ installedCount: 1 });
+  chrome.tabs.create({ url: chrome.runtime.getURL("onboarding.html") });
+});
+chrome.commands.onCommand.addListener((cmd) => {
+  chrome.storage.local.set({ lastCommand: cmd });
+});
+`,
+  );
+  fs.writeFileSync(path.join(extDir, "popup.html"), "<!doctype html><title>Popup</title><h1>MV3 Popup</h1>");
+  fs.writeFileSync(path.join(extDir, "sidepanel.html"), "<!doctype html><title>SidePanel</title><h1>MV3 Panel</h1>");
+  fs.writeFileSync(path.join(extDir, "onboarding.html"), "<!doctype html><title>Onboarding</title><h1>Installed</h1>");
+  const writeManifest = (version: string) =>
+    fs.writeFileSync(
+      path.join(extDir, "manifest.json"),
+      JSON.stringify(
+        {
+          manifest_version: 3,
+          name: "Cabinet Deterministic MV3 Fixture",
+          version,
+          description: "Deterministic MV3 test fixture",
+          icons: { "128": "icon.png" },
+          permissions: ["storage", "tabs", "sidePanel"],
+          background: { service_worker: "background.js" },
+          action: { default_popup: "popup.html", default_title: "MV3 Fixture" },
+          side_panel: { default_path: "sidepanel.html" },
+          commands: {
+            "cabinet-fixture-ping": {
+              suggested_key: { default: "Ctrl+Shift+Y" },
+              description: "Ping fixture service worker",
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+  writeManifest("1.0.0");
+
+  let proc: ChildProcess | null = null;
+  try {
+    const first = await startIsolatedDaemon({ dataDir, userDataDir, homeDir, token });
+    proc = first.proc;
+    const client = new CabinetCoreClient({ baseUrl: first.baseUrl, token });
+
+    const loaded = (await client.loadUnpackedBrowserExtension(extDir)).extension;
+    assert.equal(loaded.name, "Cabinet Deterministic MV3 Fixture");
+    assert.equal(loaded.version, "1.0.0");
+    assert.equal(loaded.popupHtml, "popup.html");
+    assert.equal(loaded.unpacked, true);
+    assert.equal(loaded.enabled, true);
+
+    await client.pinBrowserExtension(loaded.id, true);
+    await client.disableBrowserExtension(loaded.id);
+    const afterDisable = (await client.listBrowserExtensions()).extensions[0];
+    assert.equal(afterDisable.enabled, false);
+    assert.equal(afterDisable.pinned, true);
+
+    await client.enableBrowserExtension(loaded.id);
+    writeManifest("1.2.0");
+    const reloaded = (await client.reloadBrowserExtension(loaded.id)).extension;
+    assert.equal(reloaded.version, "1.2.0");
+    assert.equal(reloaded.enabled, true);
+    assert.equal(reloaded.pinned, true);
+
+    // Full daemon restart preserves enabled, pinned, and reloaded version
+    await stopChild(proc);
+    proc = null;
+    const second = await startIsolatedDaemon({ dataDir, userDataDir, homeDir, token });
+    proc = second.proc;
+    const client2 = new CabinetCoreClient({ baseUrl: second.baseUrl, token });
+    const persisted = (await client2.listBrowserExtensions()).extensions;
+    assert.equal(persisted.length, 1);
+    assert.equal(persisted[0].id, loaded.id);
+    assert.equal(persisted[0].version, "1.2.0");
+    assert.equal(persisted[0].pinned, true);
+    assert.equal(persisted[0].enabled, true);
+
+    // Uninstall removes registration without deleting user's unpacked source directory
+    await client2.uninstallBrowserExtension(loaded.id);
+    assert.deepEqual((await client2.listBrowserExtensions()).extensions, []);
+    assert.ok(fs.existsSync(path.join(extDir, "manifest.json")));
+    assert.ok(fs.existsSync(path.join(extDir, "background.js")));
+    assert.ok(fs.existsSync(path.join(extDir, "sidepanel.html")));
+  } finally {
+    await stopChild(proc);
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

@@ -637,9 +637,9 @@ impl ExtensionManager {
         }
 
         let runtime_id = if let Some(handle) = cdp {
-            let pre_targets = snapshot_extension_targets_async(handle).await;
+            let pre_targets = snapshot_page_targets_async(handle).await;
             let loaded_id = load_unpacked_async(handle, &out_dir_str).await?;
-            sweep_new_extension_tabs_async(handle, &pre_targets, loaded_id.as_deref()).await;
+            sweep_new_extension_tabs_async(handle, &pre_targets, loaded_id.as_deref(), None).await;
             loaded_id
         } else {
             None
@@ -712,7 +712,7 @@ impl ExtensionManager {
         }
 
         let runtime_id = if let Some(handle) = cdp {
-            let pre_targets = snapshot_extension_targets_async(handle).await;
+            let pre_targets = snapshot_page_targets_async(handle).await;
             let loaded_id = match load_unpacked_async(handle, &canon_str).await {
                 Ok(rid) => rid,
                 Err(err) => {
@@ -728,7 +728,7 @@ impl ExtensionManager {
             };
             if let Some(ref rid) = loaded_id {
                 id = rid.clone();
-                sweep_new_extension_tabs_async(handle, &pre_targets, Some(rid)).await;
+                sweep_new_extension_tabs_async(handle, &pre_targets, Some(rid), None).await;
             }
             loaded_id
         } else {
@@ -826,9 +826,9 @@ impl ExtensionManager {
         rec.enabled = true;
 
         rec.runtime_id = if let Some(handle) = cdp {
-            let pre_targets = snapshot_extension_targets_async(handle).await;
+            let pre_targets = snapshot_page_targets_async(handle).await;
             let loaded_id = load_unpacked_async(handle, &rec.path).await?;
-            sweep_new_extension_tabs_async(handle, &pre_targets, loaded_id.as_deref()).await;
+            sweep_new_extension_tabs_async(handle, &pre_targets, loaded_id.as_deref(), None).await;
             loaded_id
         } else {
             None
@@ -917,7 +917,7 @@ impl ExtensionManager {
 
         rec.runtime_id = if rec.enabled {
             if let Some(handle) = cdp {
-                let pre_targets = snapshot_extension_targets_async(handle).await;
+                let pre_targets = snapshot_page_targets_async(handle).await;
                 let loaded_id = match load_unpacked_async(handle, &rec.path).await {
                     Ok(rid) => rid,
                     Err(err) => {
@@ -932,7 +932,7 @@ impl ExtensionManager {
                 };
                 if let Some(ref rid) = loaded_id {
                     next_id = rid.clone();
-                    sweep_new_extension_tabs_async(handle, &pre_targets, Some(rid)).await;
+                    sweep_new_extension_tabs_async(handle, &pre_targets, Some(rid), None).await;
                 }
                 loaded_id
             } else {
@@ -968,8 +968,18 @@ impl ExtensionManager {
 
     /// Re-load every enabled extension right after Chromium starts (CDP
     /// `Extensions.loadUnpacked` registrations do not persist across browser exits).
-    /// Also closes onboarding `chrome-extension://` and extension-welcome tabs opened on install.
+    /// Closes only newly created onboarding tabs attributable to a loaded extension.
     pub fn apply_all_blocking(&self, cdp: &CdpPipeHandle) -> usize {
+        self.apply_all_blocking_with_origin(cdp, None)
+    }
+
+    /// Same as [`apply_all_blocking`], additionally protecting `protected_origin`
+    /// (the Cabinet host shell origin) from ever being treated as an onboarding tab.
+    pub fn apply_all_blocking_with_origin(
+        &self,
+        cdp: &CdpPipeHandle,
+        protected_origin: Option<&str>,
+    ) -> usize {
         if cdp.is_closed() {
             return 0;
         }
@@ -980,7 +990,8 @@ impl ExtensionManager {
         }
 
         let pre_targets = snapshot_page_targets_blocking(cdp);
-        let mut loaded_count = 0usize;
+        let prev_active = cdp.active_target_id_snapshot();
+        let mut loaded_runtime_ids = HashSet::new();
 
         for rec in &mut records {
             if !rec.enabled {
@@ -1002,8 +1013,8 @@ impl ExtensionManager {
                         .get("id")
                         .and_then(Value::as_str)
                         .map(str::to_string);
-                    if rid.is_some() {
-                        loaded_count += 1;
+                    if let Some(ref loaded_rid) = rid {
+                        loaded_runtime_ids.insert(loaded_rid.clone());
                     }
                     rec.runtime_id = rid;
                 }
@@ -1018,12 +1029,27 @@ impl ExtensionManager {
             warn!(error = %err, "failed to persist extension runtime IDs after launch");
         }
 
+        let loaded_count = loaded_runtime_ids.len();
         if loaded_count > 0 && !cdp.is_closed() {
+            let mut closed_any = false;
             std::thread::sleep(Duration::from_millis(750));
-            sweep_new_extension_tabs_blocking(cdp, &pre_targets);
+            closed_any |= sweep_new_extension_tabs_blocking(
+                cdp,
+                &pre_targets,
+                &loaded_runtime_ids,
+                protected_origin,
+            );
             if !cdp.is_closed() {
                 std::thread::sleep(Duration::from_millis(1750));
-                sweep_new_extension_tabs_blocking(cdp, &pre_targets);
+                closed_any |= sweep_new_extension_tabs_blocking(
+                    cdp,
+                    &pre_targets,
+                    &loaded_runtime_ids,
+                    protected_origin,
+                );
+            }
+            if closed_any && !cdp.is_closed() {
+                restore_focus_blocking(cdp, prev_active.as_deref(), &pre_targets);
             }
         }
 
@@ -1078,19 +1104,23 @@ async fn uninstall_runtime_async(cdp: Option<&Arc<CdpPipeHandle>>, runtime_id: &
         .await;
 }
 
-async fn snapshot_extension_targets_async(cdp: &CdpPipeHandle) -> HashSet<String> {
+async fn snapshot_page_targets_async(cdp: &CdpPipeHandle) -> HashSet<String> {
     let Ok(res) = cdp.send("Target.getTargets", None, None).await else {
         return HashSet::new();
     };
-    collect_extension_target_ids(&res)
+    collect_page_target_ids(&res)
 }
 
 fn snapshot_page_targets_blocking(cdp: &CdpPipeHandle) -> HashSet<String> {
     let Ok(res) = cdp.send_blocking("Target.getTargets", None, Duration::from_secs(3)) else {
         return HashSet::new();
     };
+    collect_page_target_ids(&res)
+}
+
+fn collect_page_target_ids(targets_res: &Value) -> HashSet<String> {
     let mut ids = HashSet::new();
-    let Some(infos) = res.get("targetInfos").and_then(Value::as_array) else {
+    let Some(infos) = targets_res.get("targetInfos").and_then(Value::as_array) else {
         return ids;
     };
     for info in infos {
@@ -1140,32 +1170,107 @@ pub fn is_extension_onboarding_url(url: &str) -> bool {
         .any(|needle| path.contains(needle))
 }
 
-fn collect_extension_target_ids(targets_res: &Value) -> HashSet<String> {
-    let mut ids = HashSet::new();
-    let Some(infos) = targets_res.get("targetInfos").and_then(Value::as_array) else {
-        return ids;
-    };
-    for info in infos {
-        let is_page = info.get("type").and_then(Value::as_str) == Some("page");
-        let is_ext_url = info
-            .get("url")
-            .and_then(Value::as_str)
-            .map(|u| u.starts_with("chrome-extension://"))
-            .unwrap_or(false);
-        if is_page && is_ext_url {
-            if let Some(tid) = info.get("targetId").and_then(Value::as_str) {
-                ids.insert(tid.to_string());
+/// Select newly opened `page` targets that are **provably owned** by one of
+/// the loaded extensions (`loaded_runtime_ids`).
+///
+/// Attribution rules:
+/// - Must have `type == "page"` and not be in `pre_existing_page_ids`.
+/// - Must never match `protected_origin` (the Cabinet host shell origin).
+/// - Must either navigate to `chrome-extension://<rid>/...` for a loaded `rid`,
+///   or carry an `openerId` pointing to a live target belonging to one of those
+///   loaded extensions (e.g. its `service_worker`, `background_page`, or `page`).
+/// - Ambiguous external HTTP(S) tabs without attributable extension ownership
+///   are ALWAYS left open, even if their path ends in `/welcome` or `/thank-you`.
+/// - Never closes the last remaining `page` target.
+pub fn select_attributable_extension_onboarding_targets(
+    target_infos: &[Value],
+    pre_existing_page_ids: &HashSet<String>,
+    loaded_runtime_ids: &HashSet<String>,
+    protected_origin: Option<&str>,
+) -> Vec<String> {
+    if loaded_runtime_ids.is_empty() {
+        return Vec::new();
+    }
+    let prefixes: Vec<String> = loaded_runtime_ids
+        .iter()
+        .map(|rid| format!("chrome-extension://{rid}/"))
+        .collect();
+    let is_loaded_ext_url = |url: &str| prefixes.iter().any(|p| url.starts_with(p));
+
+    let loaded_ext_target_ids: HashSet<&str> = target_infos
+        .iter()
+        .filter_map(|info| {
+            let url = info.get("url").and_then(Value::as_str).unwrap_or("");
+            if is_loaded_ext_url(url) {
+                info.get("targetId").and_then(Value::as_str)
+            } else {
+                None
             }
+        })
+        .collect();
+
+    let mut remaining_pages = target_infos
+        .iter()
+        .filter(|info| info.get("type").and_then(Value::as_str) == Some("page"))
+        .count();
+
+    let mut to_close = Vec::new();
+    for info in target_infos {
+        if remaining_pages <= 1 {
+            break;
+        }
+        if info.get("type").and_then(Value::as_str) != Some("page") {
+            continue;
+        }
+        let Some(tid) = info.get("targetId").and_then(Value::as_str) else {
+            continue;
+        };
+        if pre_existing_page_ids.contains(tid) {
+            continue;
+        }
+        let url = info.get("url").and_then(Value::as_str).unwrap_or("");
+        if protected_origin.is_some_and(|origin| url.starts_with(origin)) {
+            continue;
+        }
+        let owned_by_url = is_loaded_ext_url(url);
+        let owned_by_opener = info
+            .get("openerId")
+            .and_then(Value::as_str)
+            .is_some_and(|opener| loaded_ext_target_ids.contains(opener));
+        if owned_by_url || owned_by_opener {
+            to_close.push(tid.to_string());
+            remaining_pages = remaining_pages.saturating_sub(1);
         }
     }
-    ids
+    to_close
+}
+
+fn restore_focus_blocking(
+    cdp: &CdpPipeHandle,
+    prev_active: Option<&str>,
+    pre_existing_pages: &HashSet<String>,
+) {
+    let target = prev_active
+        .filter(|tid| pre_existing_pages.contains(*tid))
+        .or_else(|| pre_existing_pages.iter().next().map(String::as_str));
+    if let Some(tid) = target {
+        let _ = cdp.send_blocking(
+            "Target.activateTarget",
+            Some(json!({ "targetId": tid })),
+            Duration::from_secs(2),
+        );
+    }
 }
 
 async fn sweep_new_extension_tabs_async(
     cdp: &CdpPipeHandle,
     pre_existing: &HashSet<String>,
     runtime_id: Option<&str>,
+    protected_origin: Option<&str>,
 ) {
+    let Some(rid) = runtime_id else {
+        return;
+    };
     tokio::time::sleep(Duration::from_millis(600)).await;
     if cdp.is_closed() {
         return;
@@ -1176,68 +1281,70 @@ async fn sweep_new_extension_tabs_async(
     let Some(infos) = res.get("targetInfos").and_then(Value::as_array) else {
         return;
     };
-    let expected_prefix = runtime_id.map(|rid| format!("chrome-extension://{rid}/"));
-    for info in infos {
-        if info.get("type").and_then(Value::as_str) != Some("page") {
-            continue;
+    let mut loaded_ids = HashSet::new();
+    loaded_ids.insert(rid.to_string());
+    let prev_active = cdp.active_target_id_snapshot();
+    let to_close = select_attributable_extension_onboarding_targets(
+        infos,
+        pre_existing,
+        &loaded_ids,
+        protected_origin,
+    );
+    let mut closed_any = false;
+    for tid in to_close {
+        if cdp
+            .send("Target.closeTarget", Some(json!({ "targetId": tid })), None)
+            .await
+            .is_ok()
+        {
+            closed_any = true;
         }
-        let Some(tid) = info.get("targetId").and_then(Value::as_str) else {
-            continue;
-        };
-        if pre_existing.contains(tid) {
-            continue;
-        }
-        let url = info.get("url").and_then(Value::as_str).unwrap_or("");
-        let matches = match expected_prefix.as_deref() {
-            Some(prefix) => url.starts_with(prefix),
-            None => url.starts_with("chrome-extension://"),
-        };
-        if matches {
+    }
+    if closed_any && !cdp.is_closed() {
+        let restore_target = prev_active
+            .as_deref()
+            .filter(|tid| pre_existing.contains(*tid))
+            .or_else(|| pre_existing.iter().next().map(String::as_str));
+        if let Some(tid) = restore_target {
             let _ = cdp
-                .send("Target.closeTarget", Some(json!({ "targetId": tid })), None)
+                .send("Target.activateTarget", Some(json!({ "targetId": tid })), None)
                 .await;
         }
     }
 }
 
-fn sweep_new_extension_tabs_blocking(cdp: &CdpPipeHandle, pre_existing: &HashSet<String>) {
+fn sweep_new_extension_tabs_blocking(
+    cdp: &CdpPipeHandle,
+    pre_existing: &HashSet<String>,
+    loaded_runtime_ids: &HashSet<String>,
+    protected_origin: Option<&str>,
+) -> bool {
     let Ok(res) = cdp.send_blocking("Target.getTargets", None, Duration::from_secs(3)) else {
-        return;
+        return false;
     };
     let Some(infos) = res.get("targetInfos").and_then(Value::as_array) else {
-        return;
+        return false;
     };
-    let mut remaining_pages = infos
-        .iter()
-        .filter(|info| info.get("type").and_then(Value::as_str) == Some("page"))
-        .count();
-    for info in infos {
-        if remaining_pages <= 1 {
-            break;
-        }
-        if info.get("type").and_then(Value::as_str) != Some("page") {
-            continue;
-        }
-        let Some(tid) = info.get("targetId").and_then(Value::as_str) else {
-            continue;
-        };
-        if pre_existing.contains(tid) {
-            continue;
-        }
-        let url = info.get("url").and_then(Value::as_str).unwrap_or("");
-        if is_extension_onboarding_url(url) {
-            if cdp
-                .send_blocking(
-                    "Target.closeTarget",
-                    Some(json!({ "targetId": tid })),
-                    Duration::from_secs(3),
-                )
-                .is_ok()
-            {
-                remaining_pages = remaining_pages.saturating_sub(1);
-            }
+    let to_close = select_attributable_extension_onboarding_targets(
+        infos,
+        pre_existing,
+        loaded_runtime_ids,
+        protected_origin,
+    );
+    let mut closed_any = false;
+    for tid in to_close {
+        if cdp
+            .send_blocking(
+                "Target.closeTarget",
+                Some(json!({ "targetId": tid })),
+                Duration::from_secs(3),
+            )
+            .is_ok()
+        {
+            closed_any = true;
         }
     }
+    closed_any
 }
 
 #[cfg(test)]
@@ -1485,5 +1592,224 @@ mod tests {
         assert!(!is_extension_onboarding_url("https://github.com/org/repo"));
         assert!(!is_extension_onboarding_url("about:blank"));
         assert!(!is_extension_onboarding_url("http://127.0.0.1:52658/#/tasks"));
+    }
+
+    #[cfg(unix)]
+    fn spawn_mock_cdp_pipe<F>(handler: F) -> (Arc<CdpPipeHandle>, std::thread::JoinHandle<()>)
+    where
+        F: FnMut(&str, &Value) -> Value + Send + 'static,
+    {
+        use std::fs::File;
+        use std::io::{Read, Write};
+        use std::os::unix::io::FromRawFd;
+
+        let mut to_mock = [0i32; 2];
+        let mut from_mock = [0i32; 2];
+        unsafe {
+            assert_eq!(libc::pipe(to_mock.as_mut_ptr()), 0);
+            assert_eq!(libc::pipe(from_mock.as_mut_ptr()), 0);
+        }
+        let parent_writer = unsafe { File::from_raw_fd(to_mock[1]) };
+        let parent_reader = unsafe { File::from_raw_fd(from_mock[0]) };
+        let mut mock_reader = unsafe { File::from_raw_fd(to_mock[0]) };
+        let mut mock_writer = unsafe { File::from_raw_fd(from_mock[1]) };
+
+        let join = std::thread::spawn(move || {
+            let mut handler = handler;
+            let mut acc = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                match mock_reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        acc.extend_from_slice(&buf[..n]);
+                        while let Some(pos) = acc.iter().position(|&b| b == 0) {
+                            let frame = acc.drain(..=pos).collect::<Vec<u8>>();
+                            let text = &frame[..frame.len() - 1];
+                            let Ok(req) = serde_json::from_slice::<Value>(text) else {
+                                continue;
+                            };
+                            let Some(id) = req.get("id").and_then(Value::as_u64) else {
+                                continue;
+                            };
+                            let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                            let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+                            let result = handler(method, &params);
+                            let mut out = serde_json::to_vec(&json!({ "id": id, "result": result }))
+                                .unwrap();
+                            out.push(0);
+                            if mock_writer.write_all(&out).is_err() {
+                                return;
+                            }
+                            let _ = mock_writer.flush();
+                        }
+                    }
+                }
+            }
+        });
+
+        (CdpPipeHandle::new_for_test(parent_writer, parent_reader), join)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn startup_sweep_preserves_user_welcome_and_thank_you_tabs() {
+        let rid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let sw_tid = "ext-sw-1";
+        let closed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let activated = Arc::new(Mutex::new(Vec::<String>::new()));
+        let get_targets_calls = Arc::new(Mutex::new(0usize));
+        let closed_c = Arc::clone(&closed);
+        let activated_c = Arc::clone(&activated);
+        let calls_c = Arc::clone(&get_targets_calls);
+
+        let (cdp, _join) = spawn_mock_cdp_pipe(move |method, params| match method {
+            "Extensions.loadUnpacked" => json!({ "id": rid }),
+            "Target.getTargets" => {
+                let mut n = calls_c.lock().unwrap();
+                *n += 1;
+                if *n == 1 {
+                    // Snapshot before loading extensions: shell + restored /welcome + previous page
+                    json!({
+                        "targetInfos": [
+                            { "targetId": "shell-ui", "type": "browser_ui", "url": "http://127.0.0.1:4123/" },
+                            { "targetId": "restored-welcome", "type": "page", "url": "https://docs.example.com/welcome" },
+                            { "targetId": "prev-page", "type": "page", "url": "https://example.org/research" }
+                        ]
+                    })
+                } else {
+                    // During startup sweep: human opens /welcome and /thank-you while fixture extension
+                    // opens its own chrome-extension:// onboarding tab + an opener-attributed external tab.
+                    json!({
+                        "targetInfos": [
+                            { "targetId": "shell-ui", "type": "browser_ui", "url": "http://127.0.0.1:4123/" },
+                            { "targetId": "restored-welcome", "type": "page", "url": "https://docs.example.com/welcome" },
+                            { "targetId": "prev-page", "type": "page", "url": "https://example.org/research" },
+                            { "targetId": sw_tid, "type": "service_worker", "url": format!("chrome-extension://{rid}/background.js") },
+                            { "targetId": "human-welcome", "type": "page", "url": "https://app.example.com/welcome" },
+                            { "targetId": "human-thanks", "type": "page", "url": "https://shop.example.com/thank-you" },
+                            { "targetId": "ext-onboarding-self", "type": "page", "url": format!("chrome-extension://{rid}/onboarding.html") },
+                            { "targetId": "ext-onboarding-ext", "type": "page", "url": "https://vendor.example.com/extension-installed", "openerId": sw_tid }
+                        ]
+                    })
+                }
+            }
+            "Target.closeTarget" => {
+                if let Some(tid) = params.get("targetId").and_then(Value::as_str) {
+                    closed_c.lock().unwrap().push(tid.to_string());
+                }
+                json!({ "success": true })
+            }
+            "Target.activateTarget" => {
+                if let Some(tid) = params.get("targetId").and_then(Value::as_str) {
+                    activated_c.lock().unwrap().push(tid.to_string());
+                }
+                json!({})
+            }
+            _ => json!({}),
+        });
+
+        let tmp = tempdir().unwrap();
+        let browser_dir = tmp.path().join("browser");
+        let ext_dir = tmp.path().join("fixture-ext");
+        fs::create_dir_all(&ext_dir).unwrap();
+        fs::write(
+            ext_dir.join("manifest.json"),
+            json!({ "manifest_version": 3, "name": "Fixture", "version": "1.0.0" }).to_string(),
+        )
+        .unwrap();
+        let mgr = ExtensionManager::new(browser_dir);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(mgr.install_unpacked(&ext_dir.to_string_lossy(), None))
+            .unwrap();
+
+        let loaded = mgr.apply_all_blocking(&cdp);
+        assert_eq!(loaded, 1);
+
+        let closed_ids = closed.lock().unwrap().clone();
+        assert!(
+            closed_ids.contains(&"ext-onboarding-self".to_string()),
+            "expected extension chrome-extension:// onboarding tab to be closed, got {closed_ids:?}"
+        );
+        assert!(
+            closed_ids.contains(&"ext-onboarding-ext".to_string()),
+            "expected opener-attributed extension onboarding tab to be closed, got {closed_ids:?}"
+        );
+        for protected in ["shell-ui", "restored-welcome", "prev-page", "human-welcome", "human-thanks"] {
+            assert!(
+                !closed_ids.contains(&protected.to_string()),
+                "must preserve {protected}, but closed: {closed_ids:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn enable_and_reload_sweep_preserves_ambiguous_welcome_and_last_page() {
+        let rid = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let closed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let closed_c = Arc::clone(&closed);
+
+        let (cdp, _join) = spawn_mock_cdp_pipe(move |method, params| match method {
+            "Target.getTargets" => json!({
+                "targetInfos": [
+                    { "targetId": "shell-ui", "type": "browser_ui", "url": "http://127.0.0.1:4123/" },
+                    { "targetId": "human-welcome", "type": "page", "url": "https://docs.example.com/welcome" },
+                    { "targetId": "human-thanks", "type": "page", "url": "https://docs.example.com/thank-you" },
+                    { "targetId": "ext-onboarding", "type": "page", "url": format!("chrome-extension://{rid}/welcome.html") }
+                ]
+            }),
+            "Target.closeTarget" => {
+                if let Some(tid) = params.get("targetId").and_then(Value::as_str) {
+                    closed_c.lock().unwrap().push(tid.to_string());
+                }
+                json!({ "success": true })
+            }
+            _ => json!({}),
+        });
+
+        let pre = HashSet::new();
+        sweep_new_extension_tabs_async(&cdp, &pre, Some(rid), None).await;
+        let closed_ids = closed.lock().unwrap().clone();
+        assert_eq!(closed_ids, vec!["ext-onboarding".to_string()]);
+    }
+
+    #[test]
+    fn onboarding_selector_protects_last_page_and_shell_origin() {
+        let rid = "cccccccccccccccccccccccccccccccc";
+        let mut loaded = HashSet::new();
+        loaded.insert(rid.to_string());
+        let pre = HashSet::new();
+
+        // Only 1 page target exists and it belongs to the extension: must NOT close the last page!
+        let single_page = vec![
+            json!({ "targetId": "shell-ui", "type": "browser_ui", "url": "http://127.0.0.1:4123/" }),
+            json!({ "targetId": "only-page", "type": "page", "url": format!("chrome-extension://{rid}/welcome.html") }),
+        ];
+        assert!(
+            select_attributable_extension_onboarding_targets(
+                &single_page,
+                &pre,
+                &loaded,
+                Some("http://127.0.0.1:4123"),
+            )
+            .is_empty()
+        );
+
+        // Page whose URL starts with protected shell origin is never closed even with matching openerId
+        let shell_opener = vec![
+            json!({ "targetId": "sw", "type": "service_worker", "url": format!("chrome-extension://{rid}/bg.js") }),
+            json!({ "targetId": "shell-page", "type": "page", "url": "http://127.0.0.1:4123/welcome", "openerId": "sw" }),
+            json!({ "targetId": "user-page", "type": "page", "url": "https://example.com/welcome" }),
+        ];
+        assert!(
+            select_attributable_extension_onboarding_targets(
+                &shell_opener,
+                &pre,
+                &loaded,
+                Some("http://127.0.0.1:4123"),
+            )
+            .is_empty()
+        );
     }
 }

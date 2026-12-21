@@ -230,6 +230,26 @@ async function automationCall(name: string, args: Record<string, unknown>): Prom
   return payload;
 }
 
+async function releaseRunBestEffort(): Promise<void> {
+  const runId = process.env.CABINET_RUN_ID?.trim();
+  if (!runId) return;
+  try {
+    const token = getOrCreateDaemonTokenSync();
+    await fetch(`${getDaemonUrl()}/browser/automation/release`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "x-cabinet-client-origin": "http://127.0.0.1",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ runId }),
+      signal: AbortSignal.timeout(2000),
+    });
+  } catch {
+    // Best-effort cleanup on client disconnect.
+  }
+}
+
 async function serveMcp(): Promise<void> {
   const server = new Server(
     { name: "cabinet-browser", version: "1.0.0" },
@@ -249,6 +269,16 @@ async function serveMcp(): Promise<void> {
       };
     }
   });
+  let released = false;
+  const cleanup = () => {
+    if (released) return Promise.resolve();
+    released = true;
+    return releaseRunBestEffort();
+  };
+  process.stdin.once("end", () => { void cleanup(); });
+  process.stdin.once("close", () => { void cleanup(); });
+  process.once("SIGINT", () => { void cleanup().finally(() => process.exit(0)); });
+  process.once("SIGTERM", () => { void cleanup().finally(() => process.exit(0)); });
   await server.connect(new StdioServerTransport(process.stdin, process.stdout, { maxBufferSize: 16 * 1024 * 1024 }));
 }
 

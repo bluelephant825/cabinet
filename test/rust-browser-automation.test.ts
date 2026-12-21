@@ -237,6 +237,17 @@ test("cabinetd enforces browser automation defaults, loopback checks, persistenc
     const relRes = await client.releaseBrowserAutomationRun(runId);
     assert.equal(relRes.ok, true);
 
+    // Released run cannot invoke tools afterward
+    await assert.rejects(
+      () =>
+        client.callBrowserAutomationTool({
+          runId,
+          name: "browser_tabs",
+          arguments: { action: "list" },
+        }),
+      (err: unknown) => err instanceof CabinetCoreClientError && err.status === 400,
+    );
+
     // Restart cabinetd against the same directories and verify persisted settings
     await stopChild(proc);
     proc = null;

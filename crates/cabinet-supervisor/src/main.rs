@@ -26,14 +26,23 @@ struct DeepLinkQueue {
 }
 
 impl DeepLinkQueue {
-    fn flush(&mut self, log_file: &Path) {
+    fn drain_ready(&mut self) -> Option<(String, Vec<String>)> {
         if !self.browser_confirmed {
-            return;
+            return None;
         }
-        let Some(ref origin) = self.app_origin else {
+        let origin = self.app_origin.clone()?;
+        let uris: Vec<String> = self.pending.drain(..).collect();
+        if uris.is_empty() {
+            return None;
+        }
+        Some((origin, uris))
+    }
+
+    fn flush(&mut self, log_file: &Path) {
+        let Some((origin, uris)) = self.drain_ready() else {
             return;
         };
-        while let Some(uri) = self.pending.pop_front() {
+        for uri in uris {
             append_rotating_log(log_file, "supervisor: dispatching cabinet deep link");
             let profile = self.user_data_dir.join("Browser").join("Profile");
             let _ = Command::new(&self.chromium_binary)
@@ -577,4 +586,36 @@ fn main() {
             .join(".cabinet-state")
             .join("launcher.pid"),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deep_link_queued_during_startup_dispatches_exactly_once_after_confirm() {
+        let mut queue = DeepLinkQueue {
+            browser_confirmed: false,
+            app_origin: Some("http://127.0.0.1:4123".into()),
+            chromium_binary: PathBuf::from("/bin/true"),
+            user_data_dir: PathBuf::from("/tmp/cabinet-dl-test"),
+            pending: VecDeque::new(),
+        };
+        let uri = "cabinet://new?title=StartupNote&url=https%3A%2F%2Fexample.com".to_string();
+        queue.pending.push_back(uri.clone());
+
+        // Before browser confirmation: must NOT dispatch early.
+        assert!(queue.drain_ready().is_none());
+        assert_eq!(queue.pending.len(), 1);
+
+        // Once browser is confirmed: drains exactly once.
+        queue.browser_confirmed = true;
+        let (origin, dispatched) = queue.drain_ready().expect("expected queued deep link");
+        assert_eq!(origin, "http://127.0.0.1:4123");
+        assert_eq!(dispatched, vec![uri]);
+
+        // Subsequent flushes must NOT duplicate the deep link.
+        assert!(queue.drain_ready().is_none());
+        assert!(queue.pending.is_empty());
+    }
 }

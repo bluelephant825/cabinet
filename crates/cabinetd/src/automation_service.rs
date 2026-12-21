@@ -32,6 +32,7 @@ use crate::cdp_bridge::{CdpBridge, CdpBridgeHandle};
 
 const DEFAULT_MAX_SESSIONS: usize = 8;
 const DEFAULT_IDLE_MS: u64 = 10 * 60 * 1000;
+const DEFAULT_RUN_TTL_MS: u64 = 30 * 60 * 1000;
 const MAX_DOWNLOAD_BYTES: usize = 100 * 1024 * 1024;
 const REQUIRED_ALOHA_TOOLS: &[&str] = &[
     "manage_tabs",
@@ -46,11 +47,20 @@ const REQUIRED_ALOHA_TOOLS: &[&str] = &[
 const ALLOWED_DOWNLOAD_EXTS: &[&str] = &[".pdf", ".docx", ".xlsx", ".pptx", ".txt", ".csv", ".json"];
 const DOCUMENT_DOWNLOAD_EXTS: &[&str] = &[".pdf", ".docx", ".xlsx", ".pptx"];
 
+fn resolve_run_ttl_ms() -> u64 {
+    std::env::var("CABINET_AUTOMATION_RUN_TTL_MS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(DEFAULT_RUN_TTL_MS)
+}
+
 #[derive(Debug, Clone)]
 pub struct BrowserRunContext {
     pub run_id: String,
     pub agent_slug: String,
     pub cabinet_path: Option<String>,
+    pub expires_at_ms: u64,
 }
 
 struct McpProcess {
@@ -371,6 +381,7 @@ impl BrowserAutomationService {
         if tokio::runtime::Handle::try_current().is_err() {
             return;
         }
+        let contexts = Arc::downgrade(&self.contexts);
         let sessions = Arc::downgrade(&self.sessions);
         let idle_ms = self.idle_ms;
         tokio::spawn(async move {
@@ -382,12 +393,26 @@ impl BrowserAutomationService {
                     break;
                 };
                 let now = now_epoch_ms();
+                let mut expired_keys: HashSet<String> = HashSet::new();
+                if let Some(ctx_arc) = contexts.upgrade() {
+                    let mut ctx_map = ctx_arc.lock().unwrap();
+                    let ttl_expired: Vec<String> = ctx_map
+                        .iter()
+                        .filter(|(_, c)| now >= c.expires_at_ms)
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    for k in ttl_expired {
+                        ctx_map.remove(&k);
+                        expired_keys.insert(k);
+                    }
+                }
                 let expired: Vec<Arc<AutomationSession>> = {
                     let mut map = map_arc.lock().await;
                     let stale_keys: Vec<String> = map
                         .iter()
-                        .filter(|(_, s)| {
-                            now.saturating_sub(s.last_used_ms.load(Ordering::Relaxed)) > idle_ms
+                        .filter(|(k, s)| {
+                            expired_keys.contains(*k)
+                                || now.saturating_sub(s.last_used_ms.load(Ordering::Relaxed)) > idle_ms
                         })
                         .map(|(k, _)| k.clone())
                         .collect();
@@ -433,12 +458,14 @@ impl BrowserAutomationService {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let expires_at_ms = now_epoch_ms().saturating_add(resolve_run_ttl_ms());
         self.contexts.lock().unwrap().insert(
             run_id.clone(),
             BrowserRunContext {
                 run_id,
                 agent_slug,
                 cabinet_path,
+                expires_at_ms,
             },
         );
         Ok(())
@@ -531,13 +558,21 @@ impl BrowserAutomationService {
         if run_id.is_empty() || name.is_empty() {
             return Err(CoreError::InvalidPath("runId and name are required".into()));
         }
-        let ctx = self
-            .contexts
-            .lock()
-            .unwrap()
-            .get(&run_id)
-            .cloned()
-            .ok_or_else(|| CoreError::InvalidPath("Browser automation run is not active".into()))?;
+        let ctx = {
+            let ctx = self
+                .contexts
+                .lock()
+                .unwrap()
+                .get(&run_id)
+                .cloned()
+                .ok_or_else(|| CoreError::InvalidPath("Browser automation run is not active".into()))?;
+            if now_epoch_ms() >= ctx.expires_at_ms {
+                self.contexts.lock().unwrap().remove(&run_id);
+                self.close_session(&run_id).await;
+                return Err(CoreError::InvalidPath("Browser automation run has expired".into()));
+            }
+            ctx
+        };
         if !self.manager.read_settings().enabled {
             return Err(CoreError::InvalidPath("Browser automation is disabled".into()));
         }
@@ -663,43 +698,20 @@ impl BrowserAutomationService {
         })
     }
 
-    async fn download_public_file(
+    async fn persist_fetched_download(
         &self,
         ctx: &BrowserRunContext,
-        args: &Value,
+        dest_dir: &str,
+        override_filename: Option<&str>,
         pdf_only: bool,
+        convert_to_markdown: bool,
+        fetched: PublicDownloadFetched,
     ) -> CoreResult<BrowserToolResult> {
-        let source_url = args
-            .get("url")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| CoreError::InvalidPath("url is required".into()))?
-            .to_string();
-        let dest_raw = args
-            .get("destinationDir")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let dest_dir = scoped_room_directory(ctx.cabinet_path.as_deref(), dest_raw)?;
-        let override_filename = args
-            .get("filename")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let convert_to_markdown = args
-            .get("convertToMarkdown")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-        let fetched = tokio::task::spawn_blocking(move || fetch_public_url_ssrf_safe(&source_url))
-            .await
-            .map_err(|e| CoreError::Internal(format!("Download task failed: {e}")))??;
+        // Re-check run validity after network I/O so cancelled/expired runs never write files.
+        self.ensure_run_active(&ctx.run_id)?;
 
         let mut filename = clean_download_filename(
-            override_filename
-                .as_deref()
-                .unwrap_or(&fetched.suggested_name),
+            override_filename.unwrap_or(&fetched.suggested_name),
         );
         let mut ext = Path::new(&filename)
             .extension()
@@ -755,8 +767,28 @@ impl BrowserAutomationService {
             "{}\n",
             serde_json::to_string_pretty(&provenance).unwrap_or_else(|_| "{}".into())
         );
-        let meta_written =
-            write_uploaded_asset_atomic(&self.data_dir, &meta_vpath, meta_bytes.as_bytes())?;
+        let meta_written = match write_uploaded_asset_atomic(
+            &self.data_dir,
+            &meta_vpath,
+            meta_bytes.as_bytes(),
+        ) {
+            Ok(meta) => meta,
+            Err(err) => {
+                // Avoid leaving an orphaned imported file if provenance persistence fails.
+                if let Ok(abs) = cabinet_core::path_policy::resolve_content_path(&self.data_dir, &written.path) {
+                    let _ = fs::remove_file(abs);
+                }
+                return Err(err);
+            }
+        };
+
+        if self.data_dir.join(".git").is_dir() {
+            let commit_msg = format!("Import {}", written.path);
+            let commit_paths = vec![written.path.clone(), meta_written.path.clone()];
+            if let Err(err) = cabinet_core::git::git_commit(&self.data_dir, &commit_msg, &commit_paths) {
+                warn!(path = %written.path, error = %err, "failed to record git history entry for browser import");
+            }
+        }
 
         if !DOCUMENT_DOWNLOAD_EXTS.contains(&ext.as_str()) {
             if let Ok(abs) = cabinet_core::path_policy::resolve_content_path(&self.data_dir, &written.path) {
@@ -789,6 +821,63 @@ impl BrowserAutomationService {
             is_error: None,
             structured_content: Some(payload),
         })
+    }
+
+    fn ensure_run_active(&self, run_id: &str) -> CoreResult<()> {
+        let now = now_epoch_ms();
+        let mut map = self.contexts.lock().unwrap();
+        let Some(ctx) = map.get(run_id) else {
+            return Err(CoreError::InvalidPath("Browser automation run is not active".into()));
+        };
+        if now >= ctx.expires_at_ms {
+            map.remove(run_id);
+            return Err(CoreError::InvalidPath("Browser automation run has expired".into()));
+        }
+        Ok(())
+    }
+
+    async fn download_public_file(
+        &self,
+        ctx: &BrowserRunContext,
+        args: &Value,
+        pdf_only: bool,
+    ) -> CoreResult<BrowserToolResult> {
+        let source_url = args
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| CoreError::InvalidPath("url is required".into()))?
+            .to_string();
+        let dest_raw = args
+            .get("destinationDir")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let dest_dir = scoped_room_directory(ctx.cabinet_path.as_deref(), dest_raw)?;
+        let override_filename = args
+            .get("filename")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let convert_to_markdown = args
+            .get("convertToMarkdown")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let fetched = tokio::task::spawn_blocking(move || fetch_public_url_ssrf_safe(&source_url))
+            .await
+            .map_err(|e| CoreError::Internal(format!("Download task failed: {e}")))??;
+
+        self.persist_fetched_download(
+            ctx,
+            &dest_dir,
+            override_filename.as_deref(),
+            pdf_only,
+            convert_to_markdown,
+            fetched,
+        )
+        .await
     }
 }
 
@@ -1202,7 +1291,7 @@ rl.on("line", async (line) => {
         })
         .unwrap();
 
-        // List tabs excludes hidden-ui
+        // List tabs excludes user tabs and hidden-ui until an owned tab is created
         let listed = svc
             .call(BrowserAutomationCallRequest {
                 run_id: "run-1".into(),
@@ -1212,7 +1301,7 @@ rl.on("line", async (line) => {
             .await
             .unwrap();
         let text = extract_result_text(&listed);
-        assert!(text.contains("user-1"));
+        assert!(!text.contains("user-1"));
         assert!(!text.contains("hidden-ui"));
 
         // Refuses to close pre-existing user tab via bridge
@@ -1226,7 +1315,7 @@ rl.on("line", async (line) => {
             .unwrap();
         assert_eq!(close_user.is_error, Some(true));
 
-        // Open and close an owned tab works
+        // Open an owned tab, list shows only owned-1, save_page works on owned-1, close owned-1 works
         let opened = svc
             .call(BrowserAutomationCallRequest {
                 run_id: "run-1".into(),
@@ -1237,22 +1326,52 @@ rl.on("line", async (line) => {
             .unwrap();
         assert!(extract_result_text(&opened).contains("owned-1"));
 
-        let closed = svc
+        let listed_after = svc
             .call(BrowserAutomationCallRequest {
                 run_id: "run-1".into(),
+                name: "browser_tabs".into(),
+                arguments: json!({ "action": "list" }),
+            })
+            .await
+            .unwrap();
+        let text_after = extract_result_text(&listed_after);
+        assert!(text_after.contains("owned-1"));
+        assert!(!text_after.contains("user-1"));
+        assert!(!text_after.contains("hidden-ui"));
+
+        // Second run cannot see or close run-1's owned tab
+        svc.register_run(BrowserRunContextRequest {
+            run_id: "run-2".into(),
+            agent_slug: Some("other".into()),
+            cabinet_path: Some("research".into()),
+        })
+        .unwrap();
+        let run2_list = svc
+            .call(BrowserAutomationCallRequest {
+                run_id: "run-2".into(),
+                name: "browser_tabs".into(),
+                arguments: json!({ "action": "list" }),
+            })
+            .await
+            .unwrap();
+        assert!(!extract_result_text(&run2_list).contains("owned-1"));
+        let run2_close = svc
+            .call(BrowserAutomationCallRequest {
+                run_id: "run-2".into(),
                 name: "browser_tabs".into(),
                 arguments: json!({ "action": "close", "tabId": "owned-1" }),
             })
             .await
             .unwrap();
-        assert_ne!(closed.is_error, Some(true));
+        assert_eq!(run2_close.is_error, Some(true));
+        svc.release_run("run-2").await;
 
         // browser_save_page writes sanitized markdown inside scoped room dir
         let saved = svc
             .call(BrowserAutomationCallRequest {
                 run_id: "run-1".into(),
                 name: "browser_save_page".into(),
-                arguments: json!({ "tabId": "user-1", "destinationDir": "clips" }),
+                arguments: json!({ "tabId": "owned-1", "destinationDir": "clips" }),
             })
             .await
             .unwrap();
@@ -1263,6 +1382,16 @@ rl.on("line", async (line) => {
         let saved_md = fs::read_to_string(data_dir.join(vpath)).unwrap();
         assert!(saved_md.contains("# Mock Heading"));
         assert!(!saved_md.contains("aloha-id"));
+
+        let closed = svc
+            .call(BrowserAutomationCallRequest {
+                run_id: "run-1".into(),
+                name: "browser_tabs".into(),
+                arguments: json!({ "action": "close", "tabId": "owned-1" }),
+            })
+            .await
+            .unwrap();
+        assert_ne!(closed.is_error, Some(true));
 
         // SSRF check blocks private/loopback/metadata/file URLs before curl runs
         for bad_url in [
@@ -1294,5 +1423,178 @@ rl.on("line", async (line) => {
         assert!(bad_dest.is_err());
 
         svc.release_run("run-1").await;
+
+        // Released run cannot invoke tools afterward
+        let after_release = svc
+            .call(BrowserAutomationCallRequest {
+                run_id: "run-1".into(),
+                name: "browser_tabs".into(),
+                arguments: json!({ "action": "list" }),
+            })
+            .await;
+        assert!(after_release.is_err(), "expected released run to be rejected");
+
+        // Expired run is rejected and evicted
+        svc.contexts.lock().unwrap().insert(
+            "run-expired".into(),
+            BrowserRunContext {
+                run_id: "run-expired".into(),
+                agent_slug: "researcher".into(),
+                cabinet_path: Some("research".into()),
+                expires_at_ms: now_epoch_ms().saturating_sub(1),
+            },
+        );
+        let expired_res = svc
+            .call(BrowserAutomationCallRequest {
+                run_id: "run-expired".into(),
+                name: "browser_tabs".into(),
+                arguments: json!({ "action": "list" }),
+            })
+            .await;
+        assert!(
+            expired_res.is_err_and(|e| e.to_string().contains("expired")),
+            "expected expired run rejection"
+        );
+        assert!(!svc.contexts.lock().unwrap().contains_key("run-expired"));
+    }
+
+    #[tokio::test]
+    async fn pdf_import_records_history_and_leaves_no_partial_files_on_cancel_or_error() {
+        let tmp = tempdir().unwrap();
+        let data_dir = tmp.path().join("cabinet");
+        let imports_dir = data_dir.join("research/imports");
+        fs::create_dir_all(&imports_dir).unwrap();
+
+        // Initialize isolated git repository for history verification
+        let run_git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&data_dir)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run_git(&["init"]);
+        run_git(&["config", "user.name", "Cabinet Test"]);
+        run_git(&["config", "user.email", "test@example.invalid"]);
+        fs::write(data_dir.join("research/index.md"), "# Research\n").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "init"]);
+
+        let mgr = AlohaJetManager::with_paths(
+            "darwin".into(),
+            "arm64".into(),
+            tmp.path().join("alohajet"),
+            data_dir.join(".devin/browser-automation.json"),
+            None,
+            None,
+        );
+        let search = SearchEngine::open_in_memory(data_dir.clone()).unwrap();
+        let tree = TreeCache::new(data_dir.clone());
+        let events = EventBus::new(16);
+        let chromium = ChromiumHostManager::from_env(&data_dir);
+        let transport: Arc<dyn BridgeCdpTransport> = Arc::new(ScriptedCdp::new(vec![]));
+        let svc = BrowserAutomationService::with_test_transport(
+            mgr,
+            chromium,
+            data_dir.clone(),
+            search,
+            tree,
+            events,
+            transport,
+            None,
+            600_000,
+        );
+
+        let pdf_bytes = b"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n".to_vec();
+        let make_fetched = |name: &str| PublicDownloadFetched {
+            source_url: format!("https://example.org/{name}?token=secret"),
+            final_url: format!("https://example.org/{name}"),
+            bytes: pdf_bytes.clone(),
+            mime_type: "application/pdf".into(),
+            sha256: sha256_hex(&pdf_bytes),
+            suggested_name: name.into(),
+        };
+
+        // 1. Cancelled/unregistered run writes zero files
+        let inactive_ctx = BrowserRunContext {
+            run_id: "cancelled-run".into(),
+            agent_slug: "researcher".into(),
+            cabinet_path: Some("research".into()),
+            expires_at_ms: now_epoch_ms().saturating_add(60_000),
+        };
+        let cancel_err = svc
+            .persist_fetched_download(
+                &inactive_ctx,
+                "research/imports",
+                Some("cancelled.pdf"),
+                true,
+                false,
+                make_fetched("cancelled.pdf"),
+            )
+            .await;
+        assert!(cancel_err.is_err());
+        assert!(fs::read_dir(&imports_dir).unwrap().next().is_none());
+
+        // 2. Active run commits PDF + provenance JSON and records exactly 1 history entry
+        svc.register_run(BrowserRunContextRequest {
+            run_id: "pdf-run".into(),
+            agent_slug: Some("researcher".into()),
+            cabinet_path: Some("research".into()),
+        })
+        .unwrap();
+        let active_ctx = svc.contexts.lock().unwrap().get("pdf-run").unwrap().clone();
+        let imported = svc
+            .persist_fetched_download(
+                &active_ctx,
+                "research/imports",
+                Some("fixture.pdf"),
+                true,
+                false,
+                make_fetched("fixture.pdf"),
+            )
+            .await
+            .unwrap();
+        let vpath = imported.structured_content.as_ref().unwrap()["virtualPath"]
+            .as_str()
+            .unwrap();
+        assert_eq!(vpath, "research/imports/fixture.pdf");
+        assert!(data_dir.join(vpath).is_file());
+        let commits = cabinet_core::git::git_log(&data_dir, Some(vpath), 10).unwrap();
+        assert_eq!(commits.len(), 1, "expected 1 git history entry for imported PDF");
+        let meta_raw = fs::read_to_string(data_dir.join("research/imports/.cabinet-source-fixture.pdf.json")).unwrap();
+        assert!(!meta_raw.contains("token=secret"), "provenance must strip query strings");
+
+        // 3. Failed write (read-only destination dir) leaves zero partial or temp files
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ro_dir = data_dir.join("research/readonly");
+            fs::create_dir_all(&ro_dir).unwrap();
+            let mut perms = fs::metadata(&ro_dir).unwrap().permissions();
+            perms.set_mode(0o555);
+            fs::set_permissions(&ro_dir, perms).unwrap();
+            let ro_res = svc
+                .persist_fetched_download(
+                    &active_ctx,
+                    "research/readonly",
+                    Some("should-fail.pdf"),
+                    true,
+                    false,
+                    make_fetched("should-fail.pdf"),
+                )
+                .await;
+            let mut restore = fs::metadata(&ro_dir).unwrap().permissions();
+            restore.set_mode(0o755);
+            fs::set_permissions(&ro_dir, restore).unwrap();
+            assert!(ro_res.is_err(), "expected write failure on read-only directory");
+            assert!(
+                fs::read_dir(&ro_dir).unwrap().next().is_none(),
+                "read-only write failure must leave zero partial or temp files"
+            );
+        }
+
+        svc.release_run("pdf-run").await;
     }
 }

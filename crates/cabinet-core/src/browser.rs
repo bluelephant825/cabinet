@@ -868,6 +868,11 @@ pub struct CdpPipeHandle {
 }
 
 impl CdpPipeHandle {
+    #[cfg(test)]
+    pub(crate) fn new_for_test(writer: File, reader: File) -> Arc<Self> {
+        Self::new(writer, reader, None, None, None)
+    }
+
     fn new(
         writer: File,
         mut reader: File,
@@ -1429,6 +1434,10 @@ impl CdpPipeHandle {
 
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn active_target_id_snapshot(&self) -> Option<String> {
+        self.state.lock().unwrap().active_target_id.clone()
     }
 
     async fn session_for(&self, target_id: &str) -> CoreResult<String> {
@@ -2655,7 +2664,7 @@ fn run_post_launch_startup_blocking(
     }
 
     if let Some(ext_mgr) = extensions {
-        let loaded = ext_mgr.apply_all_blocking(cdp);
+        let loaded = ext_mgr.apply_all_blocking_with_origin(cdp, expected_origin);
         if loaded > 0 {
             if let Some(cb) = on_event_ext {
                 cb("browser:extension");
@@ -3761,5 +3770,87 @@ mod tests {
             ..ready
         };
         assert!(!is_host_shell_probe_ready(&loading_state));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn host_shell_probe_and_reload_always_detach_sessions_even_on_eval_error() {
+        use std::os::unix::io::FromRawFd;
+
+        let detached = Arc::new(Mutex::new(Vec::<String>::new()));
+        let detached_c = Arc::clone(&detached);
+        let attached_count = Arc::new(Mutex::new(0usize));
+        let attached_c = Arc::clone(&attached_count);
+
+        let mut to_mock = [0i32; 2];
+        let mut from_mock = [0i32; 2];
+        unsafe {
+            assert_eq!(libc::pipe(to_mock.as_mut_ptr()), 0);
+            assert_eq!(libc::pipe(from_mock.as_mut_ptr()), 0);
+        }
+        let parent_writer = unsafe { File::from_raw_fd(to_mock[1]) };
+        let parent_reader = unsafe { File::from_raw_fd(from_mock[0]) };
+        let mut mock_reader = unsafe { File::from_raw_fd(to_mock[0]) };
+        let mut mock_writer = unsafe { File::from_raw_fd(from_mock[1]) };
+
+        let _join = std::thread::spawn(move || {
+            let mut acc = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                match mock_reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        acc.extend_from_slice(&buf[..n]);
+                        while let Some(pos) = acc.iter().position(|&b| b == 0) {
+                            let frame = acc.drain(..=pos).collect::<Vec<u8>>();
+                            let Ok(req) = serde_json::from_slice::<Value>(&frame[..frame.len() - 1]) else {
+                                continue;
+                            };
+                            let Some(id) = req.get("id").and_then(Value::as_u64) else {
+                                continue;
+                            };
+                            let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                            let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+                            let resp = match method {
+                                "Target.attachToTarget" => {
+                                    let mut n = attached_c.lock().unwrap();
+                                    *n += 1;
+                                    json!({ "id": id, "result": { "sessionId": format!("probe-sid-{}", *n) } })
+                                }
+                                "Runtime.evaluate" => {
+                                    json!({ "id": id, "error": { "code": -32000, "message": "simulated eval failure" } })
+                                }
+                                "Page.reload" => json!({ "id": id, "result": {} }),
+                                "Target.detachFromTarget" => {
+                                    if let Some(sid) = params.get("sessionId").and_then(Value::as_str) {
+                                        detached_c.lock().unwrap().push(sid.to_string());
+                                    }
+                                    json!({ "id": id, "result": {} })
+                                }
+                                _ => json!({ "id": id, "result": {} }),
+                            };
+                            let mut out = serde_json::to_vec(&resp).unwrap();
+                            out.push(0);
+                            if mock_writer.write_all(&out).is_err() {
+                                return;
+                            }
+                            let _ = mock_writer.flush();
+                        }
+                    }
+                }
+            }
+        });
+
+        let cdp = CdpPipeHandle::new_for_test(parent_writer, parent_reader);
+        let probe = probe_host_shell_blocking(&cdp, "shell-ui", "http://127.0.0.1:4123/", Duration::from_secs(2));
+        assert!(probe.is_none(), "expected None when Runtime.evaluate fails");
+        assert!(reload_host_shell_blocking(&cdp, "shell-ui", Duration::from_secs(2)));
+
+        assert_eq!(*attached_count.lock().unwrap(), 2);
+        assert_eq!(
+            detached.lock().unwrap().clone(),
+            vec!["probe-sid-1".to_string(), "probe-sid-2".to_string()],
+            "every probe and reload session must be detached with zero orphans"
+        );
     }
 }

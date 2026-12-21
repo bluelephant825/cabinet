@@ -1909,6 +1909,7 @@ async fn release_browser_run_v1(
 ) -> Result<Json<SchedulerOkResponse>, ApiError> {
     require_auth(&state, &headers)?;
     state.browser_runs.release(&run_id)?;
+    state.browser_automation.release_run(&run_id).await;
     Ok(Json(SchedulerOkResponse {
         ok: true,
         id: run_id,
@@ -2356,7 +2357,9 @@ async fn cancel_agent_run_v1(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<AgentRunInfo>, ApiError> {
     require_auth(&state, &headers)?;
-    Ok(Json(state.runner.cancel(&id)?))
+    let cancelled = state.runner.cancel(&id)?;
+    state.browser_automation.release_run(&id).await;
+    Ok(Json(cancelled))
 }
 
 #[utoipa::path(

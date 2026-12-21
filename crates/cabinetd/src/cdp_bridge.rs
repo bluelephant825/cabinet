@@ -331,8 +331,18 @@ async fn serve_bridge_socket(mut ws: WebSocket, state: BridgeServerState) {
     }
 
     let claimed_sessions: Vec<String> = policy.lock().unwrap().sessions.iter().cloned().collect();
-    for sid in claimed_sessions {
-        state.transport.release_isolated_session(&sid);
+    for sid in &claimed_sessions {
+        state.transport.release_isolated_session(sid);
+        if sid != &root_session_id {
+            let _ = state
+                .transport
+                .send_command(
+                    "Target.detachFromTarget",
+                    Some(json!({ "sessionId": sid })),
+                    None,
+                )
+                .await;
+        }
     }
     let _ = state
         .transport
@@ -359,11 +369,13 @@ fn make_isolated_event_handler(
                     .and_then(|m| m.get("sessionId"))
                     .and_then(Value::as_str);
                 let info = params.and_then(|m| m.get("targetInfo"));
-                let visible = info
+                let target_id = info.and_then(|inf| inf.get("targetId")).and_then(Value::as_str);
+                let visible_owned = info
                     .and_then(|inf| is_visible_target(inf, hidden_origin.as_deref()))
-                    .is_some();
+                    .is_some()
+                    && target_id.is_some_and(|tid| p.owned_targets.contains(tid));
                 if let Some(sid) = child_sid {
-                    if info.is_some() && !visible {
+                    if !visible_owned {
                         return;
                     }
                     let sid_owned = sid.to_string();
@@ -377,34 +389,50 @@ fn make_isolated_event_handler(
                         let _ = transport.claim_isolated_session(sid_owned, self_handler);
                     }
                 }
-                if info.is_some() && !visible {
+                if !visible_owned {
                     return;
                 }
             }
             "Target.detachedFromTarget" => {
-                if let Some(sid) = params
+                let Some(sid) = params
                     .and_then(|m| m.get("sessionId"))
                     .and_then(Value::as_str)
-                {
-                    p.sessions.remove(sid);
-                    transport.release_isolated_session(sid);
+                else {
+                    return;
+                };
+                if !p.sessions.remove(sid) {
+                    return;
                 }
+                transport.release_isolated_session(sid);
             }
-            "Target.targetCreated" | "Target.targetInfoChanged" => {
+            "Target.targetCreated" => {
                 let Some(info) = params.and_then(|m| m.get("targetInfo")) else {
                     return;
                 };
                 let Some(tid) = is_visible_target(info, hidden_origin.as_deref()) else {
                     return;
                 };
-                p.visible_targets.insert(tid.clone());
-                if event.method == "Target.targetCreated" {
-                    if let Some(opener) = info.get("openerId").and_then(Value::as_str) {
-                        if p.owned_targets.contains(opener) {
-                            p.owned_targets.insert(tid);
-                        }
-                    }
+                let owned_by_opener = info
+                    .get("openerId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|opener| p.owned_targets.contains(opener));
+                if !p.owned_targets.contains(&tid) && !owned_by_opener {
+                    return;
                 }
+                p.owned_targets.insert(tid.clone());
+                p.visible_targets.insert(tid);
+            }
+            "Target.targetInfoChanged" => {
+                let Some(info) = params.and_then(|m| m.get("targetInfo")) else {
+                    return;
+                };
+                let Some(tid) = is_visible_target(info, hidden_origin.as_deref()) else {
+                    return;
+                };
+                if !p.owned_targets.contains(&tid) {
+                    return;
+                }
+                p.visible_targets.insert(tid);
             }
             "Target.targetDestroyed" => {
                 let Some(tid) = params
@@ -413,7 +441,7 @@ fn make_isolated_event_handler(
                 else {
                     return;
                 };
-                if !p.visible_targets.contains(tid) && !p.owned_targets.contains(tid) {
+                if !p.owned_targets.contains(tid) {
                     return;
                 }
                 p.visible_targets.remove(tid);
@@ -503,6 +531,7 @@ async fn forward_rpc_request(
             .and_then(Value::as_str)
             .unwrap_or("");
         if target_id.is_empty()
+            || !target_owned
             || !refresh_visible_target(target_id, &root_session_id, state, policy).await
         {
             return Err(CoreError::NotFound(
@@ -538,11 +567,12 @@ async fn forward_rpc_request(
                         if let Some(tid) =
                             is_visible_target(info, state.hidden_origin.as_deref())
                         {
-                            p.visible_targets.insert(tid);
-                            true
-                        } else {
-                            false
+                            if p.owned_targets.contains(&tid) {
+                                p.visible_targets.insert(tid);
+                                return true;
+                            }
                         }
+                        false
                     })
                     .cloned()
                     .collect()
@@ -777,7 +807,7 @@ mod tests {
             json!({ "targetId": "ext-tab", "type": "page", "url": "chrome-extension://abcdefghijklmnopabcdefghijklmnop/panel.html" }),
         ]));
         let bridge = CdpBridge::start(
-            transport,
+            Arc::clone(&transport),
             Some("http://127.0.0.1:3002".into()),
         )
         .await
@@ -812,17 +842,22 @@ mod tests {
             .unwrap();
         assert!(read_http_head(&mut bad_origin).await.starts_with("HTTP/1.1 403"));
 
-        // 4. Connected client gets filtered targets, can attach/create/close owned tab, cannot close user tab
+        // 4. Connected client sees ZERO pre-existing user/UI/extension tabs until it creates an owned tab
         let mut ws = ws_connect(addr, &cap_path).await;
 
         ws_send_text(&mut ws, &json!({ "id": 1, "method": "Target.getTargets", "params": {} }).to_string()).await;
         let targets_resp = ws_recv_text(&mut ws).await;
         let infos = targets_resp["result"]["targetInfos"].as_array().unwrap();
-        assert_eq!(infos.len(), 1);
-        assert_eq!(infos[0]["targetId"], "user-tab-1");
+        assert_eq!(infos.len(), 0, "pre-existing user/UI/extension tabs must not be visible");
 
-        // Attaching to hidden UI target is rejected
+        // Attaching to hidden UI target or pre-existing user tab is rejected
         ws_send_text(&mut ws, &json!({ "id": 2, "method": "Target.attachToTarget", "params": { "targetId": "ui-tab", "flatten": true } }).to_string()).await;
+        assert!(ws_recv_text(&mut ws).await["error"].is_object());
+
+        ws_send_text(&mut ws, &json!({ "id": 21, "method": "Target.attachToTarget", "params": { "targetId": "user-tab-1", "flatten": true } }).to_string()).await;
+        assert!(ws_recv_text(&mut ws).await["error"].is_object());
+
+        ws_send_text(&mut ws, &json!({ "id": 22, "method": "Target.activateTarget", "params": { "targetId": "user-tab-1" } }).to_string()).await;
         assert!(ws_recv_text(&mut ws).await["error"].is_object());
 
         // Closing pre-existing user tab is refused
@@ -833,10 +868,35 @@ mod tests {
         ws_send_text(&mut ws, &json!({ "id": 4, "method": "Runtime.evaluate", "params": { "expression": "1+1" } }).to_string()).await;
         assert!(ws_recv_text(&mut ws).await["error"].is_object());
 
-        // Creating an owned target works, attaches session, navigates page domain, and closes cleanly
+        // Creating an owned target works, appears in getTargets, attaches session, navigates page domain
         ws_send_text(&mut ws, &json!({ "id": 5, "method": "Target.createTarget", "params": { "url": "https://example.org" } }).to_string()).await;
         let created = ws_recv_text(&mut ws).await;
         let owned_tid = created["result"]["targetId"].as_str().unwrap().to_string();
+
+        ws_send_text(&mut ws, &json!({ "id": 51, "method": "Target.getTargets", "params": {} }).to_string()).await;
+        let after_create = ws_recv_text(&mut ws).await;
+        let after_infos = after_create["result"]["targetInfos"].as_array().unwrap();
+        assert_eq!(after_infos.len(), 1);
+        assert_eq!(after_infos[0]["targetId"], owned_tid);
+
+        // Second isolated bridge (run-2) cannot see, attach, activate, or close run-1's tab
+        let bridge2 = CdpBridge::start(
+            Arc::clone(&transport),
+            Some("http://127.0.0.1:3002".into()),
+        )
+        .await
+        .unwrap();
+        let (addr2, cap_path2) = bridge2.endpoint().strip_prefix("ws://").unwrap().split_once('/').unwrap();
+        let mut ws2 = ws_connect(addr2, &format!("/{cap_path2}")).await;
+        ws_send_text(&mut ws2, &json!({ "id": 1, "method": "Target.getTargets", "params": {} }).to_string()).await;
+        let list2 = ws_recv_text(&mut ws2).await;
+        assert_eq!(list2["result"]["targetInfos"].as_array().unwrap().len(), 0);
+        ws_send_text(&mut ws2, &json!({ "id": 2, "method": "Target.attachToTarget", "params": { "targetId": owned_tid, "flatten": true } }).to_string()).await;
+        assert!(ws_recv_text(&mut ws2).await["error"].is_object());
+        ws_send_text(&mut ws2, &json!({ "id": 3, "method": "Target.closeTarget", "params": { "targetId": owned_tid } }).to_string()).await;
+        assert!(ws_recv_text(&mut ws2).await["error"].is_object());
+        drop(ws2);
+        bridge2.close().await;
 
         ws_send_text(&mut ws, &json!({ "id": 6, "method": "Target.attachToTarget", "params": { "targetId": owned_tid, "flatten": true } }).to_string()).await;
         let attached = ws_recv_text(&mut ws).await;
@@ -852,5 +912,45 @@ mod tests {
 
         drop(ws);
         bridge.close().await;
+    }
+
+    #[test]
+    fn isolated_event_handler_drops_events_for_non_owned_targets() {
+        let transport: Arc<dyn BridgeCdpTransport> = Arc::new(MockCdp::new(vec![]));
+        let mut sessions = HashSet::new();
+        sessions.insert("root-1".to_string());
+        let mut owned = HashSet::new();
+        owned.insert("owned-1".to_string());
+        let policy = Arc::new(Mutex::new(ConnectionPolicyState {
+            root_session_id: "root-1".into(),
+            sessions,
+            owned_targets: owned,
+            visible_targets: HashSet::new(),
+        }));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let handler = make_isolated_event_handler(
+            Arc::clone(&policy),
+            transport,
+            Some("http://127.0.0.1:3002".into()),
+            tx,
+        );
+
+        // User tab event must be dropped
+        handler(CdpEventMessage {
+            method: "Target.targetCreated".into(),
+            params: Some(json!({ "targetInfo": { "targetId": "user-tab", "type": "page", "url": "https://example.com/" } })),
+            session_id: Some("root-1".into()),
+        });
+        assert!(rx.try_recv().is_err());
+
+        // Child popup opened by owned-1 IS adopted and forwarded
+        handler(CdpEventMessage {
+            method: "Target.targetCreated".into(),
+            params: Some(json!({ "targetInfo": { "targetId": "popup-1", "type": "page", "url": "https://example.org/popup", "openerId": "owned-1" } })),
+            session_id: Some("root-1".into()),
+        });
+        let forwarded = rx.try_recv().expect("expected opener-attributed popup event");
+        assert!(forwarded.contains("popup-1"));
+        assert!(policy.lock().unwrap().owned_targets.contains("popup-1"));
     }
 }
