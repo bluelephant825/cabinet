@@ -13,8 +13,13 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useBrowserStore } from "@/stores/browser-store";
-import type { SessionSnapshotPreview } from "@/lib/browser/session-snapshots";
+import type {
+  ResearchSessionSnapshot,
+  SessionSnapshotPreview,
+} from "@/lib/browser/session-snapshots";
 import { displayDomainFor } from "@/lib/browser/sidecar-client";
+
+const EMPTY_SNAPSHOTS: ResearchSessionSnapshot[] = [];
 
 export type SessionSnapshotsDialogProps = {
   open: boolean;
@@ -32,7 +37,7 @@ export function SessionSnapshotsDialog({
   const tabs = useBrowserStore((s) => s.tabs);
   const tabRoomMap = useBrowserStore((s) => s.tabRoomMap);
   const sessionSettings = useBrowserStore((s) => s.sessionSettings);
-  const snapshots = useBrowserStore((s) => s.sessionSnapshotsByRoom[room] ?? []);
+  const snapshots = useBrowserStore((s) => s.sessionSnapshotsByRoom[room] ?? EMPTY_SNAPSHOTS);
   const corruptedMessage = useBrowserStore((s) => s.sessionsCorruptedByRoom[room] ?? null);
   const loadRoomSessionSnapshots = useBrowserStore((s) => s.loadRoomSessionSnapshots);
   const saveRoomSessionSnapshot = useBrowserStore((s) => s.saveRoomSessionSnapshot);

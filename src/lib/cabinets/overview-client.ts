@@ -27,6 +27,25 @@ function keyFor(path: string, visibility: CabinetVisibilityMode) {
   return `${path}::${visibility}`;
 }
 
+const RETRY_DELAYS_MS = [250, 600];
+
+async function fetchOverviewWithRetry(url: string): Promise<Response> {
+  let attempt = 0;
+  for (;;) {
+    try {
+      return await fetch(url);
+    } catch (err) {
+      // Retry only transient network failures (e.g. cold desktop startup race).
+      if (!(err instanceof TypeError) || attempt >= RETRY_DELAYS_MS.length) {
+        throw err;
+      }
+      const delay = RETRY_DELAYS_MS[attempt];
+      attempt += 1;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
 export async function fetchCabinetOverviewClient(
   path: string,
   visibility: CabinetVisibilityMode,
@@ -60,7 +79,7 @@ export async function fetchCabinetOverviewClient(
 
   const params = new URLSearchParams({ path, visibility });
   const promise = (async () => {
-    const res = await fetch(`/api/cabinets/overview?${params.toString()}`);
+    const res = await fetchOverviewWithRetry(`/api/cabinets/overview?${params.toString()}`);
     if (handleStaleResponse(res)) {
       // Active cabinet switched on disk; recovery (reload) is under way. Don't
       // cache this transient null so a fresh process refetches after reload.

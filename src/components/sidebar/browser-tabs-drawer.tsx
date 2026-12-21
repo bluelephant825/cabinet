@@ -76,6 +76,9 @@ import {
 } from "@/lib/browser/sidecar-client";
 import { SiteFavicon } from "./site-favicon";
 import { SessionSnapshotsDialog } from "./session-snapshots-dialog";
+import type { ResearchSessionSnapshot } from "@/lib/browser/session-snapshots";
+
+const EMPTY_SNAPSHOTS: ResearchSessionSnapshot[] = [];
 
 function normalizeUrlKey(raw: string): string {
   try {
@@ -542,7 +545,9 @@ export function BrowserTabsDrawer() {
   const reorderRoomTabs = useBrowserStore((s) => s.reorderRoomTabs);
   const setBookmarkDialogRequest = useBrowserStore((s) => s.setBookmarkDialogRequest);
   const sessionSettings = useBrowserStore((s) => s.sessionSettings);
-  const sessionSnapshots = useBrowserStore((s) => s.sessionSnapshotsByRoom[s.activeRoom] ?? []);
+  const sessionSnapshots = useBrowserStore(
+    (s) => s.sessionSnapshotsByRoom[s.activeRoom] ?? EMPTY_SNAPSHOTS,
+  );
   const sessionsCorrupted = useBrowserStore((s) => s.sessionsCorruptedByRoom[s.activeRoom] ?? null);
   const loadSessionSettings = useBrowserStore((s) => s.loadSessionSettings);
   const loadRoomSessionSnapshots = useBrowserStore((s) => s.loadRoomSessionSnapshots);
@@ -565,11 +570,14 @@ export function BrowserTabsDrawer() {
   }, [activeRoom, loadWorkspace]);
 
   useEffect(() => {
-    if (!sessionSettings) {
+    if (!useBrowserStore.getState().sessionSettings) {
       void loadSessionSettings();
     }
+  }, [loadSessionSettings]);
+
+  useEffect(() => {
     void loadRoomSessionSnapshots(activeRoom);
-  }, [activeRoom, sessionSettings, loadSessionSettings, loadRoomSessionSnapshots]);
+  }, [activeRoom, loadRoomSessionSnapshots]);
 
   useEffect(() => {
     const onNewTab = () => {
