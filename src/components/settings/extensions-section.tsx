@@ -7,6 +7,7 @@ import { Switch } from "@/components/ui/switch";
 import { Blocks, Trash2, Loader2, Settings, Download, Play, RotateCw, FolderOpen } from "lucide-react";
 import { showError } from "@/lib/ui/toast";
 import { useAppStore } from "@/stores/app-store";
+import { useBrowserStore } from "@/stores/browser-store";
 import { ROOT_CABINET_PATH } from "@/lib/cabinets/paths";
 import { useDaemonChannel } from "@/hooks/use-daemon-channel";
 import {
@@ -84,7 +85,10 @@ export function ExtensionsSection() {
 
   const refreshSessionSettings = useCallback(() => {
     void getResearchSessionSettings()
-      .then(setSessionSettings)
+      .then((data) => {
+        setSessionSettings(data);
+        useBrowserStore.setState({ sessionSettings: data });
+      })
       .catch(() => {});
   }, []);
 
@@ -279,6 +283,7 @@ export function ExtensionsSection() {
     try {
       const updated = await updateResearchSessionSettings(patch);
       setSessionSettings(updated);
+      useBrowserStore.setState({ sessionSettings: updated });
       showToast(
         "success",
         patch.enabled === undefined

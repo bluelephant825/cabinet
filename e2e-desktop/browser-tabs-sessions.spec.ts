@@ -96,4 +96,43 @@ test.describe("Browser tabs drawer, sessions dialog, and startup fetch retry", (
     ).toBeVisible({ timeout: 10_000 });
     expect(pageErrors).toEqual([]);
   });
+
+  test("toggling Research session snapshots ON in Settings shows Sessions button without reload", async ({
+    page,
+    request,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    // Start explicitly disabled
+    const disableRes = await request.post(`${instance.appUrl}/api/browser/sessions/settings`, {
+      data: { enabled: false },
+    });
+    expect(disableRes.ok()).toBe(true);
+
+    // 1. Open Tabs first so BrowserTabsDrawer caches { enabled: false }
+    await page.goto(`${instance.appUrl}/`, { waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("tab", { name: "Tabs" })).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("tab", { name: "Tabs" }).click();
+    await expect(page.getByRole("button", { name: "New tab folder", exact: true })).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(page.getByRole("button", { name: "Research session snapshots" })).toHaveCount(0);
+
+    // 2. Open Settings -> Extensions and toggle ON without reloading
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page.getByRole("link", { name: "Extensions", exact: true }).click();
+    const toggle = page.getByRole("switch", { name: "Enable research session snapshots" });
+    await expect(toggle).toBeVisible({ timeout: 10_000 });
+    await toggle.click();
+
+    // 3. Sessions button appears immediately in the sidebar Tabs drawer (no reload)
+    const sessionsBtn = page.getByRole("button", { name: "Research session snapshots" });
+    await expect(sessionsBtn).toBeVisible({ timeout: 10_000 });
+    await sessionsBtn.click();
+    await expect(
+      page.getByRole("heading", { name: "Research Session Snapshots" }),
+    ).toBeVisible({ timeout: 10_000 });
+    expect(pageErrors).toEqual([]);
+  });
 });

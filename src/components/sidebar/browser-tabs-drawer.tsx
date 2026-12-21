@@ -570,9 +570,7 @@ export function BrowserTabsDrawer() {
   }, [activeRoom, loadWorkspace]);
 
   useEffect(() => {
-    if (!useBrowserStore.getState().sessionSettings) {
-      void loadSessionSettings();
-    }
+    void loadSessionSettings();
   }, [loadSessionSettings]);
 
   useEffect(() => {
