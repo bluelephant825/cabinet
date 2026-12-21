@@ -141,6 +141,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         browser_automation,
         browser_extensions,
         browser_runs: AutomationRunRegistry::new(),
+        workspace_write_lock: Arc::new(std::sync::Mutex::new(())),
         chromium,
         db,
         search,

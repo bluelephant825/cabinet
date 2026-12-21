@@ -44,6 +44,9 @@ export type SidecarTab = {
   url: string;
   title: string;
   active: boolean;
+  private?: boolean;
+  incognito?: boolean;
+  agentOwned?: boolean;
 };
 
 export type TabNavigationEntry = {
@@ -85,6 +88,8 @@ export type BrowserFavoriteItem = {
   title: string;
   faviconUrl?: string;
   tabId?: string;
+  targetId?: string;
+  [key: string]: unknown;
 };
 
 export type BrowserFolderTabItem = {
@@ -93,6 +98,11 @@ export type BrowserFolderTabItem = {
   title: string;
   faviconUrl?: string;
   tabId?: string;
+  targetId?: string;
+  private?: boolean;
+  incognito?: boolean;
+  agentOwned?: boolean;
+  [key: string]: unknown;
 };
 
 export type BrowserTabFolder = {
@@ -101,21 +111,46 @@ export type BrowserTabFolder = {
   collapsed: boolean;
   color?: string;
   items: BrowserFolderTabItem[];
+  [key: string]: unknown;
 };
 
 export type BrowserRoomOpenTab = {
+  id?: string;
   tabId?: string;
+  targetId?: string;
   url: string;
   title: string;
   faviconUrl?: string;
+  private?: boolean;
+  incognito?: boolean;
+  agentOwned?: boolean;
+  [key: string]: unknown;
 };
 
 export type BrowserWorkspace = {
   version: 1;
+  generation?: number;
   favorites: BrowserFavoriteItem[];
   folders: BrowserTabFolder[];
   openTabs: BrowserRoomOpenTab[];
   lastActiveUrl: string | null;
+  lastActiveItemId?: string | null;
+  windowId?: string;
+  corrupted?: boolean;
+  recoveryAvailable?: boolean;
+  error?: string;
+  [key: string]: unknown;
+};
+
+export type SaveBrowserWorkspaceResult = {
+  ok: boolean;
+  status: number;
+  conflict?: boolean;
+  corrupted?: boolean;
+  generation?: number;
+  currentGeneration?: number;
+  workspace?: BrowserWorkspace;
+  error?: string;
 };
 
 export type SidecarExtension = {
@@ -216,45 +251,131 @@ export async function fetchBrowserWorkspace(room?: string): Promise<BrowserWorks
   return (await res.json()) as BrowserWorkspace;
 }
 
-function omitTabId<T extends { tabId?: string }>(item: T): Omit<T, "tabId"> {
-  const { tabId: _omitted, ...rest } = item;
-  void _omitted;
-  return rest;
+function omitTransientTabFields<T extends { tabId?: string; targetId?: string }>(item: T): T {
+  const { tabId: _omittedTab, targetId: _omittedTarget, ...rest } = item;
+  void _omittedTab;
+  void _omittedTarget;
+  return rest as T;
+}
+
+function isDurableHttpItem(item: {
+  url?: unknown;
+  private?: unknown;
+  incognito?: unknown;
+  agentOwned?: unknown;
+}): boolean {
+  if (item.private === true || item.incognito === true || item.agentOwned === true) {
+    return false;
+  }
+  if (typeof item.url !== "string") return false;
+  return /^https?:\/\//i.test(item.url.trim());
 }
 
 /**
- * Strip ephemeral CDP `tabId` / `targetId` fields before writing a room
- * `browser-workspace.json` snapshot to disk so durable state never persists
- * transient process target identifiers.
+ * Strip ephemeral CDP `tabId` / `targetId` fields and transient control flags
+ * before writing a room `browser-workspace.json` snapshot to disk so durable
+ * state never persists transient process identifiers, private tabs, or agent grants.
+ * Preserves unknown additive fields, item order, and legitimate duplicate URLs.
  */
 export function stripTransientTabIds(workspace: BrowserWorkspace): BrowserWorkspace {
+  const {
+    corrupted: _c,
+    recoveryAvailable: _r,
+    error: _e,
+    expectedGeneration: _eg,
+    room: _room,
+    ...restWorkspace
+  } = workspace as BrowserWorkspace & { expectedGeneration?: unknown; room?: unknown };
+  void _c;
+  void _r;
+  void _e;
+  void _eg;
+  void _room;
   return {
-    ...workspace,
-    favorites: (workspace.favorites ?? []).map(omitTabId),
+    ...restWorkspace,
+    favorites: (workspace.favorites ?? []).map(omitTransientTabFields),
     folders: (workspace.folders ?? []).map((folder) => ({
       ...folder,
-      items: (folder.items ?? []).map(omitTabId),
+      items: (folder.items ?? []).filter(isDurableHttpItem).map(omitTransientTabFields),
     })),
-    openTabs: (workspace.openTabs ?? []).map(omitTabId),
+    openTabs: (workspace.openTabs ?? []).filter(isDurableHttpItem).map(omitTransientTabFields),
+  };
+}
+
+export async function saveBrowserWorkspaceWithResult(
+  workspace: BrowserWorkspace,
+  room?: string,
+  opts?: { keepalive?: boolean; expectedGeneration?: number; recover?: boolean },
+): Promise<SaveBrowserWorkspaceResult> {
+  const sanitized = stripTransientTabIds(workspace);
+  const params = new URLSearchParams();
+  if (room) params.set("room", room);
+  if (opts?.recover) params.set("recover", "1");
+  if (typeof opts?.expectedGeneration === "number") {
+    params.set("expectedGeneration", String(opts.expectedGeneration));
+  }
+  const qs = params.toString();
+  const payload = {
+    ...sanitized,
+    ...(room ? { room } : {}),
+    ...(typeof opts?.expectedGeneration === "number"
+      ? { expectedGeneration: opts.expectedGeneration }
+      : {}),
+  };
+  const res = await fetch(`/api/browser/workspace${qs ? `?${qs}` : ""}`, {
+    method: "PUT",
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload),
+    ...(opts?.keepalive ? { keepalive: true } : {}),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    workspace?: BrowserWorkspace;
+    generation?: number;
+    currentGeneration?: number;
+    code?: string;
+    corrupted?: boolean;
+    error?: string;
+  };
+  if (res.status === 409) {
+    const corrupted = data.code === "corrupted_workspace" || data.corrupted === true;
+    return {
+      ok: false,
+      status: 409,
+      conflict: !corrupted,
+      corrupted,
+      currentGeneration:
+        typeof data.currentGeneration === "number" ? data.currentGeneration : undefined,
+      workspace: data.workspace,
+      error: data.error,
+    };
+  }
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: res.status,
+      error: data.error ?? `Request failed (${res.status})`,
+    };
+  }
+  return {
+    ok: true,
+    status: res.status,
+    generation:
+      typeof data.generation === "number"
+        ? data.generation
+        : typeof data.workspace?.generation === "number"
+          ? data.workspace.generation
+          : undefined,
+    workspace: data.workspace ?? sanitized,
   };
 }
 
 export async function saveBrowserWorkspace(
   workspace: BrowserWorkspace,
   room?: string,
-  opts?: { keepalive?: boolean },
+  opts?: { keepalive?: boolean; expectedGeneration?: number; recover?: boolean },
 ): Promise<BrowserWorkspace> {
-  const sanitized = stripTransientTabIds(workspace);
-  const qs = room ? `?room=${encodeURIComponent(room)}` : "";
-  const res = await fetch(`/api/browser/workspace${qs}`, {
-    method: "PUT",
-    headers: JSON_HEADERS,
-    body: JSON.stringify(room ? { ...sanitized, room } : sanitized),
-    ...(opts?.keepalive ? { keepalive: true } : {}),
-  });
-  if (!res.ok) return sanitized;
-  const data = (await res.json()) as { workspace?: BrowserWorkspace };
-  return data.workspace ?? sanitized;
+  const result = await saveBrowserWorkspaceWithResult(workspace, room, opts);
+  return result.workspace ?? stripTransientTabIds(workspace);
 }
 
 export async function fetchBrowserHistory(opts?: {

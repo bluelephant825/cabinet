@@ -528,30 +528,66 @@ pub struct BrowserOkResponse {
     pub ok: bool,
 }
 
-fn strip_ephemeral_tab_id(item: Value) -> Value {
+fn strip_ephemeral_tab_fields(item: Value) -> Value {
     match item {
         Value::Object(mut map) => {
             map.remove("tabId");
+            map.remove("targetId");
             Value::Object(map)
         }
         other => other,
     }
 }
 
+fn is_non_durable_workspace_item(item: &Value) -> bool {
+    let Some(map) = item.as_object() else {
+        return true;
+    };
+    if map.get("private").and_then(Value::as_bool) == Some(true)
+        || map.get("incognito").and_then(Value::as_bool) == Some(true)
+        || map.get("agentOwned").and_then(Value::as_bool) == Some(true)
+    {
+        return true;
+    }
+    let url = map.get("url").and_then(Value::as_str).unwrap_or("").trim();
+    let lower = url.to_ascii_lowercase();
+    !(lower.starts_with("http://") || lower.starts_with("https://"))
+}
+
+/// Parse raw `browser-workspace.json` bytes, distinguishing valid JSON objects
+/// from corrupted/malformed JSON so callers never overwrite broken state silently.
+pub fn parse_durable_browser_workspace_bytes(bytes: &[u8]) -> Result<Value, String> {
+    let parsed: Value = serde_json::from_slice(bytes)
+        .map_err(|e| format!("Workspace JSON parse error: {e}"))?;
+    if !parsed.is_object() {
+        return Err("Workspace JSON root must be an object".into());
+    }
+    Ok(parsed)
+}
+
 /// Normalize a durable per-room `browser-workspace.json` document while stripping
-/// ephemeral CDP `tabId` / `targetId` fields and preserving additive unknown fields.
+/// ephemeral CDP `tabId` / `targetId` fields, excluding private/agent-owned tabs,
+/// preserving legitimate duplicate URLs and item order, and preserving additive
+/// unknown fields at every object level.
 pub fn sanitize_durable_browser_workspace(raw: Option<&Value>) -> Value {
     let obj = raw.and_then(Value::as_object);
     let favorites: Vec<Value> = obj
         .and_then(|o| o.get("favorites"))
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().cloned().map(strip_ephemeral_tab_id).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter(|item| item.is_object())
+                .cloned()
+                .map(strip_ephemeral_tab_fields)
+                .collect()
+        })
         .unwrap_or_default();
     let folders: Vec<Value> = obj
         .and_then(|o| o.get("folders"))
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
+                .filter(|folder| folder.is_object())
                 .cloned()
                 .map(|folder| match folder {
                     Value::Object(mut f) => {
@@ -559,7 +595,12 @@ pub fn sanitize_durable_browser_workspace(raw: Option<&Value>) -> Value {
                             .get("items")
                             .and_then(Value::as_array)
                             .map(|items| {
-                                items.iter().cloned().map(strip_ephemeral_tab_id).collect()
+                                items
+                                    .iter()
+                                    .filter(|item| !is_non_durable_workspace_item(item))
+                                    .cloned()
+                                    .map(strip_ephemeral_tab_fields)
+                                    .collect()
                             })
                             .unwrap_or_else(Vec::new);
                         f.insert("items".to_string(), Value::Array(items));
@@ -573,25 +614,51 @@ pub fn sanitize_durable_browser_workspace(raw: Option<&Value>) -> Value {
     let open_tabs: Vec<Value> = obj
         .and_then(|o| o.get("openTabs"))
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().cloned().map(strip_ephemeral_tab_id).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter(|item| !is_non_durable_workspace_item(item))
+                .cloned()
+                .map(strip_ephemeral_tab_fields)
+                .collect()
+        })
         .unwrap_or_default();
     let last_active_url = obj
         .and_then(|o| o.get("lastActiveUrl"))
         .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|u| {
+            let lower = u.to_ascii_lowercase();
+            lower.starts_with("http://") || lower.starts_with("https://")
+        })
         .map(str::to_string);
+    let generation = obj
+        .and_then(|o| o.get("generation"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
 
     let mut out = serde_json::Map::new();
     if let Some(o) = obj {
         for (k, v) in o {
             if !matches!(
                 k.as_str(),
-                "version" | "favorites" | "folders" | "openTabs" | "lastActiveUrl" | "room"
+                "version"
+                    | "favorites"
+                    | "folders"
+                    | "openTabs"
+                    | "lastActiveUrl"
+                    | "generation"
+                    | "room"
+                    | "expectedGeneration"
+                    | "corrupted"
+                    | "recoveryAvailable"
+                    | "error"
             ) {
                 out.insert(k.clone(), v.clone());
             }
         }
     }
     out.insert("version".to_string(), json!(1));
+    out.insert("generation".to_string(), json!(generation));
     out.insert("favorites".to_string(), Value::Array(favorites));
     out.insert("folders".to_string(), Value::Array(folders));
     out.insert("openTabs".to_string(), Value::Array(open_tabs));
@@ -3716,6 +3783,7 @@ mod tests {
         });
         let sanitized = sanitize_durable_browser_workspace(Some(&input));
         assert_eq!(sanitized["version"], 1);
+        assert_eq!(sanitized["generation"], 0);
         assert_eq!(sanitized["futureFlag"], true);
         assert!(sanitized.get("room").is_none());
         assert!(sanitized["favorites"][0].get("tabId").is_none());
@@ -3724,8 +3792,51 @@ mod tests {
         assert!(sanitized["openTabs"][0].get("tabId").is_none());
         assert_eq!(sanitized["lastActiveUrl"], "https://rust-lang.org");
 
+        // Drops private, incognito, agentOwned, and non-http tabs while preserving duplicates & unknown fields
+        let rich = json!({
+            "version": 1,
+            "generation": 7,
+            "futureRoot": { "nested": 1 },
+            "favorites": [{ "id": "f1", "url": "https://a.example", "targetId": "T1", "extraFav": true }],
+            "folders": [],
+            "openTabs": [
+                { "id": "t1", "url": "https://dup.example/doc", "title": "First", "tabId": "C1", "targetId": "T2", "note": "keep1" },
+                { "id": "t2", "url": "https://dup.example/doc", "title": "Second", "note": "keep2" },
+                { "id": "t3", "url": "https://priv.example", "private": true },
+                { "id": "t4", "url": "https://incog.example", "incognito": true },
+                { "id": "t5", "url": "https://agent.example", "agentOwned": true },
+                { "id": "t6", "url": "about:blank" }
+            ],
+            "lastActiveUrl": "https://dup.example/doc",
+            "expectedGeneration": 6,
+            "corrupted": true,
+            "recoveryAvailable": true
+        });
+        let s2 = sanitize_durable_browser_workspace(Some(&rich));
+        assert_eq!(s2["generation"], 7);
+        assert!(s2.get("expectedGeneration").is_none());
+        assert!(s2.get("corrupted").is_none());
+        assert!(s2.get("recoveryAvailable").is_none());
+        assert_eq!(s2["futureRoot"]["nested"], 1);
+        assert!(s2["favorites"][0].get("targetId").is_none());
+        assert_eq!(s2["favorites"][0]["extraFav"], true);
+        let tabs = s2["openTabs"].as_array().unwrap();
+        assert_eq!(tabs.len(), 2, "must preserve legitimate duplicate URLs and drop private/agentOwned/about:blank");
+        assert_eq!(tabs[0]["id"], "t1");
+        assert_eq!(tabs[0]["note"], "keep1");
+        assert!(tabs[0].get("tabId").is_none());
+        assert!(tabs[0].get("targetId").is_none());
+        assert_eq!(tabs[1]["id"], "t2");
+        assert_eq!(tabs[1]["note"], "keep2");
+
+        // parse_durable_browser_workspace_bytes distinguishes malformed JSON from valid objects
+        assert!(parse_durable_browser_workspace_bytes(b"{not-json").is_err());
+        assert!(parse_durable_browser_workspace_bytes(b"[1,2,3]").is_err());
+        assert!(parse_durable_browser_workspace_bytes(br#"{"version":1}"#).is_ok());
+
         let fallback = sanitize_durable_browser_workspace(Some(&json!("malformed")));
         assert_eq!(fallback["version"], 1);
+        assert_eq!(fallback["generation"], 0);
         assert_eq!(fallback["favorites"], json!([]));
         assert_eq!(fallback["folders"], json!([]));
         assert_eq!(fallback["openTabs"], json!([]));

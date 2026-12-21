@@ -11,7 +11,7 @@ import {
   listTabs as listSidecarTabsApi,
   openTab as openSidecarTabApi,
   recordBrowserHistory,
-  saveBrowserWorkspace,
+  saveBrowserWorkspaceWithResult,
   type BrowserFavoriteItem,
   type BrowserFolderTabItem,
   type BrowserRoomOpenTab,
@@ -68,11 +68,43 @@ function isPersistableTabUrl(raw: string | null | undefined): boolean {
   return /^https?:\/\//i.test(trimmed);
 }
 
+function isNonDurableLiveTab(tab: SidecarTab): boolean {
+  return tab.private === true || tab.incognito === true || tab.agentOwned === true;
+}
+
+/**
+ * Assign deterministic stable item IDs to pre-P1 `openTabs` entries that lack
+ * an `id`, preserving all unknown fields, order, and legitimate duplicate URLs.
+ */
+export function assignStableOpenTabIds(openTabs: BrowserRoomOpenTab[]): BrowserRoomOpenTab[] {
+  const usedIds = new Set<string>();
+  return openTabs.map((entry, idx) => {
+    let id = typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : "";
+    if (!id || usedIds.has(id)) {
+      let candidate = `tab-legacy-${idx}`;
+      let bump = 0;
+      while (usedIds.has(candidate)) {
+        bump += 1;
+        candidate = `tab-legacy-${idx}-${bump}`;
+      }
+      id = candidate;
+    }
+    usedIds.add(id);
+    return { ...entry, id };
+  });
+}
+
 /**
  * Merge live Chromium tabs for a room into that room's persisted `openTabs`
  * list without wiping saved tabs from a prior session (e.g. when Chromium
- * cold-starts with only `about:blank`). Tabs already represented in favorites
- * or folders are excluded so they never duplicate.
+ * cold-starts with only `about:blank`).
+ *
+ * Identity & duplicate policy (A2a):
+ * - Matches live tabs by in-memory `tabId` first, then binds an unused live tab
+ *   to the first unbound saved slot with the same normalized URL.
+ * - Preserves legitimate duplicate URLs (never deduplicates distinct items).
+ * - Preserves additive unknown fields on saved entries.
+ * - Excludes private, incognito, and agent-owned live tabs from durable state.
  */
 export function mergeLiveTabsIntoOpenTabs(
   existing: BrowserRoomOpenTab[],
@@ -93,9 +125,8 @@ export function mergeLiveTabsIntoOpenTabs(
   }
 
   const next: BrowserRoomOpenTab[] = [];
-  const seenUrlKeys = new Set<string>();
-
   for (const saved of existing) {
+    if (saved.private === true || saved.incognito === true || saved.agentOwned === true) continue;
     if (!isPersistableTabUrl(saved.url)) continue;
     const urlKey = normalizeUrlKey(saved.url);
     if (
@@ -106,12 +137,14 @@ export function mergeLiveTabsIntoOpenTabs(
     ) {
       continue;
     }
-    if (seenUrlKeys.has(urlKey)) continue;
-    seenUrlKeys.add(urlKey);
     next.push({ ...saved });
   }
 
+  const matchedSlots = new Set<number>();
+  const liveIds = new Set(liveRoomTabs.map((t) => t.id));
+
   for (const live of liveRoomTabs) {
+    if (isNonDurableLiveTab(live)) continue;
     if (!isPersistableTabUrl(live.url)) continue;
     const urlKey = normalizeUrlKey(live.url);
     if (
@@ -122,13 +155,24 @@ export function mergeLiveTabsIntoOpenTabs(
     ) {
       continue;
     }
-    // Prefer matching by live tabId so in-tab navigations update the existing
-    // vertical slot in place instead of spawning duplicate saved entries.
-    const idxById = next.findIndex((entry) => entry.tabId === live.id);
-    const idxByUrl = idxById >= 0 ? idxById : next.findIndex((entry) => normalizeUrlKey(entry.url) === urlKey);
+    // 1. Prefer exact in-memory tabId match so in-tab navigations update that slot in place.
+    const idxById = next.findIndex((entry, idx) => !matchedSlots.has(idx) && entry.tabId === live.id);
+    // 2. Otherwise bind to the first unmatched saved slot whose tabId is absent or no longer live
+    //    (e.g. after a Chromium restart) with the same normalized URL — keeping live duplicates distinct.
+    const idxByUrl =
+      idxById >= 0
+        ? idxById
+        : next.findIndex(
+            (entry, idx) =>
+              !matchedSlots.has(idx) &&
+              (!entry.tabId || !liveIds.has(entry.tabId)) &&
+              normalizeUrlKey(entry.url) === urlKey,
+          );
     const existingEntry = idxByUrl >= 0 ? next[idxByUrl] : undefined;
     const sameExistingUrl = existingEntry ? normalizeUrlKey(existingEntry.url) === urlKey : false;
     const updated: BrowserRoomOpenTab = {
+      ...(existingEntry ?? {}),
+      id: existingEntry?.id ?? makeId("tab"),
       tabId: live.id,
       url: live.url,
       title: live.title?.trim() || (sameExistingUrl ? existingEntry?.title : "") || live.url,
@@ -136,21 +180,14 @@ export function mergeLiveTabsIntoOpenTabs(
     };
     if (idxByUrl >= 0) {
       next[idxByUrl] = updated;
+      matchedSlots.add(idxByUrl);
     } else {
+      matchedSlots.add(next.length);
       next.push(updated);
     }
   }
 
-  // Deduplicate if an in-tab navigation landed on a URL already saved in another slot.
-  const deduped: BrowserRoomOpenTab[] = [];
-  const finalSeen = new Set<string>();
-  for (const entry of next) {
-    const key = normalizeUrlKey(entry.url);
-    if (finalSeen.has(key)) continue;
-    finalSeen.add(key);
-    deduped.push(entry);
-  }
-  return deduped;
+  return next;
 }
 
 function openTabsEqual(a: BrowserRoomOpenTab[], b: BrowserRoomOpenTab[]): boolean {
@@ -170,6 +207,63 @@ function openTabsEqual(a: BrowserRoomOpenTab[], b: BrowserRoomOpenTab[]): boolea
 
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingWorkspaces = new Map<string, BrowserWorkspace>();
+const loadSeqByRoom = new Map<string, number>();
+
+async function commitWorkspaceSave(
+  roomKey: string,
+  workspace: BrowserWorkspace,
+  opts?: { keepalive?: boolean; recover?: boolean },
+) {
+  const state = useBrowserStore.getState();
+  if (state.workspaceCorruptedByRoom[roomKey] && !opts?.recover) {
+    return;
+  }
+  const expectedGeneration = opts?.recover
+    ? undefined
+    : state.workspaceGenerationByRoom[roomKey];
+  try {
+    const res = await saveBrowserWorkspaceWithResult(workspace, roomKey, {
+      keepalive: opts?.keepalive,
+      expectedGeneration,
+      recover: opts?.recover,
+    });
+    if (res.corrupted) {
+      useBrowserStore.setState((s) => ({
+        workspaceCorruptedByRoom: {
+          ...s.workspaceCorruptedByRoom,
+          [roomKey]:
+            res.error ?? "Workspace file is corrupted; explicit recovery required before saving",
+        },
+      }));
+      return;
+    }
+    if (res.conflict) {
+      if (typeof res.currentGeneration === "number") {
+        useBrowserStore.setState((s) => ({
+          workspaceGenerationByRoom: {
+            ...s.workspaceGenerationByRoom,
+            [roomKey]: res.currentGeneration!,
+          },
+        }));
+      }
+      return;
+    }
+    if (res.ok) {
+      const nextGen =
+        typeof res.generation === "number"
+          ? res.generation
+          : (useBrowserStore.getState().workspaceGenerationByRoom[roomKey] ?? 0) + 1;
+      useBrowserStore.setState((s) => ({
+        workspaceGenerationByRoom: { ...s.workspaceGenerationByRoom, [roomKey]: nextGen },
+        workspaceCorruptedByRoom: opts?.recover
+          ? { ...s.workspaceCorruptedByRoom, [roomKey]: null }
+          : s.workspaceCorruptedByRoom,
+      }));
+    }
+  } catch {
+    // Keep in-memory state intact on transient network failure.
+  }
+}
 
 function flushPendingWorkspaceSaves() {
   for (const [roomKey, timer] of persistTimers.entries()) {
@@ -178,7 +272,7 @@ function flushPendingWorkspaceSaves() {
   }
   for (const [roomKey, workspace] of pendingWorkspaces.entries()) {
     pendingWorkspaces.delete(roomKey);
-    void saveBrowserWorkspace(workspace, roomKey, { keepalive: true }).catch(() => {});
+    void commitWorkspaceSave(roomKey, workspace, { keepalive: true });
   }
 }
 
@@ -188,6 +282,9 @@ if (typeof window !== "undefined") {
 }
 
 function scheduleWorkspaceSave(roomKey: string, workspace: BrowserWorkspace) {
+  if (useBrowserStore.getState().workspaceCorruptedByRoom[roomKey]) {
+    return;
+  }
   pendingWorkspaces.set(roomKey, workspace);
   const existing = persistTimers.get(roomKey);
   if (existing) clearTimeout(existing);
@@ -195,7 +292,7 @@ function scheduleWorkspaceSave(roomKey: string, workspace: BrowserWorkspace) {
     persistTimers.delete(roomKey);
     const latest = pendingWorkspaces.get(roomKey) ?? workspace;
     pendingWorkspaces.delete(roomKey);
-    void saveBrowserWorkspace(latest, roomKey).catch(() => {});
+    void commitWorkspaceSave(roomKey, latest);
   }, 200);
   persistTimers.set(roomKey, timer);
 }
@@ -214,6 +311,11 @@ interface BrowserStoreState {
   /** Per-room vertical tab workspaces (favorites, folders, openTabs). */
   workspaceByRoom: Record<string, BrowserWorkspace>;
   workspaceLoadedRooms: Record<string, boolean>;
+  workspaceGenerationByRoom: Record<string, number>;
+  workspaceCorruptedByRoom: Record<string, string | null>;
+  restoredRooms: Record<string, boolean>;
+  windowId: string;
+  closedWindowIds: Record<string, boolean>;
   /** Per-room bookmarks (synced with /api/browser/bookmarks?room=...). */
   bookmarksByRoom: Record<string, BookmarkFile>;
   bookmarksLoadingRoom: string | null;
@@ -222,7 +324,9 @@ interface BrowserStoreState {
 
   setActiveRoom: (room: string) => void;
   setSidecarStatus: (status: SidecarStatus | null, loaded?: boolean) => void;
-  setTabs: (tabs: SidecarTab[]) => void;
+  setTabs: (tabs: SidecarTab[], sourceWindowId?: string) => void;
+  markWindowClosed: (windowId: string) => void;
+  isWindowClosed: (windowId: string) => boolean;
   setActiveTabHistory: (tabId: string | null, history: TabNavigationHistory | null) => void;
   setBookmarkDialogRequest: (req: BookmarkDialogRequest | null) => void;
 
@@ -231,6 +335,11 @@ interface BrowserStoreState {
   refreshActiveTabHistory: (tabId?: string) => Promise<TabNavigationHistory | null>;
 
   loadWorkspace: (room?: string, force?: boolean) => Promise<BrowserWorkspace>;
+  recoverRoomWorkspace: (room?: string) => Promise<boolean>;
+  restoreRoomWorkspaceOnce: (
+    room: string,
+    openTabFn: (url: string, room: string) => Promise<SidecarTab | null>,
+  ) => Promise<number>;
   loadBookmarks: (room?: string) => Promise<BookmarkFile | null>;
   setRoomBookmarks: (room: string, bookmarks: BookmarkFile) => void;
 
@@ -316,6 +425,11 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => {
     activeTabHistoryTabId: null,
     workspaceByRoom: {},
     workspaceLoadedRooms: {},
+    workspaceGenerationByRoom: {},
+    workspaceCorruptedByRoom: {},
+    restoredRooms: {},
+    windowId: makeId("win"),
+    closedWindowIds: {},
     bookmarksByRoom: {},
     bookmarksLoadingRoom: null,
     bookmarkDialogRequest: null,
@@ -338,7 +452,19 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => {
       set({ sidecarStatus: status, sidecarStatusLoaded: loaded });
     },
 
-    setTabs: (tabs) => {
+    markWindowClosed: (windowId) => {
+      if (!windowId) return;
+      set((s) => ({
+        closedWindowIds: { ...s.closedWindowIds, [windowId]: true },
+      }));
+    },
+
+    isWindowClosed: (windowId) => Boolean(get().closedWindowIds[windowId]),
+
+    setTabs: (tabs, sourceWindowId) => {
+      if (sourceWindowId && get().closedWindowIds[sourceWindowId]) {
+        return;
+      }
       const state = get();
       const activeRoom = state.activeRoom;
       const nextRoomMap: Record<string, string> = {};
@@ -482,24 +608,102 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => {
       if (!force && get().workspaceLoadedRooms[key]) {
         return get().workspaceByRoom[key] ?? { ...EMPTY_WORKSPACE };
       }
+      const seq = (loadSeqByRoom.get(key) ?? 0) + 1;
+      loadSeqByRoom.set(key, seq);
       const fetched = await fetchBrowserWorkspace(key);
+      // Reject stale out-of-order response from an earlier room switch/reload.
+      if (loadSeqByRoom.get(key) !== seq) {
+        return get().workspaceByRoom[key] ?? { ...EMPTY_WORKSPACE };
+      }
+      const isCorrupted = fetched.corrupted === true;
+      const fetchedGen =
+        typeof fetched.generation === "number" && Number.isInteger(fetched.generation)
+          ? fetched.generation
+          : 0;
+      const stableFetchedOpenTabs = assignStableOpenTabIds(fetched.openTabs ?? []);
+      const normalizedFetched: BrowserWorkspace = {
+        ...fetched,
+        openTabs: stableFetchedOpenTabs,
+      };
+      if (isCorrupted) {
+        set((s) => ({
+          workspaceByRoom: { ...s.workspaceByRoom, [key]: normalizedFetched },
+          workspaceLoadedRooms: { ...s.workspaceLoadedRooms, [key]: true },
+          workspaceCorruptedByRoom: {
+            ...s.workspaceCorruptedByRoom,
+            [key]:
+              fetched.error ?? "Workspace file is corrupted; explicit recovery required before saving",
+          },
+          workspaceGenerationByRoom: { ...s.workspaceGenerationByRoom, [key]: fetchedGen },
+        }));
+        return normalizedFetched;
+      }
       const state = get();
       const liveForRoom = state.tabs.filter(
         (t) => (state.tabRoomMap[t.id] ?? state.activeRoom) === key,
       );
-      const mergedOpenTabs = mergeLiveTabsIntoOpenTabs(fetched.openTabs, liveForRoom, fetched);
+      const mergedOpenTabs = mergeLiveTabsIntoOpenTabs(
+        stableFetchedOpenTabs,
+        liveForRoom,
+        normalizedFetched,
+      );
       const ws: BrowserWorkspace = {
-        ...fetched,
+        ...normalizedFetched,
         openTabs: mergedOpenTabs,
+        generation: fetchedGen,
       };
       set((s) => ({
         workspaceByRoom: { ...s.workspaceByRoom, [key]: ws },
         workspaceLoadedRooms: { ...s.workspaceLoadedRooms, [key]: true },
+        workspaceGenerationByRoom: { ...s.workspaceGenerationByRoom, [key]: fetchedGen },
+        workspaceCorruptedByRoom: { ...s.workspaceCorruptedByRoom, [key]: null },
       }));
-      if (!openTabsEqual(fetched.openTabs, mergedOpenTabs)) {
+      if (!openTabsEqual(stableFetchedOpenTabs, mergedOpenTabs)) {
         scheduleWorkspaceSave(key, ws);
       }
       return ws;
+    },
+
+    recoverRoomWorkspace: async (room) => {
+      const key = normalizeRoomKey(room ?? get().activeRoom);
+      const next: BrowserWorkspace = {
+        ...EMPTY_WORKSPACE,
+        generation: 0,
+      };
+      const res = await saveBrowserWorkspaceWithResult(next, key, { recover: true });
+      if (!res.ok) return false;
+      const gen = typeof res.generation === "number" ? res.generation : 1;
+      set((s) => ({
+        workspaceByRoom: { ...s.workspaceByRoom, [key]: { ...next, generation: gen } },
+        workspaceLoadedRooms: { ...s.workspaceLoadedRooms, [key]: true },
+        workspaceGenerationByRoom: { ...s.workspaceGenerationByRoom, [key]: gen },
+        workspaceCorruptedByRoom: { ...s.workspaceCorruptedByRoom, [key]: null },
+      }));
+      return true;
+    },
+
+    restoreRoomWorkspaceOnce: async (room, openTabFn) => {
+      const key = normalizeRoomKey(room);
+      if (get().restoredRooms[key]) {
+        return 0;
+      }
+      set((s) => ({
+        restoredRooms: { ...s.restoredRooms, [key]: true },
+      }));
+      const ws = await get().loadWorkspace(key);
+      if (ws.corrupted === true) return 0;
+      let restoredCount = 0;
+      for (const entry of ws.openTabs) {
+        if (entry.private === true || entry.incognito === true || entry.agentOwned === true) {
+          continue;
+        }
+        if (!isPersistableTabUrl(entry.url)) continue;
+        const opened = await openTabFn(entry.url, key);
+        if (opened) {
+          restoredCount += 1;
+        }
+      }
+      return restoredCount;
     },
 
     loadBookmarks: async (room) => {
@@ -974,8 +1178,16 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => {
       updateRoomWorkspace(key, (ws) => ({
         ...ws,
         openTabs: orderedEntries
-          .filter((entry) => isPersistableTabUrl(entry.url))
+          .filter(
+            (entry) =>
+              entry.private !== true &&
+              entry.incognito !== true &&
+              entry.agentOwned !== true &&
+              isPersistableTabUrl(entry.url),
+          )
           .map((entry) => ({
+            ...entry,
+            id: entry.id ?? makeId("tab"),
             tabId: entry.tabId,
             url: entry.url,
             title: entry.title,

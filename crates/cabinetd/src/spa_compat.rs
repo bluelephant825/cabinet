@@ -2704,6 +2704,17 @@ fn sanitize_browser_workspace(raw: Option<&JsonValue>) -> JsonValue {
     cabinet_core::browser::sanitize_durable_browser_workspace(raw)
 }
 
+fn read_workspace_disk_state(path: &std::path::Path) -> Result<Option<JsonValue>, (Vec<u8>, String)> {
+    match fs::read(path) {
+        Ok(bytes) => match cabinet_core::browser::parse_durable_browser_workspace_bytes(&bytes) {
+            Ok(val) => Ok(Some(val)),
+            Err(err) => Err((bytes, err)),
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err((Vec::new(), format!("Failed to read workspace file: {err}"))),
+    }
+}
+
 async fn api_browser_workspace_get(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2712,8 +2723,23 @@ async fn api_browser_workspace_get(
     require_browser_auth(&state, &headers)?;
     let room = query.get("room").map(String::as_str);
     let path = room_workspace_file_path(&state, room);
-    let raw = read_json_file(&path);
-    Ok(Json(sanitize_browser_workspace(raw.as_ref())))
+    match read_workspace_disk_state(&path) {
+        Ok(raw) => Ok(Json(sanitize_browser_workspace(raw.as_ref()))),
+        Err((_bytes, _err)) => {
+            let mut fallback = sanitize_browser_workspace(None);
+            if let Some(obj) = fallback.as_object_mut() {
+                obj.insert("corrupted".into(), JsonValue::Bool(true));
+                obj.insert("recoveryAvailable".into(), JsonValue::Bool(true));
+                obj.insert(
+                    "error".into(),
+                    JsonValue::String(
+                        "Workspace file is corrupted; explicit recovery required before saving".into(),
+                    ),
+                );
+            }
+            Ok(Json(fallback))
+        }
+    }
 }
 
 async fn api_browser_workspace_put(
@@ -2721,24 +2747,125 @@ async fn api_browser_workspace_put(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
     Json(payload): Json<JsonValue>,
-) -> Result<Json<JsonValue>, ApiError> {
+) -> Result<Response, ApiError> {
     require_browser_auth(&state, &headers)?;
     let room = query
         .get("room")
         .map(String::as_str)
         .or_else(|| payload.get("room").and_then(|v| v.as_str()));
-    let sanitized = sanitize_browser_workspace(Some(&payload));
+    let recover = query
+        .get("recover")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let expected_generation: Option<u64> = query
+        .get("expectedGeneration")
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .or_else(|| payload.get("expectedGeneration").and_then(JsonValue::as_u64));
+
+    let _guard = state.workspace_write_lock.lock().unwrap();
     let target = room_workspace_file_path(&state, room);
+
+    let current_generation: u64 = match read_workspace_disk_state(&target) {
+        Ok(None) => {
+            if let Some(exp) = expected_generation {
+                if exp != 0 {
+                    return Ok((
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "error": "Workspace has been modified by a newer write",
+                            "code": "conflict",
+                            "currentGeneration": 0,
+                            "workspace": sanitize_browser_workspace(None),
+                        })),
+                    )
+                        .into_response());
+                }
+            }
+            0
+        }
+        Ok(Some(existing)) => {
+            let cur_gen = existing
+                .get("generation")
+                .and_then(JsonValue::as_u64)
+                .unwrap_or(0);
+            if let Some(exp) = expected_generation {
+                if exp != cur_gen {
+                    return Ok((
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "error": "Workspace has been modified by a newer write",
+                            "code": "conflict",
+                            "currentGeneration": cur_gen,
+                            "workspace": sanitize_browser_workspace(Some(&existing)),
+                        })),
+                    )
+                        .into_response());
+                }
+            }
+            cur_gen
+        }
+        Err((corrupt_bytes, _err)) => {
+            if !recover {
+                return Ok((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "Workspace file is corrupted; explicit recovery required before saving",
+                        "code": "corrupted_workspace",
+                        "corrupted": true,
+                        "recoveryAvailable": true,
+                    })),
+                )
+                    .into_response());
+            }
+            if !corrupt_bytes.is_empty() {
+                let ts = SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                let backup = target.with_extension(format!("json.corrupt-{ts}"));
+                let _ = fs::write(&backup, &corrupt_bytes);
+            }
+            0
+        }
+    };
+
+    let next_generation = current_generation.saturating_add(1);
+    let mut sanitized = sanitize_browser_workspace(Some(&payload));
+    if let Some(obj) = sanitized.as_object_mut() {
+        obj.insert("generation".into(), json!(next_generation));
+    }
+
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(CoreError::Io)?;
     }
     let mut serialized = serde_json::to_string_pretty(&sanitized)
         .map_err(|e| CoreError::Internal(format!("workspace json failed: {e}")))?;
     serialized.push('\n');
-    let tmp = target.with_extension(format!("json.tmp-{}", std::process::id()));
-    fs::write(&tmp, serialized.as_bytes()).map_err(CoreError::Io)?;
-    fs::rename(&tmp, &target).map_err(CoreError::Io)?;
-    Ok(Json(json!({ "ok": true, "workspace": sanitized })))
+    static WORKSPACE_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = WORKSPACE_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = target.with_extension(format!("json.tmp-{}-{}-{}", std::process::id(), nanos, seq));
+    let write_res: Result<(), std::io::Error> = (|| {
+        use std::io::Write;
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(serialized.as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&tmp, &target)?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(CoreError::Io(err).into());
+    }
+    Ok(Json(json!({
+        "ok": true,
+        "generation": next_generation,
+        "workspace": sanitized,
+    }))
+    .into_response())
 }
 
 async fn api_browser_history_get(

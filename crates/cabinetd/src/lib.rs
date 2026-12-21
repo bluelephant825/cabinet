@@ -137,6 +137,7 @@ pub struct AppState {
     pub browser_automation: automation_service::BrowserAutomationService,
     pub browser_extensions: ExtensionManager,
     pub browser_runs: AutomationRunRegistry,
+    pub workspace_write_lock: Arc<std::sync::Mutex<()>>,
     pub chromium: ChromiumHostManager,
     pub db: CabinetDb,
     pub search: SearchEngine,
@@ -3144,6 +3145,7 @@ mod tests {
             browser_automation,
             browser_extensions,
             browser_runs: AutomationRunRegistry::new(),
+            workspace_write_lock: Arc::new(std::sync::Mutex::new(())),
             chromium,
             db,
             search,
@@ -5119,6 +5121,7 @@ mod tests {
             browser_automation,
             browser_extensions,
             browser_runs: AutomationRunRegistry::new(),
+            workspace_write_lock: Arc::new(std::sync::Mutex::new(())),
             chromium,
             db,
             search,
@@ -5351,5 +5354,146 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(missing_ext.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn browser_workspace_routes_enforce_generation_corruption_and_atomic_write() {
+        let (_tmp, state) = test_state_with_static_dir(None, None);
+        let data_dir = state.config.data_dir.clone();
+        let room_cfg_dir = data_dir.join("research/.agents/.config");
+        std::fs::create_dir_all(&room_cfg_dir).unwrap();
+        std::fs::write(data_dir.join("research/.cabinet"), "name: Research\n").unwrap();
+
+        let app = build_router(state);
+        let ws_path = room_cfg_dir.join("browser-workspace.json");
+
+        // 1. Missing workspace returns clean generation 0 without creating file
+        let res_empty = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/browser/workspace?room=research")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_empty.status(), StatusCode::OK);
+        let empty_json: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(res_empty.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(empty_json["generation"], 0);
+        assert!(empty_json.get("corrupted").is_none());
+
+        // 2. First PUT bumps generation to 1 and strips tabId/private/agentOwned while keeping future fields & duplicates
+        let first_body = serde_json::json!({
+            "version": 1,
+            "futureRoot": "keep",
+            "favorites": [],
+            "folders": [],
+            "openTabs": [
+                { "id": "a", "url": "https://same.example/p", "title": "One", "tabId": "TMP1", "extra": 1 },
+                { "id": "b", "url": "https://same.example/p", "title": "Two", "extra": 2 },
+                { "id": "p", "url": "https://secret.example", "private": true },
+                { "id": "g", "url": "https://agent.example", "agentOwned": true }
+            ],
+            "lastActiveUrl": "https://same.example/p"
+        });
+        let put1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/browser/workspace?room=research")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(first_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put1.status(), StatusCode::OK);
+        let put1_json: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(put1.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(put1_json["generation"], 1);
+        assert_eq!(put1_json["workspace"]["openTabs"].as_array().unwrap().len(), 2);
+        assert_eq!(put1_json["workspace"]["futureRoot"], "keep");
+
+        // 3. Stale expectedGeneration=0 is rejected with 409 Conflict and preserves generation 1 on disk
+        let stale_put = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/browser/workspace?room=research")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::json!({
+                        "version": 1,
+                        "expectedGeneration": 0,
+                        "favorites": [],
+                        "folders": [],
+                        "openTabs": [],
+                        "lastActiveUrl": null
+                    }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stale_put.status(), StatusCode::CONFLICT);
+        let on_disk_after_stale: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&ws_path).unwrap()).unwrap();
+        assert_eq!(on_disk_after_stale["generation"], 1);
+        assert_eq!(on_disk_after_stale["openTabs"].as_array().unwrap().len(), 2);
+
+        // 4. Malformed JSON returns corrupted=true on GET and refuses non-recovery PUT with 409
+        std::fs::write(&ws_path, b"{corrupt-json").unwrap();
+        let corrupt_get = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/browser/workspace?room=research")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(corrupt_get.status(), StatusCode::OK);
+        let corrupt_json: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(corrupt_get.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(corrupt_json["corrupted"], true);
+        assert_eq!(corrupt_json["recoveryAvailable"], true);
+
+        let blocked_put = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/browser/workspace?room=research")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::json!({ "version": 1, "favorites": [], "folders": [], "openTabs": [] }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(blocked_put.status(), StatusCode::CONFLICT);
+        assert_eq!(std::fs::read_to_string(&ws_path).unwrap(), "{corrupt-json");
+
+        // 5. Explicit ?recover=1 backs up corrupted bytes and restores cleanly
+        let recover_put = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/browser/workspace?room=research&recover=1")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::json!({ "version": 1, "favorites": [], "folders": [], "openTabs": [] }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(recover_put.status(), StatusCode::OK);
+        let has_backup = std::fs::read_dir(&room_cfg_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().starts_with("browser-workspace.json.corrupt-"));
+        assert!(has_backup, "expected .corrupt-* backup file on recovery");
     }
 }

@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "generation": 4,
+  "windowId": "win-stable-1",
+  "lastActiveItemId": "tab-dup-2",
+  "lastActiveUrl": "https://research.example.org/paper",
+  "futureWorkspaceMeta": {
+    "layoutMode": "stacked",
+    "schemaHint": 2
+  },
+  "favorites": [
+    {
+      "id": "fav-fut-1",
+      "url": "https://example.org/",
+      "title": "Example",
+      "tabId": "EPHEMERAL_TAB_9",
+      "targetId": "EPHEMERAL_TARGET_9",
+      "futureFavBadge": "star"
+    }
+  ],
+  "folders": [
+    {
+      "id": "fld-fut-1",
+      "name": "Reading List",
+      "collapsed": true,
+      "futureFolderColorToken": "slate-5",
+      "items": [
+        {
+          "id": "fi-fut-1",
+          "url": "https://arxiv.org/abs/2501.12345",
+          "title": "Future Paper",
+          "tabId": "EPHEMERAL_TAB_10",
+          "futureItemTag": "read-later"
+        }
+      ]
+    }
+  ],
+  "openTabs": [
+    {
+      "id": "tab-dup-1",
+      "url": "https://research.example.org/paper",
+      "title": "Paper (Section 1)",
+      "tabId": "EPHEMERAL_TAB_11",
+      "targetId": "EPHEMERAL_TARGET_11",
+      "futureScrollOffset": 120
+    },
+    {
+      "id": "tab-dup-2",
+      "url": "https://research.example.org/paper",
+      "title": "Paper (Appendix)",
+      "futureScrollOffset": 9400
+    }
+  ]
+}

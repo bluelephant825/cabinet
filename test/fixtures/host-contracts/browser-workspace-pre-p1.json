@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "favorites": [
+    {
+      "id": "fav-legacy-1",
+      "url": "https://example.org/home",
+      "title": "Example Home",
+      "tabId": "LEGACY_CDP_1"
+    }
+  ],
+  "folders": [
+    {
+      "id": "fld-legacy-1",
+      "name": "Papers",
+      "collapsed": false,
+      "items": [
+        {
+          "id": "fi-legacy-1",
+          "url": "https://arxiv.org/abs/2401.00001",
+          "title": "Paper A",
+          "tabId": "LEGACY_CDP_2"
+        }
+      ]
+    }
+  ],
+  "openTabs": [
+    {
+      "tabId": "LEGACY_CDP_3",
+      "url": "https://docs.example.com/guide",
+      "title": "Guide First Copy"
+    },
+    {
+      "tabId": "LEGACY_CDP_4",
+      "url": "https://docs.example.com/guide",
+      "title": "Guide Second Copy"
+    }
+  ],
+  "lastActiveUrl": "https://docs.example.com/guide"
+}
