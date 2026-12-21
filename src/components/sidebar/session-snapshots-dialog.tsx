@@ -17,6 +17,7 @@ import type {
   ResearchSessionSnapshot,
   SessionSnapshotPreview,
 } from "@/lib/browser/session-snapshots";
+import { collectRoomSnapshotCandidates } from "@/lib/browser/session-candidates";
 import { displayDomainFor } from "@/lib/browser/sidecar-client";
 
 const EMPTY_SNAPSHOTS: ResearchSessionSnapshot[] = [];
@@ -36,9 +37,11 @@ export function SessionSnapshotsDialog({
 }: SessionSnapshotsDialogProps) {
   const tabs = useBrowserStore((s) => s.tabs);
   const tabRoomMap = useBrowserStore((s) => s.tabRoomMap);
+  const workspace = useBrowserStore((s) => s.workspaceByRoom[room]);
   const sessionSettings = useBrowserStore((s) => s.sessionSettings);
   const snapshots = useBrowserStore((s) => s.sessionSnapshotsByRoom[room] ?? EMPTY_SNAPSHOTS);
   const corruptedMessage = useBrowserStore((s) => s.sessionsCorruptedByRoom[room] ?? null);
+  const loadWorkspace = useBrowserStore((s) => s.loadWorkspace);
   const loadRoomSessionSnapshots = useBrowserStore((s) => s.loadRoomSessionSnapshots);
   const saveRoomSessionSnapshot = useBrowserStore((s) => s.saveRoomSessionSnapshot);
   const previewRoomSessionSnapshot = useBrowserStore((s) => s.previewRoomSessionSnapshot);
@@ -57,8 +60,11 @@ export function SessionSnapshotsDialog({
 
   useEffect(() => {
     if (!open) return;
+    if (!useBrowserStore.getState().workspaceLoadedRooms[room]) {
+      void loadWorkspace(room);
+    }
     void loadRoomSessionSnapshots(room);
-  }, [open, room, loadRoomSessionSnapshots]);
+  }, [open, room, loadWorkspace, loadRoomSessionSnapshots]);
 
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
@@ -76,37 +82,25 @@ export function SessionSnapshotsDialog({
     [tabs, tabRoomMap, room],
   );
 
-  const eligibleTabs = useMemo(
-    () =>
-      roomTabs.filter(
-        (t) =>
-          t.private !== true &&
-          t.incognito !== true &&
-          t.agentOwned !== true &&
-          /^https?:\/\//i.test(t.url),
-      ),
-    [roomTabs],
+  const { candidates, excludedCount, activeItemId } = useMemo(
+    () => collectRoomSnapshotCandidates(roomTabs, workspace),
+    [roomTabs, workspace],
   );
-
-  const excludedCount = roomTabs.length - eligibleTabs.length;
   const captureEnabled = sessionSettings?.enabled === true;
 
   const handleSave = useCallback(async () => {
-    if (!captureEnabled) return;
+    if (!captureEnabled || candidates.length === 0) return;
     setSaving(true);
     setError(null);
-    const active = eligibleTabs.find((t) => t.active);
     const res = await saveRoomSessionSnapshot(
       {
         name: name.trim() || `Session ${new Date().toLocaleString()}`,
-        activeItemId: active?.id,
-        items: eligibleTabs.map((t) => ({
-          id: t.id,
-          url: t.url,
-          title: t.title,
-          private: t.private,
-          incognito: t.incognito,
-          agentOwned: t.agentOwned,
+        activeItemId,
+        items: candidates.map((c) => ({
+          id: c.id,
+          url: c.url,
+          title: c.title,
+          ...(c.group ? { group: c.group } : {}),
         })),
       },
       room,
@@ -117,7 +111,7 @@ export function SessionSnapshotsDialog({
       return;
     }
     setName("");
-  }, [captureEnabled, eligibleTabs, name, room, saveRoomSessionSnapshot]);
+  }, [captureEnabled, candidates, activeItemId, name, room, saveRoomSessionSnapshot]);
 
   const handleOpenPreview = useCallback(
     async (snapshotId: string) => {
@@ -297,7 +291,7 @@ export function SessionSnapshotsDialog({
                     placeholder="Snapshot name (e.g. Literature review)"
                     disabled={saving}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && eligibleTabs.length > 0 && !saving) {
+                      if (e.key === "Enter" && candidates.length > 0 && !saving) {
                         e.preventDefault();
                         void handleSave();
                       }
@@ -305,16 +299,42 @@ export function SessionSnapshotsDialog({
                   />
                   <Button
                     onClick={() => void handleSave()}
-                    disabled={saving || eligibleTabs.length === 0 || Boolean(corruptedMessage)}
+                    disabled={saving || candidates.length === 0 || Boolean(corruptedMessage)}
                   >
                     {saving && <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />}
                     Save
                   </Button>
                 </div>
                 <p className="text-[11px] text-muted-foreground">
-                  {eligibleTabs.length} eligible tab{eligibleTabs.length === 1 ? "" : "s"} will be sanitized and saved
+                  {candidates.length} eligible tab{candidates.length === 1 ? "" : "s"} will be sanitized and saved
                   {excludedCount > 0 ? ` (${excludedCount} private/agent/internal excluded)` : ""}.
                 </p>
+                {candidates.length > 0 && (
+                  <div className="max-h-36 overflow-y-auto rounded-md border bg-muted/20 divide-y">
+                    {candidates.map((item) => (
+                      <div key={item.id} className="px-2.5 py-1.5 text-[11px]">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate font-medium">
+                            {item.title || displayDomainFor(item.url)}
+                          </span>
+                          {item.group && (
+                            <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[9px] text-muted-foreground">
+                              {item.group}
+                            </span>
+                          )}
+                          {(item.active || item.id === activeItemId) && (
+                            <span className="shrink-0 rounded bg-primary/15 px-1 py-0.5 text-[9px] text-primary">
+                              active
+                            </span>
+                          )}
+                        </div>
+                        <div className="truncate font-mono text-[10px] text-muted-foreground">
+                          {displayDomainFor(item.url)} · {item.url}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : (
               <p className="rounded-md border bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">

@@ -135,4 +135,79 @@ test.describe("Browser tabs drawer, sessions dialog, and startup fetch retry", (
     ).toBeVisible({ timeout: 10_000 });
     expect(pageErrors).toEqual([]);
   });
+
+  test("lists saved workspace tabs when no live Chromium tabs are open, saves, previews, and deletes snapshot", async ({
+    page,
+    request,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+
+    // Seed saved workspace tabs in the active "notes" room (favorites + folder + openTabs, one with token/fragment)
+    const wsRes = await request.put(`${instance.appUrl}/api/browser/workspace?room=notes`, {
+      data: {
+        version: 1,
+        favorites: [{ id: "fav-yt", url: "https://youtube.com", title: "YouTube" }],
+        folders: [
+          {
+            id: "fld-1",
+            name: "Reading",
+            collapsed: false,
+            items: [{ id: "fi-1", url: "https://arxiv.org/abs/2501.00001", title: "ArXiv Paper" }],
+          },
+        ],
+        openTabs: [
+          {
+            id: "tab-news",
+            url: "https://www.letemps.ch/suisse?access_token=secret#top",
+            title: "Le Temps",
+          },
+        ],
+        lastActiveUrl: "https://www.letemps.ch/suisse",
+      },
+    });
+    expect(wsRes.ok()).toBe(true);
+
+    const enableRes = await request.post(`${instance.appUrl}/api/browser/sessions/settings`, {
+      data: { enabled: true },
+    });
+    expect(enableRes.ok()).toBe(true);
+
+    await page.goto(`${instance.appUrl}/`, { waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("tab", { name: "Tabs" })).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("tab", { name: "Tabs" }).click();
+    await page.getByRole("button", { name: "Research session snapshots" }).click();
+
+    // All 3 saved tabs appear inside the dialog and Save is enabled
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByText("3 eligible tabs will be sanitized and saved.")).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(dialog.getByText("YouTube", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("ArXiv Paper", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("Le Temps", { exact: true })).toBeVisible();
+
+    const saveBtn = dialog.getByRole("button", { name: "Save", exact: true });
+    await expect(saveBtn).toBeEnabled();
+    await dialog.getByPlaceholder(/Snapshot name/).fill("Test");
+    await saveBtn.click();
+
+    await expect(dialog.getByText("3 tabs · Saved")).toBeVisible({ timeout: 10_000 });
+
+    // Preview confirms sensitive token & fragment were stripped
+    await dialog.getByRole("button", { name: "Preview", exact: true }).click();
+    await expect(dialog.getByText("https://www.letemps.ch/suisse", { exact: true })).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(dialog.getByText("access_token")).toHaveCount(0);
+    await expect(dialog.getByText("#top")).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Back", exact: true }).click();
+
+    // Delete cleanly
+    await dialog.getByRole("button", { name: "Delete snapshot Test" }).click();
+    await expect(dialog.getByText("No saved snapshots for this room.")).toBeVisible({
+      timeout: 10_000,
+    });
+    expect(pageErrors).toEqual([]);
+  });
 });

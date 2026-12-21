@@ -13,6 +13,7 @@ import {
   sanitizeSnapshotUrl,
   writeAtomicJsonFile,
 } from "../src/lib/browser/session-snapshots";
+import { collectRoomSnapshotCandidates } from "../src/lib/browser/session-candidates";
 import { useBrowserStore } from "../src/stores/browser-store";
 
 async function findFreePort(): Promise<number> {
@@ -49,9 +50,10 @@ async function waitForHealth(baseUrl: string, timeoutMs = 15_000): Promise<void>
 function findCabinetdBinary(): string {
   const repoRoot = process.cwd();
   const candidates = [
-    path.join(repoRoot, "target", "debug", "cabinetd"),
+    process.env.CABINET_DESKTOP_DAEMON_BIN,
     path.join(repoRoot, "target", "release", "cabinetd"),
-  ];
+    path.join(repoRoot, "target", "debug", "cabinetd"),
+  ].filter((c): c is string => Boolean(c));
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
   }
@@ -456,4 +458,64 @@ test("A2b real cabinetd end-to-end: default-off, sanitize, private, crash restar
     await stopCabinetd(server.proc);
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test("collectRoomSnapshotCandidates reconciles saved workspace tabs with live tabs without double counting", () => {
+  // Cold start: lone placeholder about:blank live tab is ignored from excludedCount
+  const cold = collectRoomSnapshotCandidates(
+    [{ id: "blank-1", targetId: "tgt-1", url: "about:blank", title: "", active: true }],
+    {
+      version: 1,
+      favorites: [{ id: "fav-1", url: "https://youtube.com", title: "YouTube" }],
+      folders: [
+        {
+          id: "f-1",
+          name: "Reading",
+          collapsed: false,
+          items: [{ id: "fi-1", url: "https://arxiv.org/abs/1234", title: "Paper" }],
+        },
+      ],
+      openTabs: [
+        { id: "dup-1", url: "https://example.com/a", title: "A first" },
+        { id: "dup-2", url: "https://example.com/a", title: "A second" },
+        { id: "priv", url: "https://secret.test", title: "Secret", private: true },
+      ],
+      lastActiveUrl: "https://arxiv.org/abs/1234",
+    },
+  );
+  assert.equal(cold.excludedCount, 1); // only private saved item, not placeholder about:blank
+  assert.equal(cold.candidates.length, 4);
+  assert.deepEqual(
+    cold.candidates.map((c) => [c.id, c.group ?? null]),
+    [
+      ["fav-1", "Favorites"],
+      ["fi-1", "Reading"],
+      ["dup-1", null],
+      ["dup-2", null],
+    ],
+  );
+  assert.equal(cold.activeItemId, "fi-1");
+
+  // Live tab matching a saved entry binds without double counting; private/agent live tabs excluded
+  const mixed = collectRoomSnapshotCandidates(
+    [
+      { id: "live-a", targetId: "t1", url: "https://example.com/a", title: "A live", active: true },
+      { id: "live-new", targetId: "t2", url: "https://news.ycombinator.com", title: "HN", active: false },
+      { id: "live-agent", targetId: "t3", url: "https://agent.test", title: "Agent", active: false, agentOwned: true },
+    ],
+    {
+      version: 1,
+      favorites: [],
+      folders: [],
+      openTabs: [
+        { id: "dup-1", url: "https://example.com/a", title: "A first" },
+        { id: "dup-2", url: "https://example.com/a", title: "A second" },
+      ],
+      lastActiveUrl: null,
+    },
+  );
+  assert.equal(mixed.excludedCount, 1); // live-agent excluded
+  assert.equal(mixed.candidates.length, 3); // dup-1 (bound to live-a), dup-2, live-new
+  assert.equal(mixed.candidates[0].title, "A live");
+  assert.equal(mixed.activeItemId, "dup-1");
 });
