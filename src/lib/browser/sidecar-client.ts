@@ -1,6 +1,12 @@
 "use client";
 
 import type { BrowserAutomationSettings, BrowserAutomationStatus } from "./automation-types";
+import type {
+  CreateSessionSnapshotInput,
+  ResearchSessionSettings,
+  ResearchSessionSnapshot,
+  SessionSnapshotPreview,
+} from "./session-snapshots";
 import { extractOriginalUrlFromReaderUrl } from "./reader-mode";
 import type { ReaderStylePayload } from "./reader-appearance";
 
@@ -413,6 +419,122 @@ export async function deleteBrowserHistory(opts?: { url?: string; id?: number })
   if (typeof opts?.id === "number") params.set("id", String(opts.id));
   const qs = params.toString();
   await fetch(`/api/browser/history${qs ? `?${qs}` : ""}`, { method: "DELETE" }).catch(() => {});
+}
+
+export const getResearchSessionSettings = () =>
+  api<ResearchSessionSettings>("sessions/settings");
+
+export const updateResearchSessionSettings = (patch: Partial<ResearchSessionSettings>) =>
+  post<ResearchSessionSettings>("sessions/settings", patch);
+
+export type ListResearchSessionsResponse = {
+  snapshots: ResearchSessionSnapshot[];
+  corrupted?: boolean;
+  recoveryAvailable?: boolean;
+  error?: string;
+};
+
+export async function listResearchSessionSnapshots(
+  room?: string,
+): Promise<ListResearchSessionsResponse> {
+  const qs = room ? `?room=${encodeURIComponent(room)}` : "";
+  const res = await fetch(`/api/browser/sessions${qs}`, { cache: "no-store" });
+  if (!res.ok) return { snapshots: [] };
+  return (await res.json()) as ListResearchSessionsResponse;
+}
+
+export async function saveResearchSessionSnapshot(
+  input: CreateSessionSnapshotInput,
+  room?: string,
+  opts?: { recover?: boolean },
+): Promise<{
+  ok: boolean;
+  status: number;
+  snapshot?: ResearchSessionSnapshot;
+  snapshots?: ResearchSessionSnapshot[];
+  excludedCount?: number;
+  corrupted?: boolean;
+  code?: string;
+  error?: string;
+}> {
+  const params = new URLSearchParams();
+  if (room) params.set("room", room);
+  if (opts?.recover) params.set("recover", "1");
+  const qs = params.toString();
+  const res = await fetch(`/api/browser/sessions${qs ? `?${qs}` : ""}`, {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ ...input, ...(room ? { room } : {}) }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    snapshot?: ResearchSessionSnapshot;
+    snapshots?: ResearchSessionSnapshot[];
+    excludedCount?: number;
+    corrupted?: boolean;
+    code?: string;
+    error?: string;
+  };
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: res.status,
+      corrupted: data.corrupted === true || data.code === "corrupted_sessions",
+      code: data.code,
+      error: data.error ?? `Request failed (${res.status})`,
+    };
+  }
+  return {
+    ok: true,
+    status: res.status,
+    snapshot: data.snapshot,
+    snapshots: data.snapshots,
+    excludedCount: data.excludedCount,
+  };
+}
+
+export const previewResearchSessionSnapshot = (
+  snapshotId: string,
+  opts?: { room?: string; openUrls?: string[] },
+) => {
+  const qs = opts?.room ? `?room=${encodeURIComponent(opts.room)}` : "";
+  return post<SessionSnapshotPreview>(
+    `sessions/${encodeURIComponent(snapshotId)}/preview${qs}`,
+    {
+      openUrls: opts?.openUrls ?? [],
+      ...(opts?.room ? { room: opts.room } : {}),
+    },
+  );
+};
+
+export async function deleteResearchSessionSnapshot(
+  snapshotId: string,
+  room?: string,
+): Promise<{ ok: boolean; snapshots?: ResearchSessionSnapshot[]; error?: string }> {
+  const qs = room ? `?room=${encodeURIComponent(room)}` : "";
+  const res = await fetch(`/api/browser/sessions/${encodeURIComponent(snapshotId)}${qs}`, {
+    method: "DELETE",
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    snapshots?: ResearchSessionSnapshot[];
+    error?: string;
+  };
+  return res.ok ? { ok: true, snapshots: data.snapshots } : { ok: false, error: data.error };
+}
+
+export async function clearResearchSessionSnapshots(
+  room?: string,
+  opts?: { all?: boolean; recover?: boolean },
+): Promise<{ ok: boolean; snapshots?: ResearchSessionSnapshot[]; error?: string }> {
+  const params = new URLSearchParams();
+  if (room) params.set("room", room);
+  if (opts?.recover) params.set("recover", "1");
+  else if (opts?.all !== false) params.set("all", "1");
+  const res = await fetch(`/api/browser/sessions?${params.toString()}`, { method: "DELETE" });
+  const data = (await res.json().catch(() => ({}))) as {
+    snapshots?: ResearchSessionSnapshot[];
+    error?: string;
+  };
+  return res.ok ? { ok: true, snapshots: data.snapshots } : { ok: false, error: data.error };
 }
 
 export function faviconUrlFor(rawUrl: string): string | null {

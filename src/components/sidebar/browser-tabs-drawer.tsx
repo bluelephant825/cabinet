@@ -25,6 +25,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
+  Archive,
   Bookmark,
   ChevronDown,
   ChevronRight,
@@ -74,6 +75,7 @@ import {
   type SidecarTab,
 } from "@/lib/browser/sidecar-client";
 import { SiteFavicon } from "./site-favicon";
+import { SessionSnapshotsDialog } from "./session-snapshots-dialog";
 
 function normalizeUrlKey(raw: string): string {
   try {
@@ -539,6 +541,11 @@ export function BrowserTabsDrawer() {
   const removeItemFromFolder = useBrowserStore((s) => s.removeItemFromFolder);
   const reorderRoomTabs = useBrowserStore((s) => s.reorderRoomTabs);
   const setBookmarkDialogRequest = useBrowserStore((s) => s.setBookmarkDialogRequest);
+  const sessionSettings = useBrowserStore((s) => s.sessionSettings);
+  const sessionSnapshots = useBrowserStore((s) => s.sessionSnapshotsByRoom[s.activeRoom] ?? []);
+  const sessionsCorrupted = useBrowserStore((s) => s.sessionsCorruptedByRoom[s.activeRoom] ?? null);
+  const loadSessionSettings = useBrowserStore((s) => s.loadSessionSettings);
+  const loadRoomSessionSnapshots = useBrowserStore((s) => s.loadRoomSessionSnapshots);
 
   const setAppMode = useAppStore((s) => s.setAppMode);
   const syncBrowseUrl = useAppStore((s) => s.syncBrowseUrl);
@@ -551,10 +558,18 @@ export function BrowserTabsDrawer() {
   const [folderNameInput, setFolderNameInput] = useState("");
   const [draggingTab, setDraggingTab] = useState<VerticalTabItem | null>(null);
   const [draggingFavorite, setDraggingFavorite] = useState<BrowserFavoriteItem | null>(null);
+  const [sessionsDialogOpen, setSessionsDialogOpen] = useState(false);
 
   useEffect(() => {
     void loadWorkspace(activeRoom);
   }, [activeRoom, loadWorkspace]);
+
+  useEffect(() => {
+    if (!sessionSettings) {
+      void loadSessionSettings();
+    }
+    void loadRoomSessionSnapshots(activeRoom);
+  }, [activeRoom, sessionSettings, loadSessionSettings, loadRoomSessionSnapshots]);
 
   useEffect(() => {
     const onNewTab = () => {
@@ -1097,20 +1112,36 @@ export function BrowserTabsDrawer() {
               Drop here to unpin
             </div>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              setAppMode("browse");
-              void openTabInRoom("about:blank", activeRoom).then(() => {
-                notifyBrowserTabsChanged();
-                window.dispatchEvent(new CustomEvent("cabinet:focus-browser-address"));
-              });
-            }}
-            className="mb-1 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-muted-foreground hover:bg-accent/70 hover:text-foreground transition-colors"
-          >
-            <Plus className="h-3.5 w-3.5 shrink-0" />
-            <span>New Tab</span>
-          </button>
+          <div className="mb-1 flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                setAppMode("browse");
+                void openTabInRoom("about:blank", activeRoom).then(() => {
+                  notifyBrowserTabsChanged();
+                  window.dispatchEvent(new CustomEvent("cabinet:focus-browser-address"));
+                });
+              }}
+              className="flex flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-xs text-muted-foreground hover:bg-accent/70 hover:text-foreground transition-colors"
+            >
+              <Plus className="h-3.5 w-3.5 shrink-0" />
+              <span>New Tab</span>
+            </button>
+            {(sessionSettings?.enabled === true ||
+              sessionSnapshots.length > 0 ||
+              Boolean(sessionsCorrupted)) && (
+              <button
+                type="button"
+                onClick={() => setSessionsDialogOpen(true)}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-[11px] text-muted-foreground hover:bg-accent/70 hover:text-foreground transition-colors"
+                title="Research session snapshots"
+                aria-label="Research session snapshots"
+              >
+                <Archive className="h-3 w-3 shrink-0" />
+                <span>Sessions</span>
+              </button>
+            )}
+          </div>
 
           <SortableContext
             items={verticalTabs.map((t) => `tab:${t.key}`)}
@@ -1284,6 +1315,15 @@ export function BrowserTabsDrawer() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <SessionSnapshotsDialog
+        open={sessionsDialogOpen}
+        onOpenChange={setSessionsDialogOpen}
+        room={activeRoom}
+        onRestored={() => {
+          setAppMode("browse");
+          notifyBrowserTabsChanged();
+        }}
+      />
     </div>
   );
 }

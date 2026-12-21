@@ -3,15 +3,22 @@
 import { create } from "zustand";
 import {
   activateTab as activateSidecarTabApi,
+  clearResearchSessionSnapshots as clearResearchSessionSnapshotsApi,
   closeTab as closeSidecarTabApi,
+  deleteResearchSessionSnapshot as deleteResearchSessionSnapshotApi,
   faviconUrlFor,
   fetchBrowserWorkspace,
+  getResearchSessionSettings as getResearchSessionSettingsApi,
   getStatus as getSidecarStatusApi,
   getTabHistory as getTabHistoryApi,
+  listResearchSessionSnapshots as listResearchSessionSnapshotsApi,
   listTabs as listSidecarTabsApi,
   openTab as openSidecarTabApi,
+  previewResearchSessionSnapshot as previewResearchSessionSnapshotApi,
   recordBrowserHistory,
   saveBrowserWorkspaceWithResult,
+  saveResearchSessionSnapshot as saveResearchSessionSnapshotApi,
+  updateResearchSessionSettings as updateResearchSessionSettingsApi,
   type BrowserFavoriteItem,
   type BrowserFolderTabItem,
   type BrowserRoomOpenTab,
@@ -21,6 +28,12 @@ import {
   type SidecarTab,
   type TabNavigationHistory,
 } from "@/lib/browser/sidecar-client";
+import type {
+  CreateSessionSnapshotInput,
+  ResearchSessionSettings,
+  ResearchSessionSnapshot,
+  SessionSnapshotPreview,
+} from "@/lib/browser/session-snapshots";
 import type { BookmarkFile, BookmarkNode } from "@/lib/browser/bookmarks-types";
 import { useAppStore } from "@/stores/app-store";
 import { ROOT_CABINET_PATH } from "@/lib/cabinets/paths";
@@ -321,6 +334,10 @@ interface BrowserStoreState {
   bookmarksLoadingRoom: string | null;
   /** Shared dialog request so sidebar and toolbar share the same bookmark modals. */
   bookmarkDialogRequest: BookmarkDialogRequest | null;
+  /** Optional A2b research session snapshots (disabled by default). */
+  sessionSettings: ResearchSessionSettings | null;
+  sessionSnapshotsByRoom: Record<string, ResearchSessionSnapshot[]>;
+  sessionsCorruptedByRoom: Record<string, string | null>;
 
   setActiveRoom: (room: string) => void;
   setSidecarStatus: (status: SidecarStatus | null, loaded?: boolean) => void;
@@ -397,6 +414,41 @@ interface BrowserStoreState {
   ) => Promise<BookmarkFile | null>;
   deleteBookmark: (id: string, room?: string) => Promise<BookmarkFile | null>;
   markBookmarkUsed: (id: string, room?: string) => Promise<void>;
+
+  // Optional A2b research session snapshots
+  loadSessionSettings: () => Promise<ResearchSessionSettings | null>;
+  updateSessionSettings: (
+    patch: Partial<ResearchSessionSettings>,
+  ) => Promise<ResearchSessionSettings | null>;
+  loadRoomSessionSnapshots: (room?: string) => Promise<ResearchSessionSnapshot[]>;
+  saveRoomSessionSnapshot: (
+    input: CreateSessionSnapshotInput,
+    room?: string,
+    opts?: { recover?: boolean },
+  ) => Promise<{
+    ok: boolean;
+    snapshot?: ResearchSessionSnapshot;
+    excludedCount?: number;
+    corrupted?: boolean;
+    error?: string;
+  }>;
+  previewRoomSessionSnapshot: (
+    snapshotId: string,
+    room?: string,
+    openUrls?: string[],
+  ) => Promise<SessionSnapshotPreview | null>;
+  deleteRoomSessionSnapshot: (snapshotId: string, room?: string) => Promise<boolean>;
+  recoverRoomSessionSnapshots: (room?: string) => Promise<boolean>;
+  restoreResearchSessionSnapshot: (
+    room: string,
+    snapshotId: string,
+    opts?: {
+      selectedItemIds?: string[];
+      skipAlreadyOpen?: boolean;
+      openTabFn?: (url: string, room: string) => Promise<SidecarTab | null>;
+      activateTabFn?: (tabId: string, room: string) => Promise<SidecarTab | null>;
+    },
+  ) => Promise<{ restoredCount: number; skippedUnsafeCount: number }>;
 }
 
 export const useBrowserStore = create<BrowserStoreState>((set, get) => {
@@ -433,6 +485,9 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => {
     bookmarksByRoom: {},
     bookmarksLoadingRoom: null,
     bookmarkDialogRequest: null,
+    sessionSettings: null,
+    sessionSnapshotsByRoom: {},
+    sessionsCorruptedByRoom: {},
 
     setActiveRoom: (room) => {
       const nextRoom = normalizeRoomKey(room);
@@ -1290,6 +1345,147 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => {
       } catch {
         // non-fatal
       }
+    },
+
+    loadSessionSettings: async () => {
+      try {
+        const settings = await getResearchSessionSettingsApi();
+        set({ sessionSettings: settings });
+        return settings;
+      } catch {
+        return null;
+      }
+    },
+
+    updateSessionSettings: async (patch) => {
+      try {
+        const settings = await updateResearchSessionSettingsApi(patch);
+        set({ sessionSettings: settings });
+        return settings;
+      } catch {
+        return null;
+      }
+    },
+
+    loadRoomSessionSnapshots: async (room) => {
+      const key = normalizeRoomKey(room ?? get().activeRoom);
+      try {
+        const res = await listResearchSessionSnapshotsApi(key);
+        set((s) => ({
+          sessionSnapshotsByRoom: {
+            ...s.sessionSnapshotsByRoom,
+            [key]: Array.isArray(res.snapshots) ? res.snapshots : [],
+          },
+          sessionsCorruptedByRoom: {
+            ...s.sessionsCorruptedByRoom,
+            [key]: res.corrupted
+              ? (res.error ?? "Session snapshots file is corrupted; explicit recovery required")
+              : null,
+          },
+        }));
+        return Array.isArray(res.snapshots) ? res.snapshots : [];
+      } catch {
+        return get().sessionSnapshotsByRoom[key] ?? [];
+      }
+    },
+
+    saveRoomSessionSnapshot: async (input, room, opts) => {
+      const key = normalizeRoomKey(room ?? get().activeRoom);
+      const res = await saveResearchSessionSnapshotApi(input, key, opts);
+      if (res.corrupted) {
+        set((s) => ({
+          sessionsCorruptedByRoom: {
+            ...s.sessionsCorruptedByRoom,
+            [key]: res.error ?? "Session snapshots file is corrupted; explicit recovery required",
+          },
+        }));
+        return { ok: false, corrupted: true, error: res.error };
+      }
+      if (!res.ok) {
+        return { ok: false, error: res.error };
+      }
+      set((s) => ({
+        sessionSnapshotsByRoom: {
+          ...s.sessionSnapshotsByRoom,
+          [key]: res.snapshots ?? s.sessionSnapshotsByRoom[key] ?? [],
+        },
+        sessionsCorruptedByRoom: { ...s.sessionsCorruptedByRoom, [key]: null },
+      }));
+      return {
+        ok: true,
+        snapshot: res.snapshot,
+        excludedCount: res.excludedCount,
+      };
+    },
+
+    previewRoomSessionSnapshot: async (snapshotId, room, openUrls) => {
+      const key = normalizeRoomKey(room ?? get().activeRoom);
+      try {
+        const currentOpen =
+          openUrls ??
+          get()
+            .tabs.filter((t) => (get().tabRoomMap[t.id] ?? get().activeRoom) === key)
+            .map((t) => t.url);
+        return await previewResearchSessionSnapshotApi(snapshotId, {
+          room: key,
+          openUrls: currentOpen,
+        });
+      } catch {
+        return null;
+      }
+    },
+
+    deleteRoomSessionSnapshot: async (snapshotId, room) => {
+      const key = normalizeRoomKey(room ?? get().activeRoom);
+      const res = await deleteResearchSessionSnapshotApi(snapshotId, key);
+      if (!res.ok) return false;
+      set((s) => ({
+        sessionSnapshotsByRoom: {
+          ...s.sessionSnapshotsByRoom,
+          [key]: res.snapshots ?? (s.sessionSnapshotsByRoom[key] ?? []).filter((x) => x.id !== snapshotId),
+        },
+      }));
+      return true;
+    },
+
+    recoverRoomSessionSnapshots: async (room) => {
+      const key = normalizeRoomKey(room ?? get().activeRoom);
+      const res = await clearResearchSessionSnapshotsApi(key, { recover: true });
+      if (!res.ok) return false;
+      set((s) => ({
+        sessionSnapshotsByRoom: { ...s.sessionSnapshotsByRoom, [key]: [] },
+        sessionsCorruptedByRoom: { ...s.sessionsCorruptedByRoom, [key]: null },
+      }));
+      return true;
+    },
+
+    restoreResearchSessionSnapshot: async (room, snapshotId, opts) => {
+      const key = normalizeRoomKey(room);
+      const preview = await get().previewRoomSessionSnapshot(snapshotId, key);
+      if (!preview) return { restoredCount: 0, skippedUnsafeCount: 0 };
+      const selectedSet = opts?.selectedItemIds ? new Set(opts.selectedItemIds) : null;
+      const openFn = opts?.openTabFn ?? ((u: string, r: string) => get().openTabInRoom(u, r));
+      const activateFn =
+        opts?.activateTabFn ?? ((id: string, r: string) => get().activateTabInRoom(id, r));
+      let restoredCount = 0;
+      let activeOpenedTabId: string | null = null;
+      for (const item of preview.items) {
+        if (selectedSet && !selectedSet.has(item.id)) continue;
+        if (opts?.skipAlreadyOpen && item.alreadyOpen) continue;
+        if (!/^https?:\/\//i.test(item.url)) continue;
+        const opened = await openFn(item.url, key);
+        if (opened) {
+          restoredCount += 1;
+          if (item.isActive || (preview.activeItemId && item.id === preview.activeItemId)) {
+            activeOpenedTabId = opened.id;
+          }
+        }
+      }
+      if (activeOpenedTabId) {
+        await activateFn(activeOpenedTabId, key).catch(() => null);
+      }
+      // Restore never enables or resumes browser automation / agent grants.
+      return { restoredCount, skippedUnsafeCount: preview.skippedUnsafeCount };
     },
   };
 });

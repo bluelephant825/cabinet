@@ -138,6 +138,7 @@ pub struct AppState {
     pub browser_extensions: ExtensionManager,
     pub browser_runs: AutomationRunRegistry,
     pub workspace_write_lock: Arc<std::sync::Mutex<()>>,
+    pub sessions_write_lock: Arc<std::sync::Mutex<()>>,
     pub chromium: ChromiumHostManager,
     pub db: CabinetDb,
     pub search: SearchEngine,
@@ -3146,6 +3147,7 @@ mod tests {
             browser_extensions,
             browser_runs: AutomationRunRegistry::new(),
             workspace_write_lock: Arc::new(std::sync::Mutex::new(())),
+            sessions_write_lock: Arc::new(std::sync::Mutex::new(())),
             chromium,
             db,
             search,
@@ -5122,6 +5124,7 @@ mod tests {
             browser_extensions,
             browser_runs: AutomationRunRegistry::new(),
             workspace_write_lock: Arc::new(std::sync::Mutex::new(())),
+            sessions_write_lock: Arc::new(std::sync::Mutex::new(())),
             chromium,
             db,
             search,
@@ -5495,5 +5498,244 @@ mod tests {
             .filter_map(|e| e.ok())
             .any(|e| e.file_name().to_string_lossy().starts_with("browser-workspace.json.corrupt-"));
         assert!(has_backup, "expected .corrupt-* backup file on recovery");
+    }
+
+    #[tokio::test]
+    async fn research_sessions_routes_enforce_default_off_privacy_corruption_and_retention() {
+        let (_tmp, state) = test_state(None);
+        let room_dir = state.config.data_dir.join("study");
+        let room_cfg = room_dir.join(".agents").join(".config");
+        std::fs::create_dir_all(&room_cfg).unwrap();
+        let app = build_router(state.clone());
+
+        // 1. Default settings are OFF across all booleans
+        let st_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/browser/sessions/settings")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(st_res.status(), StatusCode::OK);
+        let st_json: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(st_res.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(st_json["enabled"], false);
+        assert_eq!(st_json["autoSnapshotsEnabled"], false);
+        assert_eq!(st_json["graphIngestionEnabled"], false);
+
+        // 2. Saving while disabled returns 403 and creates no file
+        let denied = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/browser/sessions?room=study")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "name": "Should fail",
+                            "items": [{ "url": "https://example.com" }]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        let sessions_path = room_cfg.join("browser-sessions.json");
+        assert!(!sessions_path.exists());
+
+        // 3. Enable capture with maxSnapshotsPerRoom=2
+        let enable_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/browser/sessions/settings")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "enabled": true, "maxSnapshotsPerRoom": 2 }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(enable_res.status(), StatusCode::OK);
+
+        // 4. Private session refused and leaves no file
+        let priv_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/browser/sessions?room=study")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "name": "Private",
+                            "privateSession": true,
+                            "items": [{ "url": "https://example.com/private" }]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(priv_res.status(), StatusCode::BAD_REQUEST);
+        assert!(!sessions_path.exists());
+
+        // 5. Save snapshot sanitizing URL & excluding private/agent items
+        let save_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/browser/sessions?room=study")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "name": "Batch 1",
+                            "activeItemId": "i1",
+                            "items": [
+                                { "id": "i1", "url": "https://example.com/doc?token=abc&page=2#sec", "title": "Doc" },
+                                { "id": "i2", "url": "https://secret.test", "private": true },
+                                { "id": "i3", "url": "https://agent.test", "agentOwned": true }
+                            ]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(save_res.status(), StatusCode::OK);
+        let save_json: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(save_res.into_body(), usize::MAX).await.unwrap()).unwrap();
+        let snap_id = save_json["snapshot"]["id"].as_str().unwrap().to_string();
+        assert_eq!(save_json["snapshot"]["items"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            save_json["snapshot"]["items"][0]["url"],
+            "https://example.com/doc?page=2"
+        );
+        assert_eq!(save_json["excludedCount"], 2);
+
+        // 6. Preview marks reactivatesAgents=false and leaves AutomationRunRegistry empty
+        let prev_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/browser/sessions/{snap_id}/preview?room=study"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "openUrls": ["https://example.com/doc?page=2"] }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(prev_res.status(), StatusCode::OK);
+        let prev_json: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(prev_res.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(prev_json["reactivatesAgents"], false);
+        assert_eq!(prev_json["items"][0]["alreadyOpen"], true);
+        assert!(state.browser_runs.list().is_empty());
+
+        // 7. Disabling capture blocks new saves but leaves manual DELETE available
+        let _ = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/browser/sessions/settings")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::json!({ "enabled": false }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let del_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/browser/sessions/{snap_id}?room=study"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_res.status(), StatusCode::OK);
+
+        // 8. Re-enable and verify corruption 409 + ?recover=1 backup
+        let _ = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/browser/sessions/settings")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::json!({ "enabled": true }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        std::fs::write(&sessions_path, b"{corrupt").unwrap();
+        let get_corrupt = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/browser/sessions?room=study")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let get_json: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(get_corrupt.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(get_json["corrupted"], true);
+
+        let blocked = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/browser/sessions?room=study")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "name": "New", "items": [{ "url": "https://example.com" }] }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), StatusCode::CONFLICT);
+        assert_eq!(std::fs::read_to_string(&sessions_path).unwrap(), "{corrupt");
+
+        let recovered = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/browser/sessions?room=study&recover=1")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "name": "Recovered", "items": [{ "url": "https://example.com" }] }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(recovered.status(), StatusCode::OK);
+        let has_backup = std::fs::read_dir(&room_cfg)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().starts_with("browser-sessions.json.corrupt-"));
+        assert!(has_backup, "expected .corrupt-* backup for sessions");
     }
 }

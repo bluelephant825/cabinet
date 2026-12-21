@@ -15,6 +15,7 @@ import {
   enableExtension,
   getStatus,
   getBrowserAutomationStatus,
+  getResearchSessionSettings,
   installExtension,
   launch,
   loadUnpackedExtension,
@@ -24,10 +25,12 @@ import {
   shutdown,
   uninstallExtension,
   updateBrowserAutomationSettings,
+  updateResearchSessionSettings,
   type SidecarExtension,
   type SidecarStatus,
 } from "@/lib/browser/sidecar-client";
 import type { BrowserAutomationStatus } from "@/lib/browser/automation-types";
+import type { ResearchSessionSettings } from "@/lib/browser/session-snapshots";
 
 function errorMessage(e: unknown, fallback: string): string {
   return e instanceof Error && e.message ? e.message : fallback;
@@ -55,6 +58,8 @@ export function ExtensionsSection() {
   const [launching, setLaunching] = useState(false);
   const [automation, setAutomation] = useState<BrowserAutomationStatus | null>(null);
   const [savingAutomation, setSavingAutomation] = useState(false);
+  const [sessionSettings, setSessionSettings] = useState<ResearchSessionSettings | null>(null);
+  const [savingSessionSettings, setSavingSessionSettings] = useState(false);
   const [extensionUrlOrId, setExtensionUrlOrId] = useState("");
   const [reloadingId, setReloadingId] = useState<string | null>(null);
 
@@ -77,11 +82,18 @@ export function ExtensionsSection() {
       .catch(() => {});
   }, []);
 
+  const refreshSessionSettings = useCallback(() => {
+    void getResearchSessionSettings()
+      .then(setSessionSettings)
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     refreshStatus();
     refreshExtensions();
     refreshAutomation();
-  }, [refreshStatus, refreshExtensions, refreshAutomation]);
+    refreshSessionSettings();
+  }, [refreshStatus, refreshExtensions, refreshAutomation, refreshSessionSettings]);
 
   // Live updates: status transitions, download progress, extension changes.
   const busEventRef = useRef<(data: Record<string, unknown>) => void>(() => {});
@@ -262,6 +274,27 @@ export function ExtensionsSection() {
     }
   };
 
+  const saveSessionSettings = async (patch: Partial<ResearchSessionSettings>) => {
+    setSavingSessionSettings(true);
+    try {
+      const updated = await updateResearchSessionSettings(patch);
+      setSessionSettings(updated);
+      showToast(
+        "success",
+        patch.enabled === undefined
+          ? "Research session snapshot settings updated"
+          : updated.enabled
+            ? "Research session snapshots enabled"
+            : "Research session snapshots disabled",
+      );
+    } catch (error) {
+      showError(errorMessage(error, "Failed to update session snapshot settings"));
+      refreshSessionSettings();
+    } finally {
+      setSavingSessionSettings(false);
+    }
+  };
+
   const downloadPercent =
     status?.download && status.download.totalBytes > 0
       ? Math.min(100, Math.round((status.download.downloadedBytes / status.download.totalBytes) * 100))
@@ -393,6 +426,60 @@ export function ExtensionsSection() {
           <p className="text-[10px] text-muted-foreground/70">
             AlohaJet {automation?.version ?? "0.4.4"} · {automation?.source === "override" ? "Custom executable" : automation?.installed ? "Managed installation" : "Not installed"}
           </p>
+        </div>
+        <div className="mt-5 border-t pt-4 space-y-3">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <div className="text-[12px] font-medium">Research session snapshots</div>
+              <p className="mt-1 text-[11px] text-muted-foreground max-w-2xl">
+                Optional explicit Save and Restore for named room tab sessions. Private tabs, credentials, fragments, and sensitive query parameters are excluded. Automatic snapshots and graph ingestion stay off by default. Disabling capture still allows deleting saved snapshots.
+              </p>
+            </div>
+            <Switch
+              checked={sessionSettings?.enabled ?? false}
+              disabled={savingSessionSettings}
+              aria-label="Enable research session snapshots"
+              onCheckedChange={(checked) => void saveSessionSettings({ enabled: checked })}
+            />
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="space-y-1 text-[11px] text-muted-foreground">
+              <span>Max snapshots per room</span>
+              <Input
+                type="number"
+                min={1}
+                max={100}
+                value={sessionSettings?.maxSnapshotsPerRoom ?? 20}
+                disabled={savingSessionSettings}
+                onChange={(event) =>
+                  setSessionSettings((cur) =>
+                    cur ? { ...cur, maxSnapshotsPerRoom: Number(event.target.value) } : cur,
+                  )
+                }
+                onBlur={(event) =>
+                  void saveSessionSettings({ maxSnapshotsPerRoom: Number(event.target.value) })
+                }
+              />
+            </label>
+            <label className="space-y-1 text-[11px] text-muted-foreground">
+              <span>Retention (days)</span>
+              <Input
+                type="number"
+                min={1}
+                max={365}
+                value={sessionSettings?.retentionDays ?? 30}
+                disabled={savingSessionSettings}
+                onChange={(event) =>
+                  setSessionSettings((cur) =>
+                    cur ? { ...cur, retentionDays: Number(event.target.value) } : cur,
+                  )
+                }
+                onBlur={(event) =>
+                  void saveSessionSettings({ retentionDays: Number(event.target.value) })
+                }
+              />
+            </label>
+          </div>
         </div>
       </div>
 

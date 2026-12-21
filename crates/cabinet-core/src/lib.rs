@@ -27,6 +27,7 @@ pub mod rss;
 pub mod runner;
 pub mod scheduler;
 pub mod search;
+pub mod sessions;
 pub mod ssrf;
 pub mod tree;
 pub mod watcher;

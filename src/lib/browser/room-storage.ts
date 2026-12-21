@@ -72,3 +72,11 @@ export function legacyBookmarksPath(): string {
 export function roomWorkspacePath(room: ResolvedBrowserRoom): string {
   return path.join(room.roomDir, ".agents", ".config", "browser-workspace.json");
 }
+
+export function roomSessionsPath(room: ResolvedBrowserRoom): string {
+  return path.join(room.roomDir, ".agents", ".config", "browser-sessions.json");
+}
+
+export function sessionSettingsPath(): string {
+  return path.join(DATA_DIR, ".agents", ".config", "browser-sessions-settings.json");
+}

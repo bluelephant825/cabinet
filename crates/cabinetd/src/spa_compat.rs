@@ -221,6 +221,24 @@ pub fn router() -> Router<AppState> {
             get(api_browser_workspace_get).put(api_browser_workspace_put),
         )
         .route(
+            "/api/browser/sessions/settings",
+            get(api_browser_sessions_settings_get).post(api_browser_sessions_settings_post),
+        )
+        .route(
+            "/api/browser/sessions",
+            get(api_browser_sessions_list)
+                .post(api_browser_sessions_create)
+                .delete(api_browser_sessions_clear),
+        )
+        .route(
+            "/api/browser/sessions/{id}",
+            delete(api_browser_sessions_delete),
+        )
+        .route(
+            "/api/browser/sessions/{id}/preview",
+            get(api_browser_sessions_preview_get).post(api_browser_sessions_preview_post),
+        )
+        .route(
             "/api/browser/history",
             get(api_browser_history_get)
                 .post(api_browser_history_post)
@@ -2866,6 +2884,372 @@ async fn api_browser_workspace_put(
         "workspace": sanitized,
     }))
     .into_response())
+}
+
+fn room_sessions_file_path(state: &AppState, room: Option<&str>) -> std::path::PathBuf {
+    let (room_dir, _is_default) = resolve_browser_room_dir(state, room);
+    room_dir
+        .join(".agents")
+        .join(".config")
+        .join("browser-sessions.json")
+}
+
+fn read_sessions_store_state(
+    path: &std::path::Path,
+) -> Result<Option<cabinet_core::sessions::SessionSnapshotStoreFile>, (Vec<u8>, String)> {
+    match fs::read(path) {
+        Ok(bytes) => match cabinet_core::sessions::parse_sessions_store_bytes(&bytes) {
+            Ok(store) => Ok(Some(store)),
+            Err(err) => Err((bytes, err)),
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err((Vec::new(), format!("Failed to read sessions file: {err}"))),
+    }
+}
+
+fn backup_corrupt_file(path: &std::path::Path, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let backup = path.with_extension(format!("json.corrupt-{ts}"));
+    let _ = fs::write(&backup, bytes);
+}
+
+async fn api_browser_sessions_settings_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let settings = cabinet_core::sessions::read_session_settings(&state.config.data_dir);
+    Ok(Json(serde_json::to_value(settings).unwrap_or_else(|_| json!({}))))
+}
+
+async fn api_browser_sessions_settings_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<cabinet_core::sessions::UpdateResearchSessionSettingsRequest>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let _guard = state.sessions_write_lock.lock().unwrap();
+    let mut current = cabinet_core::sessions::read_session_settings(&state.config.data_dir);
+    if let Some(v) = req.enabled {
+        current.enabled = v;
+    }
+    if let Some(v) = req.auto_snapshots_enabled {
+        current.auto_snapshots_enabled = v;
+    }
+    if let Some(v) = req.graph_ingestion_enabled {
+        current.graph_ingestion_enabled = v;
+    }
+    if let Some(v) = req.max_snapshots_per_room {
+        current.max_snapshots_per_room = v;
+    }
+    if let Some(v) = req.retention_days {
+        current.retention_days = v;
+    }
+    let saved = cabinet_core::sessions::write_session_settings(&state.config.data_dir, &current)?;
+    Ok(Json(serde_json::to_value(saved).unwrap_or_else(|_| json!({}))))
+}
+
+async fn api_browser_sessions_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let room = query.get("room").map(String::as_str);
+    let path = room_sessions_file_path(&state, room);
+    let settings = cabinet_core::sessions::read_session_settings(&state.config.data_dir);
+    match read_sessions_store_state(&path) {
+        Ok(None) => Ok(Json(json!({ "snapshots": [] }))),
+        Ok(Some(store)) => {
+            let now = Utc::now();
+            let snapshots = cabinet_core::sessions::prune_and_sanitize_snapshots(
+                store.snapshots,
+                now,
+                settings.max_snapshots_per_room,
+            );
+            Ok(Json(json!({ "snapshots": snapshots })))
+        }
+        Err((_bytes, _err)) => Ok(Json(json!({
+            "snapshots": [],
+            "corrupted": true,
+            "recoveryAvailable": true,
+            "error": "Session snapshots file is corrupted; explicit recovery required before saving",
+        }))),
+    }
+}
+
+async fn api_browser_sessions_create(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    Json(req): Json<cabinet_core::sessions::CreateSessionSnapshotRequest>,
+) -> Result<Response, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let settings = cabinet_core::sessions::read_session_settings(&state.config.data_dir);
+    if !settings.enabled {
+        return Ok((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "Research session snapshots are disabled in Settings",
+                "code": "session_snapshots_disabled",
+            })),
+        )
+            .into_response());
+    }
+    let room = query.get("room").map(String::as_str).or(req.room.as_deref());
+    let recover = query
+        .get("recover")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let workspace_id = room.unwrap_or(".").trim();
+    let workspace_id = if workspace_id.is_empty() { "." } else { workspace_id };
+    let now = Utc::now();
+
+    let (snapshot, excluded_count) =
+        match cabinet_core::sessions::build_sanitized_snapshot(workspace_id, &req, &settings, now) {
+            Ok(res) => res,
+            Err(err) => {
+                return Ok((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": err.to_string(),
+                        "code": err.code(),
+                    })),
+                )
+                    .into_response());
+            }
+        };
+
+    let _guard = state.sessions_write_lock.lock().unwrap();
+    let path = room_sessions_file_path(&state, room);
+    let mut existing = match read_sessions_store_state(&path) {
+        Ok(None) => Vec::new(),
+        Ok(Some(store)) => store.snapshots,
+        Err((corrupt_bytes, _err)) => {
+            if !recover {
+                return Ok((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "Session snapshots file is corrupted; explicit recovery required before saving",
+                        "code": "corrupted_sessions",
+                        "corrupted": true,
+                        "recoveryAvailable": true,
+                    })),
+                )
+                    .into_response());
+            }
+            backup_corrupt_file(&path, &corrupt_bytes);
+            Vec::new()
+        }
+    };
+
+    existing.insert(0, snapshot.clone());
+    let pruned = cabinet_core::sessions::prune_and_sanitize_snapshots(
+        existing,
+        now,
+        settings.max_snapshots_per_room,
+    );
+    let store = cabinet_core::sessions::SessionSnapshotStoreFile {
+        version: cabinet_core::sessions::SESSIONS_SCHEMA_VERSION,
+        snapshots: pruned.clone(),
+    };
+    cabinet_core::sessions::write_sessions_store_atomic(&path, &store)?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "snapshot": snapshot,
+        "excludedCount": excluded_count,
+        "snapshots": pruned,
+    }))
+    .into_response())
+}
+
+async fn api_browser_sessions_clear(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let room = query.get("room").map(String::as_str);
+    let recover = query
+        .get("recover")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let clear_all = query
+        .get("all")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    if !recover && !clear_all {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Specify all=1 or recover=1" })),
+        )
+            .into_response());
+    }
+
+    let _guard = state.sessions_write_lock.lock().unwrap();
+    let path = room_sessions_file_path(&state, room);
+    if let Err((corrupt_bytes, _err)) = read_sessions_store_state(&path) {
+        if recover {
+            backup_corrupt_file(&path, &corrupt_bytes);
+        }
+    }
+    let store = cabinet_core::sessions::SessionSnapshotStoreFile::default();
+    cabinet_core::sessions::write_sessions_store_atomic(&path, &store)?;
+    Ok(Json(json!({ "ok": true, "snapshots": [] })).into_response())
+}
+
+async fn api_browser_sessions_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(snapshot_id): AxumPath<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let room = query.get("room").map(String::as_str);
+    let settings = cabinet_core::sessions::read_session_settings(&state.config.data_dir);
+    let _guard = state.sessions_write_lock.lock().unwrap();
+    let path = room_sessions_file_path(&state, room);
+    let store = match read_sessions_store_state(&path) {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            return Ok((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "Snapshot not found", "code": "not_found" })),
+            )
+                .into_response());
+        }
+        Err(_) => {
+            return Ok((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "Session snapshots file is corrupted; explicit recovery required",
+                    "code": "corrupted_sessions",
+                    "corrupted": true,
+                    "recoveryAvailable": true,
+                })),
+            )
+                .into_response());
+        }
+    };
+    let before_len = store.snapshots.len();
+    let remaining: Vec<_> = store
+        .snapshots
+        .into_iter()
+        .filter(|s| s.id != snapshot_id)
+        .collect();
+    if remaining.len() == before_len {
+        return Ok((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Snapshot not found", "code": "not_found" })),
+        )
+            .into_response());
+    }
+    let pruned = cabinet_core::sessions::prune_and_sanitize_snapshots(
+        remaining,
+        Utc::now(),
+        settings.max_snapshots_per_room,
+    );
+    let next_store = cabinet_core::sessions::SessionSnapshotStoreFile {
+        version: cabinet_core::sessions::SESSIONS_SCHEMA_VERSION,
+        snapshots: pruned.clone(),
+    };
+    cabinet_core::sessions::write_sessions_store_atomic(&path, &next_store)?;
+    Ok(Json(json!({ "ok": true, "snapshots": pruned })).into_response())
+}
+
+fn build_preview_response(
+    state: &AppState,
+    snapshot_id: &str,
+    room: Option<&str>,
+    open_urls: &[String],
+) -> Response {
+    let path = room_sessions_file_path(state, room);
+    let store = match read_sessions_store_state(&path) {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "Snapshot not found", "code": "not_found" })),
+            )
+                .into_response();
+        }
+        Err(_) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "Session snapshots file is corrupted; explicit recovery required",
+                    "code": "corrupted_sessions",
+                    "corrupted": true,
+                    "recoveryAvailable": true,
+                })),
+            )
+                .into_response();
+        }
+    };
+    let now = Utc::now();
+    let Some(snap) = store.snapshots.iter().find(|s| s.id == snapshot_id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Snapshot not found", "code": "not_found" })),
+        )
+            .into_response();
+    };
+    let expired = chrono::DateTime::parse_from_rfc3339(&snap.expires_at)
+        .map(|dt| dt.with_timezone(&Utc) <= now)
+        .unwrap_or(true);
+    if expired {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Snapshot has expired", "code": "expired" })),
+        )
+            .into_response();
+    }
+    let preview = cabinet_core::sessions::build_snapshot_preview(snap, open_urls);
+    Json(serde_json::to_value(preview).unwrap_or_else(|_| json!({}))).into_response()
+}
+
+async fn api_browser_sessions_preview_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(snapshot_id): AxumPath<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let room = query.get("room").map(String::as_str);
+    Ok(build_preview_response(&state, &snapshot_id, room, &[]))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionPreviewBody {
+    #[serde(default)]
+    open_urls: Vec<String>,
+    room: Option<String>,
+}
+
+async fn api_browser_sessions_preview_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(snapshot_id): AxumPath<String>,
+    Query(query): Query<HashMap<String, String>>,
+    body: Option<Json<SessionPreviewBody>>,
+) -> Result<Response, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    let payload = body.map(|b| b.0).unwrap_or_default();
+    let room = query.get("room").map(String::as_str).or(payload.room.as_deref());
+    Ok(build_preview_response(
+        &state,
+        &snapshot_id,
+        room,
+        &payload.open_urls,
+    ))
 }
 
 async fn api_browser_history_get(
