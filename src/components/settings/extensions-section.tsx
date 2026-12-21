@@ -32,6 +32,11 @@ import {
 } from "@/lib/browser/sidecar-client";
 import type { BrowserAutomationStatus } from "@/lib/browser/automation-types";
 import type { ResearchSessionSettings } from "@/lib/browser/session-snapshots";
+import {
+  BROWSER_SEARCH_ENGINES,
+  getDefaultSearchEngine,
+  setDefaultSearchEngineId,
+} from "@/lib/browser/search-engine";
 
 function errorMessage(e: unknown, fallback: string): string {
   return e instanceof Error && e.message ? e.message : fallback;
@@ -61,6 +66,7 @@ export function ExtensionsSection() {
   const [savingAutomation, setSavingAutomation] = useState(false);
   const [sessionSettings, setSessionSettings] = useState<ResearchSessionSettings | null>(null);
   const [savingSessionSettings, setSavingSessionSettings] = useState(false);
+  const [searchEngineId, setSearchEngineId] = useState(() => getDefaultSearchEngine().id);
   const [extensionUrlOrId, setExtensionUrlOrId] = useState("");
   const [reloadingId, setReloadingId] = useState<string | null>(null);
 
@@ -380,6 +386,30 @@ export function ExtensionsSection() {
         <p className="mt-3 text-[11px] text-muted-foreground/70">
           Override the binary with CABINET_CHROMIUM_PATH or browser.chromiumPath in cabinet-config.json.
         </p>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+          <div>
+            <div className="text-[12px] font-medium">Default search engine</div>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              Opened for new tabs and used when typing search queries in the address bar.
+            </p>
+          </div>
+          <select
+            aria-label="Default search engine"
+            value={searchEngineId}
+            onChange={(event) => {
+              const chosen = setDefaultSearchEngineId(event.target.value);
+              setSearchEngineId(chosen.id);
+              showToast("success", `Default search engine set to ${chosen.label}`);
+            }}
+            className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground outline-none focus:ring-2 focus:ring-ring"
+          >
+            {BROWSER_SEARCH_ENGINES.map((engine) => (
+              <option key={engine.id} value={engine.id}>
+                {engine.label}
+              </option>
+            ))}
+          </select>
+        </div>
         <div className="mt-5 border-t pt-4 space-y-3">
           <div className="flex items-start justify-between gap-4">
             <div>

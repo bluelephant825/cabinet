@@ -639,7 +639,15 @@ impl ExtensionManager {
         let runtime_id = if let Some(handle) = cdp {
             let pre_targets = snapshot_page_targets_async(handle).await;
             let loaded_id = load_unpacked_async(handle, &out_dir_str).await?;
-            sweep_new_extension_tabs_async(handle, &pre_targets, loaded_id.as_deref(), None).await;
+            let pub_hosts = extension_publisher_hosts_from_dir(&out_dir, &meta.name);
+            sweep_new_extension_tabs_async(
+                handle,
+                &pre_targets,
+                loaded_id.as_deref(),
+                &pub_hosts,
+                None,
+            )
+            .await;
             loaded_id
         } else {
             None
@@ -728,7 +736,9 @@ impl ExtensionManager {
             };
             if let Some(ref rid) = loaded_id {
                 id = rid.clone();
-                sweep_new_extension_tabs_async(handle, &pre_targets, Some(rid), None).await;
+                let pub_hosts = extension_publisher_hosts_from_dir(&canon_dir, &meta.name);
+                sweep_new_extension_tabs_async(handle, &pre_targets, Some(rid), &pub_hosts, None)
+                    .await;
             }
             loaded_id
         } else {
@@ -828,7 +838,15 @@ impl ExtensionManager {
         rec.runtime_id = if let Some(handle) = cdp {
             let pre_targets = snapshot_page_targets_async(handle).await;
             let loaded_id = load_unpacked_async(handle, &rec.path).await?;
-            sweep_new_extension_tabs_async(handle, &pre_targets, loaded_id.as_deref(), None).await;
+            let pub_hosts = extension_publisher_hosts_from_dir(dir, &rec.name);
+            sweep_new_extension_tabs_async(
+                handle,
+                &pre_targets,
+                loaded_id.as_deref(),
+                &pub_hosts,
+                None,
+            )
+            .await;
             loaded_id
         } else {
             None
@@ -932,7 +950,16 @@ impl ExtensionManager {
                 };
                 if let Some(ref rid) = loaded_id {
                     next_id = rid.clone();
-                    sweep_new_extension_tabs_async(handle, &pre_targets, Some(rid), None).await;
+                    let pub_hosts =
+                        extension_publisher_hosts_from_dir(Path::new(&rec.path), &rec.name);
+                    sweep_new_extension_tabs_async(
+                        handle,
+                        &pre_targets,
+                        Some(rid),
+                        &pub_hosts,
+                        None,
+                    )
+                    .await;
                 }
                 loaded_id
             } else {
@@ -992,6 +1019,7 @@ impl ExtensionManager {
         let pre_targets = snapshot_page_targets_blocking(cdp);
         let prev_active = cdp.active_target_id_snapshot();
         let mut loaded_runtime_ids = HashSet::new();
+        let mut loaded_publisher_hosts = HashSet::new();
 
         for rec in &mut records {
             if !rec.enabled {
@@ -1015,6 +1043,10 @@ impl ExtensionManager {
                         .map(str::to_string);
                     if let Some(ref loaded_rid) = rid {
                         loaded_runtime_ids.insert(loaded_rid.clone());
+                        loaded_publisher_hosts.extend(extension_publisher_hosts_from_dir(
+                            Path::new(&rec.path),
+                            &rec.name,
+                        ));
                     }
                     rec.runtime_id = rid;
                 }
@@ -1037,6 +1069,7 @@ impl ExtensionManager {
                 cdp,
                 &pre_targets,
                 &loaded_runtime_ids,
+                &loaded_publisher_hosts,
                 protected_origin,
             );
             if !cdp.is_closed() {
@@ -1045,6 +1078,7 @@ impl ExtensionManager {
                     cdp,
                     &pre_targets,
                     &loaded_runtime_ids,
+                    &loaded_publisher_hosts,
                     protected_origin,
                 );
             }
@@ -1170,6 +1204,165 @@ pub fn is_extension_onboarding_url(url: &str) -> bool {
         .any(|needle| path.contains(needle))
 }
 
+const GENERIC_HOMEPAGE_HOSTS: &[&str] = &[
+    "chrome.google.com",
+    "chromewebstore.google.com",
+    "github.com",
+    "gitlab.com",
+    "google.com",
+    "mozilla.org",
+    "addons.mozilla.org",
+    "microsoft.com",
+    "microsoftedge.microsoft.com",
+];
+
+fn extract_normalized_http_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let rest = if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
+        &trimmed[8..]
+    } else if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+        &trimmed[7..]
+    } else {
+        return None;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = host_port
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() || host.contains('*') || !host.contains('.') {
+        return None;
+    }
+    Some(host.strip_prefix("www.").unwrap_or(&host).to_string())
+}
+
+fn primary_domain_label(host: &str) -> &str {
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.len() >= 3 {
+        let tld = parts[parts.len() - 1];
+        let sld = parts[parts.len() - 2];
+        if tld.len() == 2 && matches!(sld, "co" | "com" | "org" | "net" | "gov" | "ac") {
+            return parts[parts.len() - 3];
+        }
+    }
+    if parts.len() >= 2 {
+        parts[parts.len() - 2]
+    } else {
+        parts[0]
+    }
+}
+
+fn host_matches_publisher_hosts(host: &str, publisher_hosts: &HashSet<String>) -> bool {
+    publisher_hosts
+        .iter()
+        .any(|p| host == p.as_str() || host.ends_with(&format!(".{p}")))
+}
+
+/// Extract specific, non-wildcard publisher hosts declared in an extension's
+/// `manifest.json` so service-worker-opened onboarding tabs (which lack an
+/// `openerId` in Chromium's `Target.getTargets`) can be attributed accurately
+/// without closing unrelated human `/welcome` or `/thank-you` tabs.
+pub fn extract_extension_publisher_hosts(manifest: &Value, name: &str) -> HashSet<String> {
+    let mut hosts = HashSet::new();
+
+    if let Some(hp) = manifest.get("homepage_url").and_then(Value::as_str) {
+        if let Some(host) = extract_normalized_http_host(hp) {
+            if !GENERIC_HOMEPAGE_HOSTS
+                .iter()
+                .any(|g| host == *g || host.ends_with(&format!(".{g}")))
+            {
+                hosts.insert(host);
+            }
+        }
+    }
+
+    if let Some(matches) = manifest
+        .get("externally_connectable")
+        .and_then(|ec| ec.get("matches"))
+        .and_then(Value::as_array)
+    {
+        for entry in matches.iter().filter_map(Value::as_str) {
+            let candidate = entry.replace("://*.", "://");
+            if let Some(host) = extract_normalized_http_host(&candidate) {
+                hosts.insert(host);
+            }
+        }
+    }
+
+    let mut name_tokens = HashSet::new();
+    for source in [
+        Some(name),
+        manifest.get("name").and_then(Value::as_str),
+        manifest.get("short_name").and_then(Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        // Only inspect the product name before any subtitle separator
+        // (e.g. "Wikiwand: Wikipedia Modernized" -> "Wikiwand", never "wikipedia").
+        let brand = source
+            .split([':', '-', '—', '–', '|', '('])
+            .next()
+            .unwrap_or(source);
+        for tok in brand.split(|c: char| !c.is_ascii_alphanumeric()) {
+            let lower = tok.to_ascii_lowercase();
+            if lower.len() >= 4 {
+                name_tokens.insert(lower);
+            }
+        }
+    }
+
+    let mut check_pattern = |pattern: &str| {
+        let trimmed = pattern.trim();
+        let normalized = if let Some(rest) = trimmed.strip_prefix("*://*.") {
+            format!("https://{rest}")
+        } else if let Some(rest) = trimmed.strip_prefix("*://") {
+            format!("https://{rest}")
+        } else if let Some(rest) = trimmed.strip_prefix("https://*.") {
+            format!("https://{rest}")
+        } else if let Some(rest) = trimmed.strip_prefix("http://*.") {
+            format!("http://{rest}")
+        } else {
+            trimmed.to_string()
+        };
+        if let Some(host) = extract_normalized_http_host(&normalized) {
+            let label = primary_domain_label(&host);
+            if label.len() >= 4 && name_tokens.contains(label) {
+                hosts.insert(host);
+            }
+        }
+    };
+
+    for key in ["host_permissions", "permissions"] {
+        if let Some(arr) = manifest.get(key).and_then(Value::as_array) {
+            for entry in arr.iter().filter_map(Value::as_str) {
+                check_pattern(entry);
+            }
+        }
+    }
+    if let Some(scripts) = manifest.get("content_scripts").and_then(Value::as_array) {
+        for script in scripts {
+            if let Some(matches) = script.get("matches").and_then(Value::as_array) {
+                for entry in matches.iter().filter_map(Value::as_str) {
+                    check_pattern(entry);
+                }
+            }
+        }
+    }
+
+    hosts
+}
+
+fn extension_publisher_hosts_from_dir(dir: &Path, name: &str) -> HashSet<String> {
+    let Ok(manifest) = read_manifest_json(dir) else {
+        return HashSet::new();
+    };
+    extract_extension_publisher_hosts(&manifest, name)
+}
+
 /// Select newly opened `page` targets that are **provably owned** by one of
 /// the loaded extensions (`loaded_runtime_ids`).
 ///
@@ -1177,8 +1370,9 @@ pub fn is_extension_onboarding_url(url: &str) -> bool {
 /// - Must have `type == "page"` and not be in `pre_existing_page_ids`.
 /// - Must never match `protected_origin` (the Cabinet host shell origin).
 /// - Must either navigate to `chrome-extension://<rid>/...` for a loaded `rid`,
-///   or carry an `openerId` pointing to a live target belonging to one of those
-///   loaded extensions (e.g. its `service_worker`, `background_page`, or `page`).
+///   carry an `openerId` pointing to a live target belonging to one of those
+///   loaded extensions (e.g. its `service_worker`, `background_page`, or `page`),
+///   or open an onboarding URL matching a manifest-declared publisher host.
 /// - Ambiguous external HTTP(S) tabs without attributable extension ownership
 ///   are ALWAYS left open, even if their path ends in `/welcome` or `/thank-you`.
 /// - Never closes the last remaining `page` target.
@@ -1186,6 +1380,23 @@ pub fn select_attributable_extension_onboarding_targets(
     target_infos: &[Value],
     pre_existing_page_ids: &HashSet<String>,
     loaded_runtime_ids: &HashSet<String>,
+    protected_origin: Option<&str>,
+) -> Vec<String> {
+    let empty_hosts = HashSet::new();
+    select_attributable_extension_onboarding_targets_with_hosts(
+        target_infos,
+        pre_existing_page_ids,
+        loaded_runtime_ids,
+        &empty_hosts,
+        protected_origin,
+    )
+}
+
+pub fn select_attributable_extension_onboarding_targets_with_hosts(
+    target_infos: &[Value],
+    pre_existing_page_ids: &HashSet<String>,
+    loaded_runtime_ids: &HashSet<String>,
+    loaded_publisher_hosts: &HashSet<String>,
     protected_origin: Option<&str>,
 ) -> Vec<String> {
     if loaded_runtime_ids.is_empty() {
@@ -1237,7 +1448,11 @@ pub fn select_attributable_extension_onboarding_targets(
             .get("openerId")
             .and_then(Value::as_str)
             .is_some_and(|opener| loaded_ext_target_ids.contains(opener));
-        if owned_by_url || owned_by_opener {
+        let owned_by_publisher_host = !loaded_publisher_hosts.is_empty()
+            && is_extension_onboarding_url(url)
+            && extract_normalized_http_host(url)
+                .is_some_and(|h| host_matches_publisher_hosts(&h, loaded_publisher_hosts));
+        if owned_by_url || owned_by_opener || owned_by_publisher_host {
             to_close.push(tid.to_string());
             remaining_pages = remaining_pages.saturating_sub(1);
         }
@@ -1266,6 +1481,7 @@ async fn sweep_new_extension_tabs_async(
     cdp: &CdpPipeHandle,
     pre_existing: &HashSet<String>,
     runtime_id: Option<&str>,
+    publisher_hosts: &HashSet<String>,
     protected_origin: Option<&str>,
 ) {
     let Some(rid) = runtime_id else {
@@ -1284,10 +1500,11 @@ async fn sweep_new_extension_tabs_async(
     let mut loaded_ids = HashSet::new();
     loaded_ids.insert(rid.to_string());
     let prev_active = cdp.active_target_id_snapshot();
-    let to_close = select_attributable_extension_onboarding_targets(
+    let to_close = select_attributable_extension_onboarding_targets_with_hosts(
         infos,
         pre_existing,
         &loaded_ids,
+        publisher_hosts,
         protected_origin,
     );
     let mut closed_any = false;
@@ -1317,6 +1534,7 @@ fn sweep_new_extension_tabs_blocking(
     cdp: &CdpPipeHandle,
     pre_existing: &HashSet<String>,
     loaded_runtime_ids: &HashSet<String>,
+    loaded_publisher_hosts: &HashSet<String>,
     protected_origin: Option<&str>,
 ) -> bool {
     let Ok(res) = cdp.send_blocking("Target.getTargets", None, Duration::from_secs(3)) else {
@@ -1325,10 +1543,11 @@ fn sweep_new_extension_tabs_blocking(
     let Some(infos) = res.get("targetInfos").and_then(Value::as_array) else {
         return false;
     };
-    let to_close = select_attributable_extension_onboarding_targets(
+    let to_close = select_attributable_extension_onboarding_targets_with_hosts(
         infos,
         pre_existing,
         loaded_runtime_ids,
+        loaded_publisher_hosts,
         protected_origin,
     );
     let mut closed_any = false;
@@ -1769,9 +1988,60 @@ mod tests {
         });
 
         let pre = HashSet::new();
-        sweep_new_extension_tabs_async(&cdp, &pre, Some(rid), None).await;
+        let hosts = HashSet::new();
+        sweep_new_extension_tabs_async(&cdp, &pre, Some(rid), &hosts, None).await;
         let closed_ids = closed.lock().unwrap().clone();
         assert_eq!(closed_ids, vec!["ext-onboarding".to_string()]);
+    }
+
+    #[test]
+    fn wikiwand_publisher_host_onboarding_tab_is_closed_without_touching_human_or_wikipedia() {
+        let manifest = json!({
+            "manifest_version": 3,
+            "name": "Wikiwand: Wikipedia Modernized",
+            "homepage_url": "https://www.wikiwand.com/",
+            "host_permissions": ["*://*.wikipedia.org/*", "*://*.wikiwand.com/*"]
+        });
+        let hosts = extract_extension_publisher_hosts(&manifest, "Wikiwand: Wikipedia Modernized");
+        assert!(hosts.contains("wikiwand.com"));
+        assert!(!hosts.contains("wikipedia.org"));
+
+        let rid = "dddddddddddddddddddddddddddddddd";
+        let mut loaded = HashSet::new();
+        loaded.insert(rid.to_string());
+        let mut pre = HashSet::new();
+        pre.insert("pre-wikiwand".to_string());
+
+        let targets = vec![
+            json!({ "targetId": "pre-wikiwand", "type": "page", "url": "https://www.wikiwand.com/extension-installed" }),
+            json!({ "targetId": "new-wikiwand", "type": "page", "url": "https://www.wikiwand.com/extension-installed" }),
+            json!({ "targetId": "human-welcome", "type": "page", "url": "https://human-site.test/welcome" }),
+            json!({ "targetId": "human-wikipedia", "type": "page", "url": "https://en.wikipedia.org/wiki/Welcome" }),
+        ];
+
+        let closed = select_attributable_extension_onboarding_targets_with_hosts(
+            &targets,
+            &pre,
+            &loaded,
+            &hosts,
+            None,
+        );
+        assert_eq!(closed, vec!["new-wikiwand".to_string()]);
+
+        // Must never close last remaining page even when it matches publisher host
+        let single_wikiwand = vec![
+            json!({ "targetId": "only", "type": "page", "url": "https://www.wikiwand.com/extension-installed" }),
+        ];
+        assert!(
+            select_attributable_extension_onboarding_targets_with_hosts(
+                &single_wikiwand,
+                &HashSet::new(),
+                &loaded,
+                &hosts,
+                None,
+            )
+            .is_empty()
+        );
     }
 
     #[test]

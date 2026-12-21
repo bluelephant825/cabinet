@@ -38,6 +38,7 @@ import { useAppStore } from "@/stores/app-store";
 import { useLocale } from "@/i18n/use-locale";
 import { useTreeStore } from "@/stores/tree-store";
 import { useBrowserStore } from "@/stores/browser-store";
+import { resolveAddressBarInput } from "@/lib/browser/search-engine";
 import { findBookmarkByUrl } from "@/lib/browser/bookmarks-types";
 import {
   buildChromiumReaderUrl,
@@ -187,20 +188,7 @@ function isTagCloudDataUrl(value: string | null | undefined): boolean {
 }
 
 function normalizeEnteredUrl(value: string): string | null {
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  if (trimmed.startsWith("/") || trimmed.startsWith("./") || trimmed.startsWith("../")) {
-    if (typeof window !== "undefined") {
-      try {
-        return new URL(trimmed, window.location.origin).toString();
-      } catch {
-        return trimmed;
-      }
-    }
-    return trimmed;
-  }
-  if (/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(trimmed) || trimmed.startsWith("//")) return trimmed;
-  return `https://${trimmed}`;
+  return resolveAddressBarInput(value);
 }
 
 const folderBookmarkIconNode: IconNode = [

@@ -77,6 +77,7 @@ import {
 import { SiteFavicon } from "./site-favicon";
 import { SessionSnapshotsDialog } from "./session-snapshots-dialog";
 import type { ResearchSessionSnapshot } from "@/lib/browser/session-snapshots";
+import { getDefaultNewTabUrl } from "@/lib/browser/search-engine";
 
 const EMPTY_SNAPSHOTS: ResearchSessionSnapshot[] = [];
 
@@ -579,8 +580,10 @@ export function BrowserTabsDrawer() {
 
   useEffect(() => {
     const onNewTab = () => {
+      const targetUrl = getDefaultNewTabUrl();
       setAppMode("browse");
-      void openTabInRoom("about:blank", activeRoom).then(() => {
+      void openTabInRoom(targetUrl, activeRoom).then((created) => {
+        if (created) syncBrowseUrl(created.url && created.url !== "about:blank" ? created.url : targetUrl);
         window.dispatchEvent(new CustomEvent("cabinet:browser-tabs-changed"));
         window.dispatchEvent(new CustomEvent("cabinet:focus-browser-address"));
       });
@@ -595,7 +598,7 @@ export function BrowserTabsDrawer() {
       window.removeEventListener("cabinet:browser-new-tab", onNewTab);
       window.removeEventListener("cabinet:browser-new-folder", onNewFolder);
     };
-  }, [activeRoom, openTabInRoom, setAppMode]);
+  }, [activeRoom, openTabInRoom, setAppMode, syncBrowseUrl]);
 
   const favorites = useMemo(() => workspace?.favorites ?? [], [workspace?.favorites]);
   const folders = useMemo(() => workspace?.folders ?? [], [workspace?.folders]);
@@ -690,22 +693,14 @@ export function BrowserTabsDrawer() {
     }
 
     // Append any live ungrouped tabs not yet present in saved openTabs.
-    // Hide Chromium's lone placeholder `about:blank` tab (present after cold
-    // start or after closing the last real tab) so it doesn't clutter the list;
-    // clicking any saved tab reuses it seamlessly.
-    const isSingleLiveBlank =
-      tabs.length <= 1 &&
-      liveUngrouped.length === 1 &&
-      (!liveUngrouped[0].url || liveUngrouped[0].url === "about:blank");
-
+    // Always omit empty / `about:blank` placeholder tabs so they never clutter
+    // the vertical Tabs sidebar (opening New Tab navigates to the default search engine).
     for (const live of liveUngrouped) {
       if (matchedLiveIds.has(live.id)) continue;
-      if (isSingleLiveBlank && (!live.url || live.url === "about:blank")) continue;
+      if (!live.url || live.url === "about:blank") continue;
       const urlKey = normalizeUrlKey(live.url);
-      if (live.url && live.url !== "about:blank") {
-        if (seenUrlKeys.has(urlKey)) continue;
-        seenUrlKeys.add(urlKey);
-      }
+      if (seenUrlKeys.has(urlKey)) continue;
+      seenUrlKeys.add(urlKey);
       items.push({
         key: live.id,
         url: live.url,
@@ -716,7 +711,7 @@ export function BrowserTabsDrawer() {
     }
 
     return items;
-  }, [tabs.length, roomTabs, workspace?.openTabs, pinnedTabIdSet, pinnedUrlSet, folderTabIdSet]);
+  }, [roomTabs, workspace?.openTabs, pinnedTabIdSet, pinnedUrlSet, folderTabIdSet]);
 
   const activeTab = useMemo(
     () => roomTabs.find((t) => t.active) ?? tabs.find((t) => t.active) ?? null,
@@ -1122,8 +1117,10 @@ export function BrowserTabsDrawer() {
             <button
               type="button"
               onClick={() => {
+                const targetUrl = getDefaultNewTabUrl();
                 setAppMode("browse");
-                void openTabInRoom("about:blank", activeRoom).then(() => {
+                void openTabInRoom(targetUrl, activeRoom).then((created) => {
+                  if (created) syncBrowseUrl(created.url && created.url !== "about:blank" ? created.url : targetUrl);
                   notifyBrowserTabsChanged();
                   window.dispatchEvent(new CustomEvent("cabinet:focus-browser-address"));
                 });

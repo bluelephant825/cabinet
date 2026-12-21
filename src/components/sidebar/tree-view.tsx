@@ -6,6 +6,8 @@ import { useEditorStore } from "@/stores/editor-store";
 import { useAppStore } from "@/stores/app-store";
 import { useRoomsStore } from "@/stores/rooms-store";
 import { normalizeRoomKey, useBrowserStore } from "@/stores/browser-store";
+import { navigateTab as navigateSidecarTab } from "@/lib/browser/sidecar-client";
+import { getDefaultNewTabUrl } from "@/lib/browser/search-engine";
 import { useDaemonChannel } from "@/hooks/use-daemon-channel";
 import { BrowserTabsDrawer } from "./browser-tabs-drawer";
 import { BrowserBookmarksDrawer } from "./browser-bookmarks-drawer";
@@ -756,6 +758,12 @@ export function TreeView() {
                         void bs.activateTabInRoom(target.id, room);
                         if (target.url && target.url !== "about:blank") {
                           useAppStore.getState().syncBrowseUrl(target.url);
+                        } else {
+                          const homeUrl = getDefaultNewTabUrl();
+                          void navigateSidecarTab(target.id, homeUrl, room).then(() => {
+                            useAppStore.getState().syncBrowseUrl(homeUrl);
+                            window.dispatchEvent(new CustomEvent("cabinet:browser-tabs-changed"));
+                          }).catch(() => {});
                         }
                       }
                     },
