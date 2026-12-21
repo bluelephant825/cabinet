@@ -327,7 +327,7 @@ export const THEMES: ThemeDefinition[] = [
     label: "Cabinet",
     type: "light",
     font: "'Inter', var(--font-sans)",
-    headingFont: "'Source Serif 4', 'Instrument Serif', Georgia, serif",
+    headingFont: "'Source Serif 4', Georgia, serif",
     accent: "#8B5E3C",
     vars: {
       "--background":           "oklch(0.974 0.005 60)",   // #FAF6F1
