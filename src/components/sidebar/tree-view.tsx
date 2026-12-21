@@ -7,7 +7,7 @@ import { useAppStore } from "@/stores/app-store";
 import { useRoomsStore } from "@/stores/rooms-store";
 import { normalizeRoomKey, useBrowserStore } from "@/stores/browser-store";
 import { navigateTab as navigateSidecarTab } from "@/lib/browser/sidecar-client";
-import { getDefaultNewTabUrl } from "@/lib/browser/search-engine";
+import { getDefaultNewTabUrl, resolveRoomRestoreUrl } from "@/lib/browser/search-engine";
 import { useDaemonChannel } from "@/hooks/use-daemon-channel";
 import { BrowserTabsDrawer } from "./browser-tabs-drawer";
 import { BrowserBookmarksDrawer } from "./browser-bookmarks-drawer";
@@ -744,28 +744,45 @@ export function TreeView() {
                     addIcon: Plus,
                     onOpen: () => {
                       setAppMode("browse");
-                      const bs = useBrowserStore.getState();
-                      const room = bs.activeRoom;
-                      const roomTabs = bs.tabs.filter(
-                        (tab) => (bs.tabRoomMap[tab.id] ?? room) === room,
-                      );
-                      const lastUrl = bs.workspaceByRoom[room]?.lastActiveUrl;
-                      const target =
-                        roomTabs.find((tab) => tab.active) ??
-                        (lastUrl ? roomTabs.find((tab) => tab.url === lastUrl) : undefined) ??
-                        roomTabs[0];
-                      if (target) {
-                        void bs.activateTabInRoom(target.id, room);
-                        if (target.url && target.url !== "about:blank") {
-                          useAppStore.getState().syncBrowseUrl(target.url);
-                        } else {
-                          const homeUrl = getDefaultNewTabUrl();
-                          void navigateSidecarTab(target.id, homeUrl, room).then(() => {
-                            useAppStore.getState().syncBrowseUrl(homeUrl);
-                            window.dispatchEvent(new CustomEvent("cabinet:browser-tabs-changed"));
-                          }).catch(() => {});
+                      void (async () => {
+                        const bs = useBrowserStore.getState();
+                        const room = bs.activeRoom;
+                        const ws = bs.workspaceLoadedRooms[room]
+                          ? bs.workspaceByRoom[room]
+                          : await bs.loadWorkspace(room);
+                        const latest = useBrowserStore.getState();
+                        const roomTabs = latest.tabs.filter(
+                          (tab) => (latest.tabRoomMap[tab.id] ?? room) === room,
+                        );
+                        const nonBlankTabs = roomTabs.filter(
+                          (tab) => Boolean(tab.url && tab.url !== "about:blank"),
+                        );
+                        const lastUrl = ws?.lastActiveUrl;
+                        const liveTarget =
+                          nonBlankTabs.find((tab) => tab.active) ??
+                          (lastUrl ? nonBlankTabs.find((tab) => tab.url === lastUrl) : undefined) ??
+                          nonBlankTabs[0];
+                        if (liveTarget) {
+                          void latest.activateTabInRoom(liveTarget.id, room);
+                          useAppStore.getState().syncBrowseUrl(liveTarget.url);
+                          return;
                         }
-                      }
+                        const restoreUrl = resolveRoomRestoreUrl(ws) ?? getDefaultNewTabUrl();
+                        const blankTarget = roomTabs.find(
+                          (tab) => !tab.url || tab.url === "about:blank",
+                        );
+                        if (blankTarget) {
+                          void latest.activateTabInRoom(blankTarget.id, room);
+                          void navigateSidecarTab(blankTarget.id, restoreUrl, room)
+                            .then(() => {
+                              useAppStore.getState().syncBrowseUrl(restoreUrl);
+                              window.dispatchEvent(new CustomEvent("cabinet:browser-tabs-changed"));
+                            })
+                            .catch(() => {});
+                        } else {
+                          useAppStore.getState().setAppMode("browse", restoreUrl);
+                        }
+                      })();
                     },
                     onAdd: () => {
                       setAppMode("browse");

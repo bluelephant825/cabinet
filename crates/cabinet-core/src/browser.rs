@@ -7,7 +7,7 @@ use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -846,6 +846,38 @@ const SHIFT_CLICK_SAME_TAB_SCRIPT: &str = r#"(() => {
   }, true);
 })();"#;
 
+pub(crate) struct ExtensionOnboardingGuard {
+    pub until: Instant,
+    pub pre_existing_page_ids: HashSet<String>,
+    pub loaded_runtime_ids: HashSet<String>,
+    pub publisher_hosts: HashSet<String>,
+    pub protected_origin: Option<String>,
+}
+
+fn is_suppressed_onboarding_target(
+    st: &CdpSessionState,
+    tid: &str,
+    url: &str,
+    title: &str,
+) -> bool {
+    let Some(ref guard) = st.onboarding_guard else {
+        return false;
+    };
+    if Instant::now() >= guard.until {
+        return false;
+    }
+    if guard.pre_existing_page_ids.contains(tid) {
+        return false;
+    }
+    crate::extensions::matches_extension_onboarding_target(
+        url,
+        title,
+        &guard.loaded_runtime_ids,
+        &guard.publisher_hosts,
+        guard.protected_origin.as_deref(),
+    )
+}
+
 struct CdpSessionState {
     targets: HashMap<String, TrackedTarget>,
     sessions: HashMap<String, String>, // targetId -> sessionId
@@ -853,6 +885,7 @@ struct CdpSessionState {
     next_target_order: u64,
     reader_style_script: Option<String>,
     reader_script_ids: HashMap<String, String>, // sessionId -> addScriptToEvaluateOnNewDocument id
+    onboarding_guard: Option<ExtensionOnboardingGuard>,
 }
 
 impl CdpSessionState {
@@ -956,6 +989,7 @@ impl CdpPipeHandle {
             next_target_order: 0,
             reader_style_script: initial_reader_style_script,
             reader_script_ids: HashMap::new(),
+            onboarding_guard: None,
         }));
         let isolated_sessions: Arc<Mutex<HashMap<String, IsolatedCdpEventHandler>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -1037,7 +1071,7 @@ impl CdpPipeHandle {
                                                 .and_then(Value::as_str)
                                                 .unwrap_or("")
                                                 .to_string();
-                                            let prev_url = {
+                                            let (prev_url, suppressed) = {
                                                 let mut st = state_bg.lock().unwrap();
                                                 let prev = st.targets.get(tid).cloned();
                                                 let prev_url = prev.as_ref().map(|t| t.url.clone());
@@ -1052,6 +1086,12 @@ impl CdpPipeHandle {
                                                 } else {
                                                     String::new()
                                                 };
+                                                let suppressed = is_suppressed_onboarding_target(
+                                                    &st,
+                                                    tid,
+                                                    &url,
+                                                    &merged_title,
+                                                );
                                                 st.targets.insert(
                                                     tid.to_string(),
                                                     TrackedTarget {
@@ -1062,24 +1102,27 @@ impl CdpPipeHandle {
                                                         created_order,
                                                     },
                                                 );
-                                                if st.active_target_id.is_none()
+                                                if !suppressed
+                                                    && st.active_target_id.is_none()
                                                     && !is_internal_target_type_and_url(ttype, &url)
                                                 {
                                                     st.active_target_id = Some(tid.to_string());
                                                 }
-                                                prev_url
+                                                (prev_url, suppressed)
                                             };
-                                            if let Some(ref db) = history_db {
-                                                if url.starts_with("http://") || url.starts_with("https://") {
-                                                    if prev_url.as_deref() != Some(url.as_str()) {
-                                                        let _ = db.record_browser_history(&url, &title, None);
-                                                    } else if !title.is_empty() {
-                                                        let _ = db.update_browser_history_title(&url, &title);
+                                            if !suppressed {
+                                                if let Some(ref db) = history_db {
+                                                    if url.starts_with("http://") || url.starts_with("https://") {
+                                                        if prev_url.as_deref() != Some(url.as_str()) {
+                                                            let _ = db.record_browser_history(&url, &title, None);
+                                                        } else if !title.is_empty() {
+                                                            let _ = db.update_browser_history_title(&url, &title);
+                                                        }
                                                     }
                                                 }
-                                            }
-                                            if !is_internal_target_type_and_url(ttype, &url) {
-                                                emit_tab = true;
+                                                if !is_internal_target_type_and_url(ttype, &url) {
+                                                    emit_tab = true;
+                                                }
                                             }
                                         }
                                     }
@@ -1759,13 +1802,49 @@ impl CdpPipeHandle {
         }
     }
 
+    pub(crate) fn arm_extension_onboarding_guard(
+        &self,
+        pre_existing: &HashSet<String>,
+        runtime_ids: &HashSet<String>,
+        publisher_hosts: &HashSet<String>,
+        protected_origin: Option<&str>,
+        ttl: Duration,
+    ) {
+        let mut st = self.state.lock().unwrap();
+        let next_until = Instant::now() + ttl;
+        if let Some(ref mut guard) = st.onboarding_guard {
+            if Instant::now() < guard.until {
+                if next_until > guard.until {
+                    guard.until = next_until;
+                }
+                guard.pre_existing_page_ids.extend(pre_existing.iter().cloned());
+                guard.loaded_runtime_ids.extend(runtime_ids.iter().cloned());
+                guard.publisher_hosts.extend(publisher_hosts.iter().cloned());
+                if guard.protected_origin.is_none() {
+                    guard.protected_origin = protected_origin.map(str::to_string);
+                }
+                return;
+            }
+        }
+        st.onboarding_guard = Some(ExtensionOnboardingGuard {
+            until: next_until,
+            pre_existing_page_ids: pre_existing.clone(),
+            loaded_runtime_ids: runtime_ids.clone(),
+            publisher_hosts: publisher_hosts.clone(),
+            protected_origin: protected_origin.map(str::to_string),
+        });
+    }
+
     fn snapshot_tabs(&self) -> Vec<BrowserTab> {
         let st = self.state.lock().unwrap();
         let active_id = st.active_target_id.as_deref();
         let mut live: Vec<&TrackedTarget> = st
             .targets
             .values()
-            .filter(|t| !is_internal_target_type_and_url(&t.target_type, &t.url))
+            .filter(|t| {
+                !is_internal_target_type_and_url(&t.target_type, &t.url)
+                    && !is_suppressed_onboarding_target(&st, &t.target_id, &t.url, &t.title)
+            })
             .collect();
         live.sort_by_key(|t| t.created_order);
         live.into_iter()
@@ -3963,5 +4042,62 @@ mod tests {
             vec!["probe-sid-1".to_string(), "probe-sid-2".to_string()],
             "every probe and reload session must be detached with zero orphans"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshot_tabs_hides_suppressed_onboarding_target() {
+        use std::os::unix::io::FromRawFd;
+        let mut to_mock = [0i32; 2];
+        let mut from_mock = [0i32; 2];
+        unsafe {
+            assert_eq!(libc::pipe(to_mock.as_mut_ptr()), 0);
+            assert_eq!(libc::pipe(from_mock.as_mut_ptr()), 0);
+        }
+        let parent_writer = unsafe { File::from_raw_fd(to_mock[1]) };
+        let parent_reader = unsafe { File::from_raw_fd(from_mock[0]) };
+        let _mock_reader = unsafe { File::from_raw_fd(to_mock[0]) };
+        let _mock_writer = unsafe { File::from_raw_fd(from_mock[1]) };
+
+        let cdp = CdpPipeHandle::new_for_test(parent_writer, parent_reader);
+        let mut pre = HashSet::new();
+        pre.insert("tab-user".to_string());
+        let mut hosts = HashSet::new();
+        hosts.insert("wikiwand.com".to_string());
+        cdp.arm_extension_onboarding_guard(
+            &pre,
+            &HashSet::new(),
+            &hosts,
+            None,
+            Duration::from_secs(10),
+        );
+
+        {
+            let mut st = cdp.state.lock().unwrap();
+            st.targets.insert(
+                "tab-user".to_string(),
+                TrackedTarget {
+                    target_id: "tab-user".to_string(),
+                    target_type: "page".to_string(),
+                    url: "https://www.letemps.ch/".to_string(),
+                    title: "Le Temps".to_string(),
+                    created_order: 1,
+                },
+            );
+            st.targets.insert(
+                "tab-wikiwand".to_string(),
+                TrackedTarget {
+                    target_id: "tab-wikiwand".to_string(),
+                    target_type: "page".to_string(),
+                    url: "https://www.wikiwand.com/en/home".to_string(),
+                    title: "Welcome to Wikiwand in your browser!".to_string(),
+                    created_order: 2,
+                },
+            );
+        }
+
+        let tabs = cdp.snapshot_tabs();
+        let ids: Vec<String> = tabs.into_iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec!["tab-user".to_string()]);
     }
 }

@@ -5,6 +5,7 @@ import {
   findSearchEngineById,
   getDefaultNewTabUrl,
   resolveAddressBarInput,
+  resolveRoomRestoreUrl,
   setDefaultSearchEngineId,
 } from "../src/lib/browser/search-engine";
 
@@ -30,4 +31,49 @@ test("default browser search engine presets and address bar resolution", () => {
 
   // Unknown id falls back cleanly to google
   assert.equal(setDefaultSearchEngineId("nope").id, "google");
+});
+
+test("resolveRoomRestoreUrl restores saved room tabs without resurrecting closed tabs", () => {
+  // Prefers lastActiveUrl when it still exists in openTabs/favorites/folders
+  assert.equal(
+    resolveRoomRestoreUrl({
+      lastActiveUrl: "https://www.letemps.ch/",
+      openTabs: [{ url: "https://www.tdg.ch/" }, { url: "https://www.letemps.ch/" }],
+      favorites: [{ url: "https://www.youtube.com/" }],
+      folders: [],
+    }),
+    "https://www.letemps.ch/",
+  );
+
+  // Ignores stale lastActiveUrl that is no longer saved (never resurrects closed tabs)
+  assert.equal(
+    resolveRoomRestoreUrl({
+      lastActiveUrl: "https://closed.example.com/",
+      openTabs: [{ url: "https://www.tdg.ch/" }],
+      favorites: [{ url: "https://www.youtube.com/" }],
+      folders: [],
+    }),
+    "https://www.tdg.ch/",
+  );
+
+  // Falls back openTabs -> favorites -> folders -> null
+  assert.equal(
+    resolveRoomRestoreUrl({
+      lastActiveUrl: null,
+      openTabs: [{ url: "about:blank" }],
+      favorites: [{ url: "https://www.youtube.com/" }],
+      folders: [{ items: [{ url: "https://arxiv.org/abs/2501.00001" }] }],
+    }),
+    "https://www.youtube.com/",
+  );
+  assert.equal(
+    resolveRoomRestoreUrl({
+      openTabs: [],
+      favorites: [],
+      folders: [{ items: [{ url: "https://arxiv.org/abs/2501.00001" }] }],
+    }),
+    "https://arxiv.org/abs/2501.00001",
+  );
+  assert.equal(resolveRoomRestoreUrl({ openTabs: [], favorites: [], folders: [] }), null);
+  assert.equal(resolveRoomRestoreUrl(null), null);
 });

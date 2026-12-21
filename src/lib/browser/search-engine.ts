@@ -141,3 +141,64 @@ export function resolveAddressBarInput(
   }
   return engine.searchUrlTemplate.replace("{q}", encodeURIComponent(trimmed));
 }
+
+export type RestorableWorkspaceSlice = {
+  lastActiveUrl?: string | null;
+  openTabs?: readonly { url?: string | null }[];
+  favorites?: readonly { url?: string | null }[];
+  folders?: readonly { items?: readonly { url?: string | null }[] }[];
+} | null | undefined;
+
+function isValidHttpUrl(raw: string | null | undefined): raw is string {
+  if (!raw || typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "about:blank") return false;
+  try {
+    const u = new URL(trimmed);
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function normalizeHttpUrlKey(raw: string): string {
+  try {
+    const u = new URL(raw.trim());
+    u.hash = "";
+    const p = u.pathname.replace(/\/+$/, "") || "/";
+    return `${u.origin.toLowerCase()}${p}${u.search}`;
+  } catch {
+    return raw.trim();
+  }
+}
+
+/**
+ * Pick the saved tab URL to restore when opening the Tabs drawer on cold start
+ * (or when Chromium only has a placeholder `about:blank` tab). Only returns
+ * `lastActiveUrl` if it still belongs to `openTabs`, `favorites`, or `folders`
+ * so closed tabs are never resurrected.
+ */
+export function resolveRoomRestoreUrl(workspace: RestorableWorkspaceSlice): string | null {
+  if (!workspace) return null;
+  const openUrls = (workspace.openTabs ?? [])
+    .map((t) => t.url)
+    .filter(isValidHttpUrl);
+  const favUrls = (workspace.favorites ?? [])
+    .map((f) => f.url)
+    .filter(isValidHttpUrl);
+  const folderUrls = (workspace.folders ?? [])
+    .flatMap((folder) => folder.items ?? [])
+    .map((item) => item.url)
+    .filter(isValidHttpUrl);
+
+  const allSavedKeys = new Set(
+    [...openUrls, ...favUrls, ...folderUrls].map(normalizeHttpUrlKey),
+  );
+  if (
+    isValidHttpUrl(workspace.lastActiveUrl) &&
+    allSavedKeys.has(normalizeHttpUrlKey(workspace.lastActiveUrl))
+  ) {
+    return workspace.lastActiveUrl;
+  }
+  return openUrls[0] ?? favUrls[0] ?? folderUrls[0] ?? null;
+}

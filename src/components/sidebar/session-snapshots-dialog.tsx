@@ -170,13 +170,15 @@ export function SessionSnapshotsDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Archive className="h-4 w-4" />
-            {preview ? `Preview: ${preview.name}` : "Research Session Snapshots"}
+      <DialogContent className="grid-cols-[minmax(0,1fr)] overflow-x-hidden sm:max-w-xl">
+        <DialogHeader className="min-w-0 pr-8">
+          <DialogTitle className="flex min-w-0 items-center gap-2 break-words leading-snug">
+            <Archive className="h-4 w-4 shrink-0" />
+            <span className="min-w-0 break-words">
+              {preview ? `Preview: ${preview.name}` : "Research Session Snapshots"}
+            </span>
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="break-words">
             {preview
               ? "Review the sanitized URLs below before reopening. Restoring never reactivates agent automation."
               : "Explicitly save or restore sanitized http(s) tabs for this room. Private tabs, credentials, fragments, and sensitive query parameters are excluded."}
@@ -184,20 +186,21 @@ export function SessionSnapshotsDialog({
         </DialogHeader>
 
         {error && (
-          <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <div className="min-w-0 break-words rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
             {error}
           </div>
         )}
 
         {corruptedMessage && !preview && (
-          <div className="flex items-start justify-between gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
-            <div className="flex items-start gap-2">
+          <div className="flex min-w-0 items-start justify-between gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
+            <div className="flex min-w-0 items-start gap-2">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-              <span>{corruptedMessage}</span>
+              <span className="min-w-0 break-words">{corruptedMessage}</span>
             </div>
             <Button
               size="sm"
               variant="outline"
+              className="shrink-0"
               onClick={() => void recoverRoomSessionSnapshots(room)}
             >
               Recover
@@ -206,9 +209,9 @@ export function SessionSnapshotsDialog({
         )}
 
         {preview ? (
-          <div className="space-y-3">
+          <div className="min-w-0 space-y-3">
             {preview.skippedUnsafeCount > 0 && (
-              <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+              <div className="break-words rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">
                 Skipped {preview.skippedUnsafeCount} unsafe URL(s) during validation.
               </div>
             )}
@@ -221,7 +224,7 @@ export function SessionSnapshotsDialog({
               />
               Skip tabs that are already open
             </label>
-            <div className="max-h-64 overflow-y-auto rounded-md border divide-y">
+            <div className="max-h-64 overflow-x-hidden overflow-y-auto rounded-md border divide-y">
               {preview.items.map((item) => {
                 const checked = selectedIds.has(item.id);
                 const skipped = skipAlreadyOpen && item.alreadyOpen;
@@ -230,7 +233,7 @@ export function SessionSnapshotsDialog({
                     key={item.id}
                     type="button"
                     onClick={() => toggleItem(item.id)}
-                    className="flex w-full items-start gap-2.5 px-3 py-2 text-left text-xs hover:bg-accent/50"
+                    className="flex w-full min-w-0 items-start gap-2.5 px-3 py-2 text-left text-xs hover:bg-accent/50"
                   >
                     {checked ? (
                       <CheckSquare className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
@@ -238,27 +241,27 @@ export function SessionSnapshotsDialog({
                       <Square className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                     )}
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate font-medium">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <span className="min-w-0 break-words font-medium leading-snug">
                           {item.title || displayDomainFor(item.url)}
                         </span>
                         {item.isActive && (
-                          <span className="rounded bg-primary/15 px-1 py-0.5 text-[10px] text-primary">
+                          <span className="shrink-0 rounded bg-primary/15 px-1 py-0.5 text-[10px] text-primary">
                             active
                           </span>
                         )}
                         {item.alreadyOpen && (
-                          <span className="rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">
+                          <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">
                             {skipped ? "already open (skip)" : "already open"}
                           </span>
                         )}
                         {item.duplicateInSnapshot && (
-                          <span className="rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">
+                          <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">
                             duplicate
                           </span>
                         )}
                       </div>
-                      <div className="truncate font-mono text-[10px] text-muted-foreground">
+                      <div className="mt-0.5 break-all font-mono text-[10px] leading-relaxed text-muted-foreground">
                         {item.url}
                       </div>
                     </div>
@@ -281,11 +284,12 @@ export function SessionSnapshotsDialog({
             </DialogFooter>
           </div>
         ) : (
-          <div className="space-y-4">
+          <div className="min-w-0 space-y-4">
             {captureEnabled ? (
-              <div className="space-y-2 rounded-lg border p-3">
-                <div className="flex gap-2">
+              <div className="min-w-0 space-y-2.5 rounded-lg border p-3">
+                <div className="flex min-w-0 items-center gap-2">
                   <Input
+                    className="min-w-0 flex-1"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Snapshot name (e.g. Literature review)"
@@ -298,6 +302,7 @@ export function SessionSnapshotsDialog({
                     }}
                   />
                   <Button
+                    className="shrink-0"
                     onClick={() => void handleSave()}
                     disabled={saving || candidates.length === 0 || Boolean(corruptedMessage)}
                   >
@@ -305,16 +310,16 @@ export function SessionSnapshotsDialog({
                     Save
                   </Button>
                 </div>
-                <p className="text-[11px] text-muted-foreground">
+                <p className="break-words text-[11px] text-muted-foreground">
                   {candidates.length} eligible tab{candidates.length === 1 ? "" : "s"} will be sanitized and saved
                   {excludedCount > 0 ? ` (${excludedCount} private/agent/internal excluded)` : ""}.
                 </p>
                 {candidates.length > 0 && (
-                  <div className="max-h-36 overflow-y-auto rounded-md border bg-muted/20 divide-y">
+                  <div className="max-h-48 overflow-x-hidden overflow-y-auto rounded-md border bg-muted/20 divide-y">
                     {candidates.map((item) => (
-                      <div key={item.id} className="px-2.5 py-1.5 text-[11px]">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate font-medium">
+                      <div key={item.id} className="min-w-0 px-2.5 py-2 text-[11px]">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <span className="min-w-0 break-words font-medium leading-snug">
                             {item.title || displayDomainFor(item.url)}
                           </span>
                           {item.group && (
@@ -328,8 +333,8 @@ export function SessionSnapshotsDialog({
                             </span>
                           )}
                         </div>
-                        <div className="truncate font-mono text-[10px] text-muted-foreground">
-                          {displayDomainFor(item.url)} · {item.url}
+                        <div className="mt-0.5 break-all font-mono text-[10px] leading-relaxed text-muted-foreground">
+                          {item.url}
                         </div>
                       </div>
                     ))}
@@ -337,28 +342,28 @@ export function SessionSnapshotsDialog({
                 )}
               </div>
             ) : (
-              <p className="rounded-md border bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
+              <p className="break-words rounded-md border bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
                 Snapshot capture is disabled in Settings → Extensions. You can still review and delete previously saved snapshots below.
               </p>
             )}
 
-            <div className="max-h-60 overflow-y-auto rounded-md border divide-y">
+            <div className="max-h-60 overflow-x-hidden overflow-y-auto rounded-md border divide-y">
               {snapshots.length === 0 ? (
                 <div className="px-3 py-6 text-center text-xs text-muted-foreground">
                   No saved snapshots for this room.
                 </div>
               ) : (
                 snapshots.map((snap) => (
-                  <div key={snap.id} className="flex items-center justify-between gap-2 px-3 py-2.5">
+                  <div key={snap.id} className="flex min-w-0 items-center justify-between gap-2 px-3 py-2.5">
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-medium">{snap.name}</div>
-                      <div className="text-[10px] text-muted-foreground">
+                      <div className="break-words text-xs font-medium leading-snug">{snap.name}</div>
+                      <div className="mt-0.5 break-words text-[10px] text-muted-foreground">
                         {snap.items.length} tab{snap.items.length === 1 ? "" : "s"} · Saved{" "}
                         {new Date(snap.createdAt).toLocaleString()} · Expires{" "}
                         {new Date(snap.expiresAt).toLocaleDateString()}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1">
+                    <div className="flex shrink-0 items-center gap-1">
                       <Button
                         size="sm"
                         variant="outline"

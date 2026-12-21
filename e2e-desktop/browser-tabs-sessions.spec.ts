@@ -24,6 +24,7 @@ test.describe("Browser tabs drawer, sessions dialog, and startup fetch retry", (
 
   test.beforeEach(async ({ page }) => {
     await page.addInitScript(() => {
+      if (window.self !== window.top) return;
       window.localStorage.setItem("cabinet.dataDirConfirmed", "1");
       window.localStorage.setItem("cabinet.tour-done", "1");
     });
@@ -144,6 +145,10 @@ test.describe("Browser tabs drawer, sessions dialog, and startup fetch retry", (
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
     // Seed saved workspace tabs in the active "notes" room (favorites + folder + openTabs, one with token/fragment)
+    const longTitle =
+      "is there a Jupyter or marimo like notebook built in Rust and that users can interact with via an AI assistant inside the browser";
+    const longUrl =
+      "https://www.google.com/search?q=is+there+a+Jupyter+or+marimo+like+notebook+built+in+Rust+and+that+users+can+interact+with+via+an+AI+assistant+inside+a+desktop+workspace";
     const wsRes = await request.put(`${instance.appUrl}/api/browser/workspace?room=notes`, {
       data: {
         version: 1,
@@ -162,6 +167,11 @@ test.describe("Browser tabs drawer, sessions dialog, and startup fetch retry", (
             url: "https://www.letemps.ch/suisse?access_token=secret#top",
             title: "Le Temps",
           },
+          {
+            id: "tab-long",
+            url: longUrl,
+            title: longTitle,
+          },
         ],
         lastActiveUrl: "https://www.letemps.ch/suisse",
       },
@@ -178,21 +188,45 @@ test.describe("Browser tabs drawer, sessions dialog, and startup fetch retry", (
     await page.getByRole("tab", { name: "Tabs" }).click();
     await page.getByRole("button", { name: "Research session snapshots" }).click();
 
-    // All 3 saved tabs appear inside the dialog and Save is enabled
+    // All 4 saved tabs appear inside the dialog and Save is enabled without horizontal overflow
     const dialog = page.getByRole("dialog");
-    await expect(dialog.getByText("3 eligible tabs will be sanitized and saved.")).toBeVisible({
+    await expect(dialog.getByText("4 eligible tabs will be sanitized and saved.")).toBeVisible({
       timeout: 10_000,
     });
     await expect(dialog.getByText("YouTube", { exact: true })).toBeVisible();
     await expect(dialog.getByText("ArXiv Paper", { exact: true })).toBeVisible();
     await expect(dialog.getByText("Le Temps", { exact: true })).toBeVisible();
+    await expect(dialog.getByText(longTitle, { exact: true })).toBeVisible();
+    await expect(dialog.getByText(longUrl, { exact: true })).toBeVisible();
 
     const saveBtn = dialog.getByRole("button", { name: "Save", exact: true });
     await expect(saveBtn).toBeEnabled();
+
+    const layoutCheck = await dialog.evaluate((el) => ({
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }));
+    expect(layoutCheck.scrollWidth).toBeLessThanOrEqual(layoutCheck.clientWidth);
+
+    const dialogBox = await dialog.boundingBox();
+    const saveBox = await saveBtn.boundingBox();
+    expect(dialogBox).not.toBeNull();
+    expect(saveBox).not.toBeNull();
+    expect(saveBox!.x + saveBox!.width).toBeLessThanOrEqual(dialogBox!.x + dialogBox!.width + 1);
+
+    const titleWhiteSpace = await dialog
+      .getByText(longTitle, { exact: true })
+      .evaluate((el) => getComputedStyle(el).whiteSpace);
+    const urlWhiteSpace = await dialog
+      .getByText(longUrl, { exact: true })
+      .evaluate((el) => getComputedStyle(el).whiteSpace);
+    expect(titleWhiteSpace).not.toBe("nowrap");
+    expect(urlWhiteSpace).not.toBe("nowrap");
+
     await dialog.getByPlaceholder(/Snapshot name/).fill("Test");
     await saveBtn.click();
 
-    await expect(dialog.getByText("3 tabs · Saved")).toBeVisible({ timeout: 10_000 });
+    await expect(dialog.getByText("4 tabs · Saved")).toBeVisible({ timeout: 10_000 });
 
     // Preview confirms sensitive token & fragment were stripped
     await dialog.getByRole("button", { name: "Preview", exact: true }).click();
