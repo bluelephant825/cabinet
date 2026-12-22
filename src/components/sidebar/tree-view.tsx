@@ -173,6 +173,7 @@ export function TreeView() {
   const setBrowserActiveRoom = useBrowserStore((s) => s.setActiveRoom);
   const refreshBrowserStatus = useBrowserStore((s) => s.refreshStatus);
   const refreshBrowserTabs = useBrowserStore((s) => s.refreshTabs);
+  const refreshAutomationRuns = useBrowserStore((s) => s.refreshAutomationRuns);
 
   useEffect(() => {
     setBrowserActiveRoom(effectiveBrowserRoom);
@@ -193,9 +194,12 @@ export function TreeView() {
         });
       } else if (type === "browser:tab") {
         void refreshBrowserTabs();
+      } else if (type === "browser:automation") {
+        void refreshAutomationRuns();
+        void refreshBrowserTabs();
       }
     },
-    [refreshBrowserStatus, refreshBrowserTabs],
+    [refreshBrowserStatus, refreshBrowserTabs, refreshAutomationRuns],
   );
   useDaemonChannel("browser", handleBrowserChannel);
   const [agents, setAgents] = useState<AgentSummary[]>([]);

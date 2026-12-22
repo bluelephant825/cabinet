@@ -27,6 +27,7 @@ import { CSS } from "@dnd-kit/utilities";
 import {
   Archive,
   Bookmark,
+  Bot,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -34,12 +35,14 @@ import {
   FolderInput,
   FolderOpen,
   FolderPlus,
+  Hand,
   Pencil,
   Pin,
   PinOff,
   Plus,
   RefreshCw,
   Sparkles,
+  Square,
   Trash2,
   X,
 } from "lucide-react";
@@ -214,6 +217,8 @@ function SortableTabRow({
   onAskAi,
   onDuplicate,
   onCloseOthers,
+  onTakeoverAgent,
+  onStopAgent,
 }: {
   item: VerticalTabItem;
   folders: BrowserTabFolder[];
@@ -228,6 +233,8 @@ function SortableTabRow({
   onAskAi: () => void;
   onDuplicate: () => void;
   onCloseOthers: () => void;
+  onTakeoverAgent?: (runId: string) => void;
+  onStopAgent?: (runId: string) => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: `tab:${item.key}`,
@@ -240,6 +247,16 @@ function SortableTabRow({
   };
 
   const label = item.title?.trim() || displayDomainFor(item.url) || "New Tab";
+  const agentControl = item.liveTab?.agentControl;
+  const agentActive = agentControl?.state === "active";
+  const agentPaused = agentControl?.state === "paused";
+  const agentBadgeLabel = agentActive
+    ? `Agent ${agentControl.agentSlug} active`
+    : agentPaused
+      ? `Agent ${agentControl.agentSlug} paused`
+      : agentControl
+        ? `Agent ${agentControl.agentSlug} ${agentControl.state}`
+        : null;
 
   return (
     <ContextMenu>
@@ -265,7 +282,44 @@ function SortableTabRow({
         >
           <SiteFavicon url={item.url} faviconUrl={item.faviconUrl} size="sm" />
           <span className="min-w-0 flex-1 truncate">{label}</span>
-          {item.liveTab && !item.active && (
+          {agentControl && (
+            <span
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10px] font-medium",
+                agentActive
+                  ? "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300"
+                  : agentPaused
+                    ? "bg-amber-500/20 text-amber-900 dark:text-amber-200"
+                    : "bg-rose-500/15 text-rose-800 dark:text-rose-300",
+              )}
+              title={agentBadgeLabel ?? undefined}
+              aria-label={agentBadgeLabel ?? undefined}
+            >
+              <Bot className="h-2.5 w-2.5" />
+              <span
+                className={cn(
+                  "h-1.5 w-1.5 rounded-full",
+                  agentActive ? "bg-emerald-500 animate-pulse" : agentPaused ? "bg-amber-500" : "bg-rose-500",
+                )}
+              />
+            </span>
+          )}
+          {agentControl && (agentActive || agentPaused) && onStopAgent && (
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onStopAgent(agentControl.runId);
+              }}
+              className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-rose-700 hover:bg-rose-500/15 transition-opacity"
+              aria-label={`Stop agent ${agentControl.agentSlug}`}
+              title={`Stop agent ${agentControl.agentSlug}`}
+            >
+              <Square className="h-2.5 w-2.5 fill-current" />
+            </button>
+          )}
+          {item.liveTab && !item.active && !agentControl && (
             <span
               className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500/65 group-hover:hidden"
               title="Open in browser"
@@ -332,6 +386,23 @@ function SortableTabRow({
           <Sparkles className="h-3.5 w-3.5 me-2" />
           Ask AI about Tab
         </ContextMenuItem>
+        {agentControl && (agentActive || agentPaused) && (
+          <>
+            <ContextMenuSeparator />
+            {agentActive && onTakeoverAgent && (
+              <ContextMenuItem onClick={() => onTakeoverAgent(agentControl.runId)}>
+                <Hand className="h-3.5 w-3.5 me-2" />
+                Take Control
+              </ContextMenuItem>
+            )}
+            {onStopAgent && (
+              <ContextMenuItem onClick={() => onStopAgent(agentControl.runId)}>
+                <Square className="h-3.5 w-3.5 me-2 fill-current text-rose-600" />
+                Stop Agent
+              </ContextMenuItem>
+            )}
+          </>
+        )}
         <ContextMenuSeparator />
         <ContextMenuItem onClick={onDuplicate}>
           <Copy className="h-3.5 w-3.5 me-2" />
@@ -552,6 +623,8 @@ export function BrowserTabsDrawer() {
   const sessionsCorrupted = useBrowserStore((s) => s.sessionsCorruptedByRoom[s.activeRoom] ?? null);
   const loadSessionSettings = useBrowserStore((s) => s.loadSessionSettings);
   const loadRoomSessionSnapshots = useBrowserStore((s) => s.loadRoomSessionSnapshots);
+  const takeoverAutomationRun = useBrowserStore((s) => s.takeoverAutomationRun);
+  const stopAutomationRun = useBrowserStore((s) => s.stopAutomationRun);
 
   const setAppMode = useAppStore((s) => s.setAppMode);
   const syncBrowseUrl = useAppStore((s) => s.syncBrowseUrl);
@@ -1205,6 +1278,12 @@ export function BrowserTabsDrawer() {
                         activeRoom,
                       );
                     }
+                  }}
+                  onTakeoverAgent={(runId) => {
+                    void takeoverAutomationRun(runId, "user_takeover");
+                  }}
+                  onStopAgent={(runId) => {
+                    void stopAutomationRun(runId, "user_stop");
                   }}
                   onBookmark={() => {
                     setAppMode("browse");

@@ -5,19 +5,25 @@ import {
   activateTab as activateSidecarTabApi,
   clearResearchSessionSnapshots as clearResearchSessionSnapshotsApi,
   closeTab as closeSidecarTabApi,
+  decideAutomationApproval as decideAutomationApprovalApi,
   deleteResearchSessionSnapshot as deleteResearchSessionSnapshotApi,
   faviconUrlFor,
+  fetchAutomationRuns as fetchAutomationRunsApi,
   fetchBrowserWorkspace,
   getResearchSessionSettings as getResearchSessionSettingsApi,
   getStatus as getSidecarStatusApi,
   getTabHistory as getTabHistoryApi,
   listResearchSessionSnapshots as listResearchSessionSnapshotsApi,
   listTabs as listSidecarTabsApi,
+  notifyHumanInputOnTarget as notifyHumanInputOnTargetApi,
   openTab as openSidecarTabApi,
   previewResearchSessionSnapshot as previewResearchSessionSnapshotApi,
   recordBrowserHistory,
+  resumeAutomationRun as resumeAutomationRunApi,
   saveBrowserWorkspaceWithResult,
   saveResearchSessionSnapshot as saveResearchSessionSnapshotApi,
+  stopAutomationRun as stopAutomationRunApi,
+  takeoverAutomationRun as takeoverAutomationRunApi,
   updateResearchSessionSettings as updateResearchSessionSettingsApi,
   type BrowserFavoriteItem,
   type BrowserFolderTabItem,
@@ -28,6 +34,11 @@ import {
   type SidecarTab,
   type TabNavigationHistory,
 } from "@/lib/browser/sidecar-client";
+import type {
+  AgentApprovalRequest,
+  AgentRunSummary,
+  AgentTakeoverResponse,
+} from "@/lib/browser/automation-types";
 import type {
   CreateSessionSnapshotInput,
   ResearchSessionSettings,
@@ -50,6 +61,9 @@ const EMPTY_WORKSPACE: BrowserWorkspace = {
   openTabs: [],
   lastActiveUrl: null,
 };
+
+export const EMPTY_AGENT_RUNS: AgentRunSummary[] = [];
+export const EMPTY_AGENT_APPROVALS: AgentApprovalRequest[] = [];
 
 function makeId(prefix: string): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -338,6 +352,10 @@ interface BrowserStoreState {
   sessionSettings: ResearchSessionSettings | null;
   sessionSnapshotsByRoom: Record<string, ResearchSessionSnapshot[]>;
   sessionsCorruptedByRoom: Record<string, string | null>;
+  /** A1 live agent browser automation visibility & control state. */
+  automationRuns: AgentRunSummary[];
+  automationApprovals: AgentApprovalRequest[];
+  lastControlNotice: string | null;
 
   setActiveRoom: (room: string) => void;
   setSidecarStatus: (status: SidecarStatus | null, loaded?: boolean) => void;
@@ -449,6 +467,22 @@ interface BrowserStoreState {
       activateTabFn?: (tabId: string, room: string) => Promise<SidecarTab | null>;
     },
   ) => Promise<{ restoredCount: number; skippedUnsafeCount: number }>;
+
+  // A1 agent browser control
+  clearControlNotice: () => void;
+  refreshAutomationRuns: () => Promise<void>;
+  takeoverAutomationRun: (runId: string, reason?: string) => Promise<AgentTakeoverResponse | null>;
+  stopAutomationRun: (runId: string, reason?: string) => Promise<AgentTakeoverResponse | null>;
+  resumeAutomationRun: (
+    runId: string,
+    payload?: {
+      expectedTargetId?: string;
+      expectedOrigin?: string;
+      allowedOrigins?: string[];
+    },
+  ) => Promise<boolean>;
+  decideAutomationApproval: (requestId: string, approve: boolean, reason?: string) => Promise<boolean>;
+  notifyHumanInput: (targetId: string, kind?: string) => Promise<void>;
 }
 
 export const useBrowserStore = create<BrowserStoreState>((set, get) => {
@@ -488,6 +522,9 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => {
     sessionSettings: null,
     sessionSnapshotsByRoom: {},
     sessionsCorruptedByRoom: {},
+    automationRuns: EMPTY_AGENT_RUNS,
+    automationApprovals: EMPTY_AGENT_APPROVALS,
+    lastControlNotice: null,
 
     setActiveRoom: (room) => {
       const nextRoom = normalizeRoomKey(room);
@@ -1486,6 +1523,121 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => {
       }
       // Restore never enables or resumes browser automation / agent grants.
       return { restoredCount, skippedUnsafeCount: preview.skippedUnsafeCount };
+    },
+
+    clearControlNotice: () => {
+      set({ lastControlNotice: null });
+    },
+
+    refreshAutomationRuns: async () => {
+      try {
+        const res = await fetchAutomationRunsApi();
+        set({
+          automationRuns: Array.isArray(res.runs) ? res.runs : EMPTY_AGENT_RUNS,
+          automationApprovals: Array.isArray(res.approvals)
+            ? res.approvals
+            : EMPTY_AGENT_APPROVALS,
+        });
+      } catch {
+        // Leave existing state unchanged on transient loopback/offline failures;
+        // reconnect listeners re-sync authoritatively from cabinetd.
+      }
+    },
+
+    takeoverAutomationRun: async (runId, reason) => {
+      try {
+        const res = await takeoverAutomationRunApi(runId, reason ?? "user_takeover");
+        const parts = [`Paused ${res.run.agentSlug} — you have control.`];
+        if (res.canceledQueued > 0) {
+          parts.push(`Canceled ${res.canceledQueued} queued action${res.canceledQueued === 1 ? "" : "s"}.`);
+        }
+        if (res.alreadyDispatched) {
+          parts.push(`In-flight action already dispatched: ${res.alreadyDispatched}.`);
+        }
+        set({ lastControlNotice: parts.join(" ") });
+        await Promise.all([get().refreshAutomationRuns(), get().refreshTabs()]);
+        return res;
+      } catch (err) {
+        set({
+          lastControlNotice:
+            err instanceof Error ? `Could not pause agent: ${err.message}` : "Could not pause agent.",
+        });
+        return null;
+      }
+    },
+
+    stopAutomationRun: async (runId, reason) => {
+      try {
+        const res = await stopAutomationRunApi(runId, reason ?? "user_stop");
+        const parts = [`Stopped and revoked ${res.run.agentSlug}.`];
+        if (res.canceledQueued > 0) {
+          parts.push(`Canceled ${res.canceledQueued} queued action${res.canceledQueued === 1 ? "" : "s"}.`);
+        }
+        if (res.alreadyDispatched) {
+          parts.push(`In-flight action already dispatched: ${res.alreadyDispatched}.`);
+        }
+        set({ lastControlNotice: parts.join(" ") });
+        await Promise.all([get().refreshAutomationRuns(), get().refreshTabs()]);
+        return res;
+      } catch (err) {
+        set({
+          lastControlNotice:
+            err instanceof Error ? `Could not stop agent: ${err.message}` : "Could not stop agent.",
+        });
+        return null;
+      }
+    },
+
+    resumeAutomationRun: async (runId, payload) => {
+      try {
+        const res = await resumeAutomationRunApi(runId, payload);
+        set({
+          lastControlNotice: `Resumed ${res.run.agentSlug} with fresh grant #${res.grantGeneration}.`,
+        });
+        await Promise.all([get().refreshAutomationRuns(), get().refreshTabs()]);
+        return true;
+      } catch (err) {
+        set({
+          lastControlNotice:
+            err instanceof Error ? `Could not resume agent: ${err.message}` : "Could not resume agent.",
+        });
+        return false;
+      }
+    },
+
+    decideAutomationApproval: async (requestId, approve, reason) => {
+      try {
+        const res = await decideAutomationApprovalApi(requestId, approve, reason);
+        set({
+          lastControlNotice: approve
+            ? `Approved ${res.action} on ${res.destinationOrigin}.`
+            : `Denied ${res.action} on ${res.destinationOrigin}.`,
+        });
+        await get().refreshAutomationRuns();
+        return true;
+      } catch (err) {
+        set({
+          lastControlNotice:
+            err instanceof Error ? `Approval decision failed: ${err.message}` : "Approval decision failed.",
+        });
+        await get().refreshAutomationRuns();
+        return false;
+      }
+    },
+
+    notifyHumanInput: async (targetId, kind) => {
+      try {
+        const res = await notifyHumanInputOnTargetApi(targetId, kind);
+        if (res.pausedRuns.length > 0) {
+          const slug = res.pausedRuns[0].agentSlug;
+          set({
+            lastControlNotice: `Paused ${slug} after your browser input — you have control.`,
+          });
+          await Promise.all([get().refreshAutomationRuns(), get().refreshTabs()]);
+        }
+      } catch {
+        // Non-fatal best-effort signal; explicit Take Control / Stop buttons remain authoritative.
+      }
     },
   };
 });

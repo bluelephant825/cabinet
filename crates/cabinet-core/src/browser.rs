@@ -492,6 +492,10 @@ pub struct BrowserTab {
     pub url: String,
     pub title: String,
     pub active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_owned: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_control: Option<crate::automation::AgentTabControlInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1858,6 +1862,8 @@ impl CdpPipeHandle {
                 },
                 title: t.title.clone(),
                 active: active_id == Some(t.target_id.as_str()),
+                agent_owned: None,
+                agent_control: None,
             })
             .collect()
     }
@@ -2022,6 +2028,8 @@ impl ChromiumHostManager {
                 url: url.to_string(),
                 title: String::new(),
                 active: true,
+                agent_owned: None,
+                agent_control: None,
             });
         }
 
@@ -2086,6 +2094,8 @@ impl ChromiumHostManager {
             url: url.to_string(),
             title: String::new(),
             active: true,
+            agent_owned: None,
+            agent_control: None,
         })
     }
 
@@ -2111,6 +2121,8 @@ impl ChromiumHostManager {
                     .unwrap_or_else(|| "about:blank".into()),
                 title: target.map(|t| t.title.clone()).unwrap_or_default(),
                 active: true,
+                agent_owned: None,
+                agent_control: None,
             }
         };
         Ok(tab)
@@ -2209,6 +2221,8 @@ impl ChromiumHostManager {
             url: url.to_string(),
             title: String::new(),
             active: true,
+            agent_owned: None,
+            agent_control: None,
         })
     }
 

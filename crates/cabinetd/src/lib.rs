@@ -70,10 +70,14 @@ use cabinet_core::auth::{
     AuthStatusResponse, AuthVerifyRequest, AuthVerifyResponse, KbAuthGate,
 };
 use cabinet_core::automation::{
-    BrowserAutomationCallRequest, BrowserAutomationReleaseRequest, BrowserAutomationSettings,
-    BrowserAutomationStatus, BrowserAutomationToolsResponse, BrowserRunContextRequest,
-    BrowserToolAnnotations, BrowserToolDescriptor, BrowserToolResult,
-    UpdateBrowserAutomationSettingsRequest, UpdateBrowserAutomationSettingsResponse,
+    AgentApprovalRequest, AgentApprovalStatus, AgentHumanInputRequest, AgentHumanInputResponse,
+    AgentResumeRequest, AgentResumeResponse, AgentRunState, AgentRunSummary, AgentRunsResponse,
+    AgentTabControlInfo, AgentTakeoverRequest, AgentTakeoverResponse, BrowserAutomationCallRequest,
+    BrowserAutomationReleaseRequest, BrowserAutomationSettings, BrowserAutomationStatus,
+    BrowserAutomationToolsResponse, BrowserRunContextRequest, BrowserToolAnnotations,
+    BrowserToolDescriptor, BrowserToolResult, CreateAgentApprovalRequest,
+    DecideAgentApprovalRequest, UpdateBrowserAutomationSettingsRequest,
+    UpdateBrowserAutomationSettingsResponse,
 };
 use cabinet_core::browser::{
     AutomationRunInfo, AutomationRunRegistry, BrowserOkResponse, BrowserTab, BrowserTabResponse,
@@ -402,6 +406,13 @@ pub struct CabinetHintQuery {
         browser_automation_context_v1,
         browser_automation_call_v1,
         browser_automation_release_v1,
+        browser_automation_runs_v1,
+        browser_automation_takeover_v1,
+        browser_automation_stop_v1,
+        browser_automation_resume_v1,
+        browser_automation_human_input_v1,
+        browser_automation_create_approval_v1,
+        browser_automation_decide_approval_v1,
         ai_routes::ai_overview_v1,
         ai_routes::ai_config_get_v1,
         ai_routes::ai_config_put_v1,
@@ -563,6 +574,20 @@ pub struct CabinetHintQuery {
         BrowserAutomationCallRequest,
         BrowserAutomationReleaseRequest,
         BrowserToolResult,
+        AgentRunState,
+        AgentTabControlInfo,
+        AgentRunSummary,
+        AgentApprovalStatus,
+        AgentApprovalRequest,
+        AgentRunsResponse,
+        AgentTakeoverRequest,
+        AgentTakeoverResponse,
+        AgentResumeRequest,
+        AgentResumeResponse,
+        AgentHumanInputRequest,
+        AgentHumanInputResponse,
+        CreateAgentApprovalRequest,
+        DecideAgentApprovalRequest,
         TabNavigationEntry,
         TabNavigationHistory,
         ExtractedTabContent,
@@ -870,6 +895,34 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/browser/automation/release",
             post(browser_automation_release_v1),
+        )
+        .route(
+            "/v1/browser/automation/control/runs",
+            get(browser_automation_runs_v1),
+        )
+        .route(
+            "/v1/browser/automation/runs/{run_id}/takeover",
+            post(browser_automation_takeover_v1),
+        )
+        .route(
+            "/v1/browser/automation/runs/{run_id}/stop",
+            post(browser_automation_stop_v1),
+        )
+        .route(
+            "/v1/browser/automation/runs/{run_id}/resume",
+            post(browser_automation_resume_v1),
+        )
+        .route(
+            "/v1/browser/automation/targets/{id}/human-input",
+            post(browser_automation_human_input_v1),
+        )
+        .route(
+            "/v1/browser/automation/approvals",
+            post(browser_automation_create_approval_v1),
+        )
+        .route(
+            "/v1/browser/automation/approvals/{id}/decide",
+            post(browser_automation_decide_approval_v1),
         )
         .route("/browser/launch", post(browser_host_launch_compat))
         .route("/v1/events", get(events_sse_v1))
@@ -2360,7 +2413,10 @@ async fn cancel_agent_run_v1(
 ) -> Result<Json<AgentRunInfo>, ApiError> {
     require_auth(&state, &headers)?;
     let cancelled = state.runner.cancel(&id)?;
-    state.browser_automation.release_run(&id).await;
+    let _ = state
+        .browser_automation
+        .stop_run(&id, Some("agent_run_canceled".into()))
+        .await;
     Ok(Json(cancelled))
 }
 
@@ -2468,10 +2524,17 @@ async fn list_browser_tabs_v1(
     headers: HeaderMap,
 ) -> Result<Json<BrowserTabsResponse>, ApiError> {
     require_auth(&state, &headers)?;
-    let tabs = match state.chromium.list_tabs().await {
+    let mut tabs = match state.chromium.list_tabs().await {
         Ok(list) => list,
         Err(_) => Vec::new(),
     };
+    let control_map = state.browser_automation.tab_control_map();
+    for tab in &mut tabs {
+        if let Some(ctrl) = control_map.get(&tab.id) {
+            tab.agent_owned = Some(true);
+            tab.agent_control = Some(ctrl.clone());
+        }
+    }
     Ok(Json(BrowserTabsResponse { tabs }))
 }
 
@@ -2540,6 +2603,7 @@ async fn close_browser_tab_v1(
 ) -> Result<Json<BrowserOkResponse>, ApiError> {
     require_auth(&state, &headers)?;
     state.chromium.close_tab(&id).await?;
+    state.browser_automation.notify_target_closed(&id);
     state.events.publish("browser", "browser:tab", None);
     Ok(Json(BrowserOkResponse { ok: true }))
 }
@@ -2942,8 +3006,206 @@ async fn browser_automation_release_v1(
     if run_id.is_empty() {
         return Err(CoreError::InvalidPath("runId is required".into()).into());
     }
-    state.browser_automation.release_run(run_id).await;
+    state
+        .browser_automation
+        .release_run_with_status(
+            run_id,
+            payload.status.unwrap_or(AgentRunState::Completed),
+            payload.reason,
+        )
+        .await;
     Ok(Json(BrowserOkResponse { ok: true }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/browser/automation/control/runs",
+    responses(
+        (status = 200, description = "List active, paused, and recent terminal automation runs plus pending approvals", body = AgentRunsResponse),
+        (status = 403, description = "Remote origin rejected", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn browser_automation_runs_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<AgentRunsResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    Ok(Json(state.browser_automation.list_runs_and_approvals()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/automation/runs/{run_id}/takeover",
+    params(("run_id" = String, Path, description = "Automation run ID")),
+    request_body = AgentTakeoverRequest,
+    responses(
+        (status = 200, description = "Pause an active automation run and revoke queued actions immediately", body = AgentTakeoverResponse),
+        (status = 400, description = "Run is already terminal", body = ApiErrorBody),
+        (status = 403, description = "Remote origin rejected", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Run not found", body = ApiErrorBody)
+    )
+)]
+async fn browser_automation_takeover_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Result<Json<AgentTakeoverResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let req: AgentTakeoverRequest = if body.is_empty() {
+        AgentTakeoverRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| CoreError::InvalidPath(format!("Invalid takeover payload: {e}")))?
+    };
+    Ok(Json(state.browser_automation.takeover_run(&id, req.reason)?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/automation/runs/{run_id}/stop",
+    params(("run_id" = String, Path, description = "Automation run ID")),
+    request_body = AgentTakeoverRequest,
+    responses(
+        (status = 200, description = "Permanently stop and revoke an automation run", body = AgentTakeoverResponse),
+        (status = 403, description = "Remote origin rejected", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Run not found", body = ApiErrorBody)
+    )
+)]
+async fn browser_automation_stop_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Result<Json<AgentTakeoverResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let req: AgentTakeoverRequest = if body.is_empty() {
+        AgentTakeoverRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| CoreError::InvalidPath(format!("Invalid stop payload: {e}")))?
+    };
+    Ok(Json(
+        state.browser_automation.stop_run(&id, req.reason).await?,
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/automation/runs/{run_id}/resume",
+    params(("run_id" = String, Path, description = "Automation run ID")),
+    request_body = AgentResumeRequest,
+    responses(
+        (status = 200, description = "Explicitly resume a paused run with a fresh grant generation", body = AgentResumeResponse),
+        (status = 400, description = "Run is not paused or origin invalid", body = ApiErrorBody),
+        (status = 403, description = "Remote origin rejected", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Run or target not found", body = ApiErrorBody)
+    )
+)]
+async fn browser_automation_resume_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Result<Json<AgentResumeResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let req: AgentResumeRequest = if body.is_empty() {
+        AgentResumeRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| CoreError::InvalidPath(format!("Invalid resume payload: {e}")))?
+    };
+    Ok(Json(state.browser_automation.resume_run(&id, req)?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/automation/targets/{id}/human-input",
+    params(("id" = String, Path, description = "Browser target ID")),
+    request_body = AgentHumanInputRequest,
+    responses(
+        (status = 200, description = "Pause any active automation run controlling the given target after human input", body = AgentHumanInputResponse),
+        (status = 403, description = "Remote origin rejected", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody)
+    )
+)]
+async fn browser_automation_human_input_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Result<Json<AgentHumanInputResponse>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let req: AgentHumanInputRequest = if body.is_empty() {
+        AgentHumanInputRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| CoreError::InvalidPath(format!("Invalid human input payload: {e}")))?
+    };
+    Ok(Json(
+        state
+            .browser_automation
+            .record_human_input_on_target(&id, req.kind),
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/automation/approvals",
+    request_body = CreateAgentApprovalRequest,
+    responses(
+        (status = 200, description = "Create a pending trusted approval request for an automation run", body = AgentApprovalRequest),
+        (status = 400, description = "Invalid approval request", body = ApiErrorBody),
+        (status = 403, description = "Remote origin rejected", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Run or target not found", body = ApiErrorBody)
+    )
+)]
+async fn browser_automation_create_approval_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<CreateAgentApprovalRequest>,
+) -> Result<Json<AgentApprovalRequest>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    Ok(Json(
+        state.browser_automation.create_approval_request(payload)?,
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/browser/automation/approvals/{id}/decide",
+    params(("id" = String, Path, description = "Approval request ID")),
+    request_body = DecideAgentApprovalRequest,
+    responses(
+        (status = 200, description = "Approve or deny a pending automation request", body = AgentApprovalRequest),
+        (status = 400, description = "Approval already decided or expired", body = ApiErrorBody),
+        (status = 403, description = "Remote origin rejected", body = ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = ApiErrorBody),
+        (status = 404, description = "Approval or run not found", body = ApiErrorBody)
+    )
+)]
+async fn browser_automation_decide_approval_v1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(payload): Json<DecideAgentApprovalRequest>,
+) -> Result<Json<AgentApprovalRequest>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    Ok(Json(
+        state.browser_automation.decide_approval(&id, payload)?,
+    ))
 }
 
 async fn browser_host_launch_compat(

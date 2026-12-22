@@ -108,6 +108,165 @@ pub struct BrowserAutomationToolsResponse {
     pub tools: Vec<BrowserToolDescriptor>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRunState {
+    Active,
+    Paused,
+    Revoked,
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTabControlInfo {
+    pub run_id: String,
+    pub agent_slug: String,
+    pub state: AgentRunState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+    pub allowed_origins: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_flight_action: Option<String>,
+    pub grant_generation: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRunSummary {
+    pub run_id: String,
+    pub agent_slug: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+    pub state: AgentRunState,
+    pub grant_generation: u64,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+    pub expires_at_ms: u64,
+    pub allowed_origins: Vec<String>,
+    pub owned_targets: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_flight_action: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_action: Option<String>,
+    pub dispatched_count: u64,
+    pub canceled_queued_count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pause_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentApprovalStatus {
+    Pending,
+    Approved,
+    Denied,
+    Expired,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentApprovalRequest {
+    pub request_id: String,
+    pub run_id: String,
+    pub agent_slug: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    pub action: String,
+    pub destination_origin: String,
+    pub sanitized_url: String,
+    pub status: AgentApprovalStatus,
+    pub created_at_ms: u64,
+    pub expires_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRunsResponse {
+    pub runs: Vec<AgentRunSummary>,
+    pub approvals: Vec<AgentApprovalRequest>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTakeoverRequest {
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTakeoverResponse {
+    pub ok: bool,
+    pub run: AgentRunSummary,
+    pub revoked_immediately: bool,
+    pub canceled_queued: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub already_dispatched: Option<String>,
+    pub fresh_grant_required: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentResumeRequest {
+    #[serde(default)]
+    pub expected_target_id: Option<String>,
+    #[serde(default)]
+    pub expected_origin: Option<String>,
+    #[serde(default)]
+    pub allowed_origins: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentResumeResponse {
+    pub ok: bool,
+    pub run: AgentRunSummary,
+    pub grant_generation: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentHumanInputRequest {
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentHumanInputResponse {
+    pub ok: bool,
+    pub paused_runs: Vec<AgentRunSummary>,
+    pub canceled_queued: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateAgentApprovalRequest {
+    pub run_id: String,
+    #[serde(default)]
+    pub target_id: Option<String>,
+    pub action: String,
+    pub url: String,
+    #[serde(default)]
+    pub ttl_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DecideAgentApprovalRequest {
+    pub approve: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserRunContextRequest {
@@ -116,6 +275,8 @@ pub struct BrowserRunContextRequest {
     pub agent_slug: Option<String>,
     #[serde(default)]
     pub cabinet_path: Option<String>,
+    #[serde(default)]
+    pub allowed_origins: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -125,12 +286,18 @@ pub struct BrowserAutomationCallRequest {
     pub name: String,
     #[serde(default)]
     pub arguments: Value,
+    #[serde(default)]
+    pub grant_generation: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserAutomationReleaseRequest {
     pub run_id: String,
+    #[serde(default)]
+    pub status: Option<AgentRunState>,
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -196,6 +363,72 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// Generate a random 64-character lowercase hex capability token for the loopback CDP bridge.
 pub fn new_bridge_capability() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
+/// Normalize a URL or origin into a strict lowercase `scheme://host[:port]` origin.
+/// Rejects non-HTTP(S) schemes, userinfo (`@`), wildcards (`*`), and invalid hosts.
+pub fn normalize_allowed_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let (scheme, rest) = trimmed.split_once("://")?;
+    let scheme_lower = scheme.to_ascii_lowercase();
+    if scheme_lower != "http" && scheme_lower != "https" {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?.trim();
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('*')
+        || authority.chars().any(|c| c.is_whitespace())
+    {
+        return None;
+    }
+    let host_part = if let Some(after_open) = authority.strip_prefix('[') {
+        let (ipv6, tail) = after_open.split_once(']')?;
+        if ipv6.is_empty() || (!tail.is_empty() && !tail.starts_with(':')) {
+            return None;
+        }
+        format!("[{}]", ipv6.to_ascii_lowercase())
+    } else {
+        authority.split(':').next()?.to_ascii_lowercase()
+    };
+    if host_part.is_empty() {
+        return None;
+    }
+    let port_part = if authority.starts_with('[') {
+        authority
+            .split_once(']')
+            .and_then(|(_, tail)| tail.strip_prefix(':'))
+    } else {
+        authority.split_once(':').map(|(_, p)| p)
+    };
+    let normalized_port = match port_part {
+        None => None,
+        Some("") => return None,
+        Some(p) => {
+            let num: u16 = p.parse().ok()?;
+            if (scheme_lower == "http" && num == 80) || (scheme_lower == "https" && num == 443) {
+                None
+            } else {
+                Some(num)
+            }
+        }
+    };
+    if let Some(port) = normalized_port {
+        Some(format!("{scheme_lower}://{host_part}:{port}"))
+    } else {
+        Some(format!("{scheme_lower}://{host_part}"))
+    }
+}
+
+/// Strictly return a known browser tool label so arguments, typed passwords,
+/// query tokens, and secrets are never persisted or emitted in control state.
+pub fn sanitize_action_label(tool_name: &str) -> String {
+    let trimmed = tool_name.trim();
+    if browser_tool_descriptors().iter().any(|d| d.name == trimmed) {
+        trimmed.to_string()
+    } else {
+        "browser_action".to_string()
+    }
 }
 
 fn tool_annotations(read_only: bool) -> BrowserToolAnnotations {
@@ -1410,5 +1643,37 @@ mod tests {
         assert!(!md.contains("<script>"));
         assert!(!md.contains("aloha-id"));
         assert!(md.contains("`<div>`Text`</div>`"));
+    }
+
+    #[test]
+    fn normalize_allowed_origin_and_sanitize_action_label() {
+        assert_eq!(
+            normalize_allowed_origin("HTTPS://Example.COM:443/path?access_token=secret#frag").as_deref(),
+            Some("https://example.com")
+        );
+        assert_eq!(
+            normalize_allowed_origin("http://127.0.0.1:8080/test").as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        assert_eq!(
+            normalize_allowed_origin("http://example.com:80").as_deref(),
+            Some("http://example.com")
+        );
+        assert_eq!(
+            normalize_allowed_origin("https://[::1]:8443/x").as_deref(),
+            Some("https://[::1]:8443")
+        );
+        assert_eq!(normalize_allowed_origin("https://user:pass@example.com"), None);
+        assert_eq!(normalize_allowed_origin("https://*.example.com"), None);
+        assert_eq!(normalize_allowed_origin("javascript:alert(1)"), None);
+        assert_eq!(normalize_allowed_origin("chrome://settings"), None);
+        assert_eq!(normalize_allowed_origin("file:///etc/passwd"), None);
+
+        assert_eq!(sanitize_action_label("browser_type"), "browser_type");
+        assert_eq!(
+            sanitize_action_label("browser_type super_secret_password"),
+            "browser_action"
+        );
+        assert_eq!(sanitize_action_label("https://example.com?token=abc"), "browser_action");
     }
 }

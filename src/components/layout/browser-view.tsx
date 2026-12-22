@@ -55,6 +55,7 @@ import {
   type ReaderStylePayload,
 } from "@/lib/browser/reader-appearance";
 import { ReaderAppearancePopover } from "@/components/layout/reader-appearance-popover";
+import { AgentControlBar } from "@/components/layout/agent-control-bar";
 import {
   BookmarkTagsView,
   type TagBookmarkEntry,
@@ -859,6 +860,9 @@ export function BrowserView() {
     if (activeEngine === "sidecar") {
       const active = sidecarTabsRef.current.find((tab) => tab.active);
       if (!active) return;
+      if (active.agentControl?.state === "active") {
+        void useBrowserStore.getState().notifyHumanInput(active.id, "back");
+      }
       void backSidecarTab(active.id)
         .then((result) => {
           if (result?.history) {
@@ -882,6 +886,9 @@ export function BrowserView() {
     if (activeEngine === "sidecar") {
       const active = sidecarTabsRef.current.find((tab) => tab.active);
       if (!active) return;
+      if (active.agentControl?.state === "active") {
+        void useBrowserStore.getState().notifyHumanInput(active.id, "forward");
+      }
       void forwardSidecarTab(active.id)
         .then((result) => {
           if (result?.history) {
@@ -935,6 +942,9 @@ export function BrowserView() {
     if (activeEngine === "sidecar") {
       const active = sidecarTabsRef.current.find((tab) => tab.active);
       if (active) {
+        if (active.agentControl?.state === "active") {
+          void useBrowserStore.getState().notifyHumanInput(active.id, "reload");
+        }
         void reloadSidecarTab(active.id).catch(() => {});
         return;
       }
@@ -1235,13 +1245,34 @@ export function BrowserView() {
       );
       return;
     }
-    if (type === "browser:tab") refreshSidecarTabs();
+    if (type === "browser:tab") {
+      refreshSidecarTabs();
+      return;
+    }
+    if (type === "browser:automation") {
+      void useBrowserStore.getState().refreshAutomationRuns();
+      refreshSidecarTabs();
+    }
   };
   const browserChannelHandler = useCallback(
     (data: Record<string, unknown>) => handleBrowserEventRef.current(data),
     [],
   );
   useDaemonChannel("browser", browserChannelHandler);
+
+  useEffect(() => {
+    void useBrowserStore.getState().refreshAutomationRuns();
+    const resync = () => {
+      void useBrowserStore.getState().refreshAutomationRuns();
+      refreshSidecarTabs();
+    };
+    window.addEventListener("focus", resync);
+    window.addEventListener("online", resync);
+    return () => {
+      window.removeEventListener("focus", resync);
+      window.removeEventListener("online", resync);
+    };
+  }, [refreshSidecarTabs]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2205,6 +2236,9 @@ export function BrowserView() {
                   setAddressFocused(false);
                   const nextUrl = normalizeEnteredUrl(addressValue);
                   const activeSidecar = sidecarTabsRef.current.find((tab) => tab.active);
+                  if (activeSidecar?.agentControl?.state === "active") {
+                    void useBrowserStore.getState().notifyHumanInput(activeSidecar.id, "navigate");
+                  }
                   if (activeSidecar && nextUrl) {
                     useBrowserStore
                       .getState()
@@ -2451,6 +2485,9 @@ export function BrowserView() {
             )}
           </div>
         )}
+        <AgentControlBar
+          activeTab={sidecarTabs.find((tab) => tab.active) ?? null}
+        />
         <div
           ref={containerRef}
           className="relative flex-1 min-h-0 rounded-[20px] overflow-hidden bg-background"

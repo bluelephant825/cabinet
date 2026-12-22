@@ -27,8 +27,10 @@ use cabinet_core::assets::{
 };
 use cabinet_core::auth::AuthVerifyRequest;
 use cabinet_core::automation::{
+    AgentHumanInputRequest, AgentResumeRequest, AgentRunState, AgentTakeoverRequest,
     BrowserAutomationCallRequest, BrowserAutomationReleaseRequest, BrowserRunContextRequest,
-    UpdateBrowserAutomationSettingsRequest, UpdateBrowserAutomationSettingsResponse,
+    CreateAgentApprovalRequest, DecideAgentApprovalRequest, UpdateBrowserAutomationSettingsRequest,
+    UpdateBrowserAutomationSettingsResponse,
 };
 use cabinet_core::clipper::{
     normalize_clip_path, parse_clip_uri, read_system_clipboard, save_clip,
@@ -436,6 +438,34 @@ pub fn router() -> Router<AppState> {
             post(api_browser_automation_release),
         )
         .route(
+            "/api/browser/automation/runs",
+            get(api_browser_automation_runs),
+        )
+        .route(
+            "/api/browser/automation/runs/{id}/takeover",
+            post(api_browser_automation_takeover),
+        )
+        .route(
+            "/api/browser/automation/runs/{id}/stop",
+            post(api_browser_automation_stop),
+        )
+        .route(
+            "/api/browser/automation/runs/{id}/resume",
+            post(api_browser_automation_resume),
+        )
+        .route(
+            "/api/browser/automation/targets/{id}/human-input",
+            post(api_browser_automation_human_input),
+        )
+        .route(
+            "/api/browser/automation/approvals",
+            post(api_browser_automation_create_approval),
+        )
+        .route(
+            "/api/browser/automation/approvals/{id}/decide",
+            post(api_browser_automation_decide_approval),
+        )
+        .route(
             "/browser/automation/status",
             get(daemon_browser_automation_status),
         )
@@ -458,6 +488,34 @@ pub fn router() -> Router<AppState> {
         .route(
             "/browser/automation/release",
             post(daemon_browser_automation_release),
+        )
+        .route(
+            "/browser/automation/runs",
+            get(daemon_browser_automation_runs),
+        )
+        .route(
+            "/browser/automation/runs/{id}/takeover",
+            post(daemon_browser_automation_takeover),
+        )
+        .route(
+            "/browser/automation/runs/{id}/stop",
+            post(daemon_browser_automation_stop),
+        )
+        .route(
+            "/browser/automation/runs/{id}/resume",
+            post(daemon_browser_automation_resume),
+        )
+        .route(
+            "/browser/automation/targets/{id}/human-input",
+            post(daemon_browser_automation_human_input),
+        )
+        .route(
+            "/browser/automation/approvals",
+            post(daemon_browser_automation_create_approval),
+        )
+        .route(
+            "/browser/automation/approvals/{id}/decide",
+            post(daemon_browser_automation_decide_approval),
         )
         .route("/api/system/pick-directory", post(api_system_pick_directory))
         .route("/api/data-locations", get(api_data_locations))
@@ -3713,10 +3771,17 @@ async fn api_browser_tabs_get(
     headers: HeaderMap,
 ) -> Result<Json<JsonValue>, ApiError> {
     require_browser_auth(&state, &headers)?;
-    let tabs = match state.chromium.list_tabs().await {
+    let mut tabs = match state.chromium.list_tabs().await {
         Ok(list) => list,
         Err(_) => Vec::new(),
     };
+    let control_map = state.browser_automation.tab_control_map();
+    for tab in &mut tabs {
+        if let Some(ctrl) = control_map.get(&tab.id) {
+            tab.agent_owned = Some(true);
+            tab.agent_control = Some(ctrl.clone());
+        }
+    }
     Ok(Json(json!({ "tabs": tabs })))
 }
 
@@ -3757,6 +3822,7 @@ async fn api_browser_tabs_close(
 ) -> Result<Json<JsonValue>, ApiError> {
     require_browser_auth(&state, &headers)?;
     state.chromium.close_tab(&id).await?;
+    state.browser_automation.notify_target_closed(&id);
     state.events.publish("browser", "browser:tab", None);
     Ok(Json(json!({ "ok": true })))
 }
@@ -5790,8 +5856,122 @@ async fn api_browser_automation_release(
     if run_id.is_empty() {
         return Err(CoreError::InvalidPath("runId is required".into()).into());
     }
-    state.browser_automation.release_run(run_id).await;
+    state
+        .browser_automation
+        .release_run_with_status(
+            run_id,
+            body.status.unwrap_or(AgentRunState::Completed),
+            body.reason,
+        )
+        .await;
     Ok(Json(json!({ "ok": true })))
+}
+
+async fn api_browser_automation_runs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let res = state.browser_automation.list_runs_and_approvals();
+    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
+}
+
+async fn api_browser_automation_takeover(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let req: AgentTakeoverRequest = if body.is_empty() {
+        AgentTakeoverRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| CoreError::InvalidPath(format!("Invalid takeover payload: {e}")))?
+    };
+    let res = state.browser_automation.takeover_run(&id, req.reason)?;
+    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
+}
+
+async fn api_browser_automation_stop(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let req: AgentTakeoverRequest = if body.is_empty() {
+        AgentTakeoverRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| CoreError::InvalidPath(format!("Invalid stop payload: {e}")))?
+    };
+    let res = state.browser_automation.stop_run(&id, req.reason).await?;
+    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
+}
+
+async fn api_browser_automation_resume(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let req: AgentResumeRequest = if body.is_empty() {
+        AgentResumeRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| CoreError::InvalidPath(format!("Invalid resume payload: {e}")))?
+    };
+    let res = state.browser_automation.resume_run(&id, req)?;
+    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
+}
+
+async fn api_browser_automation_human_input(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let req: AgentHumanInputRequest = if body.is_empty() {
+        AgentHumanInputRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| CoreError::InvalidPath(format!("Invalid human input payload: {e}")))?
+    };
+    let res = state
+        .browser_automation
+        .record_human_input_on_target(&id, req.kind);
+    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
+}
+
+async fn api_browser_automation_create_approval(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateAgentApprovalRequest>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let res = state.browser_automation.create_approval_request(body)?;
+    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
+}
+
+async fn api_browser_automation_decide_approval(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<DecideAgentApprovalRequest>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_browser_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let res = state.browser_automation.decide_approval(&id, body)?;
+    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
 }
 
 async fn daemon_browser_automation_status(
@@ -5859,8 +6039,122 @@ async fn daemon_browser_automation_release(
     if run_id.is_empty() {
         return Err(CoreError::InvalidPath("runId is required".into()).into());
     }
-    state.browser_automation.release_run(run_id).await;
+    state
+        .browser_automation
+        .release_run_with_status(
+            run_id,
+            body.status.unwrap_or(AgentRunState::Completed),
+            body.reason,
+        )
+        .await;
     Ok(Json(json!({ "ok": true })))
+}
+
+async fn daemon_browser_automation_runs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let res = state.browser_automation.list_runs_and_approvals();
+    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
+}
+
+async fn daemon_browser_automation_takeover(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let req: AgentTakeoverRequest = if body.is_empty() {
+        AgentTakeoverRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| CoreError::InvalidPath(format!("Invalid takeover payload: {e}")))?
+    };
+    let res = state.browser_automation.takeover_run(&id, req.reason)?;
+    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
+}
+
+async fn daemon_browser_automation_stop(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let req: AgentTakeoverRequest = if body.is_empty() {
+        AgentTakeoverRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| CoreError::InvalidPath(format!("Invalid stop payload: {e}")))?
+    };
+    let res = state.browser_automation.stop_run(&id, req.reason).await?;
+    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
+}
+
+async fn daemon_browser_automation_resume(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let req: AgentResumeRequest = if body.is_empty() {
+        AgentResumeRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| CoreError::InvalidPath(format!("Invalid resume payload: {e}")))?
+    };
+    let res = state.browser_automation.resume_run(&id, req)?;
+    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
+}
+
+async fn daemon_browser_automation_human_input(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let req: AgentHumanInputRequest = if body.is_empty() {
+        AgentHumanInputRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| CoreError::InvalidPath(format!("Invalid human input payload: {e}")))?
+    };
+    let res = state
+        .browser_automation
+        .record_human_input_on_target(&id, req.kind);
+    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
+}
+
+async fn daemon_browser_automation_create_approval(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateAgentApprovalRequest>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let res = state.browser_automation.create_approval_request(body)?;
+    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
+}
+
+async fn daemon_browser_automation_decide_approval(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<DecideAgentApprovalRequest>,
+) -> Result<Json<JsonValue>, ApiError> {
+    require_auth(&state, &headers)?;
+    require_loopback_browser_automation(&headers)?;
+    let res = state.browser_automation.decide_approval(&id, body)?;
+    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
 }
 
 async fn api_data_locations(

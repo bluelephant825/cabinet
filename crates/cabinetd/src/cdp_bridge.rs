@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -13,7 +14,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-use cabinet_core::automation::new_bridge_capability;
+use cabinet_core::automation::{new_bridge_capability, normalize_allowed_origin};
 use cabinet_core::browser::{
     BridgeCdpTransport, is_allowed_bridge_cdp_method, validate_tab_url,
 };
@@ -21,11 +22,163 @@ use cabinet_core::cdp::CdpEventMessage;
 use cabinet_core::config::constant_time_eq;
 use cabinet_core::error::{CoreError, CoreResult};
 
+/// Shared control & scope state owned by the trusted daemon service and
+/// checked synchronously inside the CDP bridge before every command or event.
+pub struct BridgeControlState {
+    paused: AtomicBool,
+    revoked: AtomicBool,
+    owned_targets: Mutex<HashSet<String>>,
+    origin_violated_targets: Mutex<HashSet<String>>,
+    allowed_origins: Mutex<Option<HashSet<String>>>,
+    on_targets_changed: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl Default for BridgeControlState {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl BridgeControlState {
+    pub fn new(allowed_origins: Option<HashSet<String>>) -> Self {
+        Self {
+            paused: AtomicBool::new(false),
+            revoked: AtomicBool::new(false),
+            owned_targets: Mutex::new(HashSet::new()),
+            origin_violated_targets: Mutex::new(HashSet::new()),
+            allowed_origins: Mutex::new(allowed_origins),
+            on_targets_changed: Mutex::new(None),
+        }
+    }
+
+    pub fn set_on_targets_changed(&self, cb: Arc<dyn Fn() + Send + Sync>) {
+        *self.on_targets_changed.lock().unwrap() = Some(cb);
+    }
+
+    fn notify_targets_changed(&self) {
+        let cb = self.on_targets_changed.lock().unwrap().clone();
+        if let Some(cb) = cb {
+            cb();
+        }
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::SeqCst);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    pub fn set_revoked(&self) {
+        self.revoked.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_revoked(&self) -> bool {
+        self.revoked.load(Ordering::SeqCst)
+    }
+
+    pub fn is_blocked(&self) -> Option<&'static str> {
+        if self.revoked.load(Ordering::SeqCst) {
+            return Some("Browser automation run has been revoked");
+        }
+        if self.paused.load(Ordering::SeqCst) {
+            return Some("Browser automation run is paused — human has control");
+        }
+        None
+    }
+
+    pub fn owned_targets_snapshot(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.owned_targets.lock().unwrap().iter().cloned().collect();
+        out.sort();
+        out
+    }
+
+    pub fn has_owned_target(&self, target_id: &str) -> bool {
+        self.owned_targets.lock().unwrap().contains(target_id)
+    }
+
+    pub fn record_owned_target(&self, target_id: &str) {
+        let inserted = self
+            .owned_targets
+            .lock()
+            .unwrap()
+            .insert(target_id.to_string());
+        if inserted {
+            self.notify_targets_changed();
+        }
+    }
+
+    pub fn remove_owned_target(&self, target_id: &str) {
+        let removed = self.owned_targets.lock().unwrap().remove(target_id);
+        self.origin_violated_targets.lock().unwrap().remove(target_id);
+        if removed {
+            self.notify_targets_changed();
+        }
+    }
+
+    pub fn set_allowed_origins(&self, origins: Option<HashSet<String>>) {
+        *self.allowed_origins.lock().unwrap() = origins;
+    }
+
+    pub fn add_allowed_origin(&self, origin: String) {
+        let mut guard = self.allowed_origins.lock().unwrap();
+        if let Some(ref mut set) = *guard {
+            set.insert(origin);
+        }
+    }
+
+    pub fn allowed_origins_snapshot(&self) -> Vec<String> {
+        match &*self.allowed_origins.lock().unwrap() {
+            None => Vec::new(),
+            Some(set) => {
+                let mut out: Vec<String> = set.iter().cloned().collect();
+                out.sort();
+                out
+            }
+        }
+    }
+
+    pub fn is_origin_allowed(&self, raw_url: &str) -> bool {
+        let guard = self.allowed_origins.lock().unwrap();
+        let Some(ref set) = *guard else {
+            return true;
+        };
+        let Some(origin) = normalize_allowed_origin(raw_url) else {
+            return false;
+        };
+        set.contains(&origin)
+    }
+
+    pub fn mark_origin_violated(&self, target_id: &str) {
+        let inserted = self
+            .origin_violated_targets
+            .lock()
+            .unwrap()
+            .insert(target_id.to_string());
+        if inserted {
+            self.notify_targets_changed();
+        }
+    }
+
+    pub fn clear_origin_violated(&self, target_id: &str) {
+        self.origin_violated_targets.lock().unwrap().remove(target_id);
+    }
+
+    pub fn is_origin_violated(&self, target_id: &str) -> bool {
+        self.origin_violated_targets
+            .lock()
+            .unwrap()
+            .contains(target_id)
+    }
+}
+
 #[derive(Clone)]
 struct BridgeServerState {
     capability: String,
     transport: Arc<dyn BridgeCdpTransport>,
     hidden_origin: Option<String>,
+    control: Arc<BridgeControlState>,
     shutdown_rx: watch::Receiver<bool>,
 }
 
@@ -71,6 +224,15 @@ impl CdpBridge {
         transport: Arc<dyn BridgeCdpTransport>,
         hidden_origin: Option<String>,
     ) -> CoreResult<CdpBridgeHandle> {
+        Self::start_with_control(transport, hidden_origin, Arc::new(BridgeControlState::default()))
+            .await
+    }
+
+    pub async fn start_with_control(
+        transport: Arc<dyn BridgeCdpTransport>,
+        hidden_origin: Option<String>,
+        control: Arc<BridgeControlState>,
+    ) -> CoreResult<CdpBridgeHandle> {
         let capability = new_bridge_capability();
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -86,6 +248,7 @@ impl CdpBridge {
             capability,
             transport,
             hidden_origin: hidden_origin.map(|s| normalize_origin(&s)).unwrap_or(None),
+            control,
             shutdown_rx: shutdown_rx.clone(),
         };
 
@@ -154,6 +317,7 @@ struct RpcRequest {
 struct ConnectionPolicyState {
     root_session_id: String,
     sessions: HashSet<String>,
+    session_targets: HashMap<String, String>,
     owned_targets: HashSet<String>,
     visible_targets: HashSet<String>,
 }
@@ -251,10 +415,12 @@ async fn serve_bridge_socket(mut ws: WebSocket, state: BridgeServerState) {
 
     let mut initial_sessions = HashSet::new();
     initial_sessions.insert(root_session_id.clone());
+    let initial_owned: HashSet<String> = state.control.owned_targets_snapshot().into_iter().collect();
     let policy = Arc::new(Mutex::new(ConnectionPolicyState {
         root_session_id: root_session_id.clone(),
         sessions: initial_sessions,
-        owned_targets: HashSet::new(),
+        session_targets: HashMap::new(),
+        owned_targets: initial_owned,
         visible_targets: HashSet::new(),
     }));
 
@@ -263,6 +429,7 @@ async fn serve_bridge_socket(mut ws: WebSocket, state: BridgeServerState) {
         Arc::clone(&policy),
         Arc::clone(&state.transport),
         state.hidden_origin.clone(),
+        Arc::clone(&state.control),
         event_tx,
     );
 
@@ -358,9 +525,13 @@ fn make_isolated_event_handler(
     policy: Arc<Mutex<ConnectionPolicyState>>,
     transport: Arc<dyn BridgeCdpTransport>,
     hidden_origin: Option<String>,
+    control: Arc<BridgeControlState>,
     event_tx: mpsc::UnboundedSender<String>,
 ) -> cabinet_core::browser::IsolatedCdpEventHandler {
     Arc::new(move |event: CdpEventMessage| {
+        if control.is_blocked().is_some() && event.method != "Target.targetDestroyed" && event.method != "Target.detachedFromTarget" {
+            return;
+        }
         let mut p = policy.lock().unwrap();
         let params = event.params.as_ref();
         match event.method.as_str() {
@@ -370,20 +541,37 @@ fn make_isolated_event_handler(
                     .and_then(Value::as_str);
                 let info = params.and_then(|m| m.get("targetInfo"));
                 let target_id = info.and_then(|inf| inf.get("targetId")).and_then(Value::as_str);
+                let target_url = info
+                    .and_then(|inf| inf.get("url"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let is_allowed_url = target_url.is_empty()
+                    || target_url == "about:blank"
+                    || control.is_origin_allowed(target_url);
+                let is_owned = target_id.is_some_and(|tid| {
+                    p.owned_targets.contains(tid) || control.has_owned_target(tid)
+                });
                 let visible_owned = info
                     .and_then(|inf| is_visible_target(inf, hidden_origin.as_deref()))
                     .is_some()
-                    && target_id.is_some_and(|tid| p.owned_targets.contains(tid));
+                    && is_owned
+                    && is_allowed_url
+                    && target_id.is_some_and(|tid| !control.is_origin_violated(tid));
                 if let Some(sid) = child_sid {
                     if !visible_owned {
                         return;
                     }
                     let sid_owned = sid.to_string();
+                    if let Some(tid) = target_id {
+                        p.owned_targets.insert(tid.to_string());
+                        p.session_targets.insert(sid_owned.clone(), tid.to_string());
+                    }
                     if p.sessions.insert(sid_owned.clone()) {
                         let self_handler = make_isolated_event_handler(
                             Arc::clone(&policy),
                             Arc::clone(&transport),
                             hidden_origin.clone(),
+                            Arc::clone(&control),
                             event_tx.clone(),
                         );
                         let _ = transport.claim_isolated_session(sid_owned, self_handler);
@@ -400,6 +588,7 @@ fn make_isolated_event_handler(
                 else {
                     return;
                 };
+                p.session_targets.remove(sid);
                 if !p.sessions.remove(sid) {
                     return;
                 }
@@ -409,30 +598,67 @@ fn make_isolated_event_handler(
                 let Some(info) = params.and_then(|m| m.get("targetInfo")) else {
                     return;
                 };
-                let Some(tid) = is_visible_target(info, hidden_origin.as_deref()) else {
-                    return;
-                };
+                let tid_raw = info
+                    .get("targetId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 let owned_by_opener = info
                     .get("openerId")
                     .and_then(Value::as_str)
-                    .is_some_and(|opener| p.owned_targets.contains(opener));
-                if !p.owned_targets.contains(&tid) && !owned_by_opener {
+                    .is_some_and(|opener| {
+                        p.owned_targets.contains(opener) || control.has_owned_target(opener)
+                    });
+                let already_owned = !tid_raw.is_empty()
+                    && (p.owned_targets.contains(tid_raw) || control.has_owned_target(tid_raw));
+                if !already_owned && !owned_by_opener {
+                    return;
+                }
+                let Some(tid) = is_visible_target(info, hidden_origin.as_deref()) else {
+                    if already_owned {
+                        control.mark_origin_violated(tid_raw);
+                        p.visible_targets.remove(tid_raw);
+                    }
+                    return;
+                };
+                let url = info.get("url").and_then(Value::as_str).unwrap_or("");
+                if !url.is_empty() && url != "about:blank" && !control.is_origin_allowed(url) {
+                    control.mark_origin_violated(&tid);
+                    p.visible_targets.remove(&tid);
                     return;
                 }
                 p.owned_targets.insert(tid.clone());
-                p.visible_targets.insert(tid);
+                p.visible_targets.insert(tid.clone());
+                control.clear_origin_violated(&tid);
+                control.record_owned_target(&tid);
             }
             "Target.targetInfoChanged" => {
                 let Some(info) = params.and_then(|m| m.get("targetInfo")) else {
                     return;
                 };
-                let Some(tid) = is_visible_target(info, hidden_origin.as_deref()) else {
-                    return;
-                };
-                if !p.owned_targets.contains(&tid) {
+                let tid_raw = info
+                    .get("targetId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if tid_raw.is_empty()
+                    || (!p.owned_targets.contains(tid_raw) && !control.has_owned_target(tid_raw))
+                {
                     return;
                 }
-                p.visible_targets.insert(tid);
+                let Some(tid) = is_visible_target(info, hidden_origin.as_deref()) else {
+                    // Owned target navigated to a protected / hidden surface (e.g. redirect)
+                    control.mark_origin_violated(tid_raw);
+                    p.visible_targets.remove(tid_raw);
+                    return;
+                };
+                let url = info.get("url").and_then(Value::as_str).unwrap_or("");
+                if !url.is_empty() && url != "about:blank" && !control.is_origin_allowed(url) {
+                    control.mark_origin_violated(&tid);
+                    p.visible_targets.remove(&tid);
+                    return;
+                }
+                p.owned_targets.insert(tid.clone());
+                p.visible_targets.insert(tid.clone());
+                control.clear_origin_violated(&tid);
             }
             "Target.targetDestroyed" => {
                 let Some(tid) = params
@@ -441,11 +667,14 @@ fn make_isolated_event_handler(
                 else {
                     return;
                 };
-                if !p.owned_targets.contains(tid) {
+                let was_owned = p.owned_targets.remove(tid) || control.has_owned_target(tid);
+                p.visible_targets.remove(tid);
+                p.session_targets.retain(|_, v| v != tid);
+                if was_owned {
+                    control.remove_owned_target(tid);
+                } else {
                     return;
                 }
-                p.visible_targets.remove(tid);
-                p.owned_targets.remove(tid);
             }
             _ => {}
         }
@@ -497,7 +726,11 @@ async fn forward_rpc_request(
     policy: &Arc<Mutex<ConnectionPolicyState>>,
     handler: &cabinet_core::browser::IsolatedCdpEventHandler,
 ) -> CoreResult<Value> {
-    let (session_id, root_session_id, is_root, target_owned) = {
+    if let Some(blocked_reason) = state.control.is_blocked() {
+        return Err(CoreError::InvalidPath(blocked_reason.into()));
+    }
+
+    let (session_id, root_session_id, is_root, target_owned, session_target_id) = {
         let p = policy.lock().unwrap();
         let sid = requested_sid.unwrap_or(&p.root_session_id).to_string();
         if !p.sessions.contains(&sid) {
@@ -508,8 +741,9 @@ async fn forward_rpc_request(
             .get("targetId")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let owned = p.owned_targets.contains(close_tid);
-        (sid, p.root_session_id.clone(), is_root, owned)
+        let owned = p.owned_targets.contains(close_tid) || state.control.has_owned_target(close_tid);
+        let session_target_id = p.session_targets.get(&sid).cloned();
+        (sid, p.root_session_id.clone(), is_root, owned, session_target_id)
     };
 
     if !is_allowed_bridge_cdp_method(method, !is_root) {
@@ -518,10 +752,72 @@ async fn forward_rpc_request(
         )));
     }
 
+    if !is_root {
+        let Some(ref bound_tid) = session_target_id else {
+            return Err(CoreError::InvalidPath(
+                "Target session is no longer bound to an owned target".into(),
+            ));
+        };
+        if !state.control.has_owned_target(bound_tid)
+            && !policy.lock().unwrap().owned_targets.contains(bound_tid)
+        {
+            return Err(CoreError::NotFound(
+                "Target is no longer owned by this automation run".into(),
+            ));
+        }
+        if state.control.is_origin_violated(bound_tid) {
+            return Err(CoreError::PathTraversal(
+                "Target navigated outside authorized origin scope".into(),
+            ));
+        }
+    }
+
     if method == "Target.createTarget" {
         let url_val = params.get("url").unwrap_or(&Value::Null);
         if !is_safe_open_url(url_val) {
             return Err(CoreError::InvalidPath("Target URL is not allowed".into()));
+        }
+        if let Some(raw_url) = url_val.as_str().map(str::trim) {
+            if !raw_url.is_empty() && raw_url != "about:blank" {
+                let origin = normalize_allowed_origin(raw_url);
+                if state
+                    .hidden_origin
+                    .as_deref()
+                    .is_some_and(|hidden| origin.as_deref() == Some(hidden))
+                {
+                    return Err(CoreError::PathTraversal(
+                        "Browser automation cannot access Cabinet's protected surface".into(),
+                    ));
+                }
+                if !state.control.is_origin_allowed(raw_url) {
+                    return Err(CoreError::PathTraversal(
+                        "Destination origin is outside this run's authorized scope".into(),
+                    ));
+                }
+            }
+        }
+    }
+
+    if method == "Page.navigate" {
+        let url_val = params.get("url").unwrap_or(&Value::Null);
+        let raw_url = url_val.as_str().map(str::trim).unwrap_or("");
+        if raw_url.is_empty() || raw_url == "about:blank" || !is_safe_open_url(url_val) {
+            return Err(CoreError::InvalidPath("Navigation URL is not allowed".into()));
+        }
+        let origin = normalize_allowed_origin(raw_url);
+        if state
+            .hidden_origin
+            .as_deref()
+            .is_some_and(|hidden| origin.as_deref() == Some(hidden))
+        {
+            return Err(CoreError::PathTraversal(
+                "Browser automation cannot navigate to Cabinet's protected surface".into(),
+            ));
+        }
+        if !state.control.is_origin_allowed(raw_url) {
+            return Err(CoreError::PathTraversal(
+                "Navigation origin is outside this run's authorized scope".into(),
+            ));
         }
     }
 
@@ -532,6 +828,7 @@ async fn forward_rpc_request(
             .unwrap_or("");
         if target_id.is_empty()
             || !target_owned
+            || state.control.is_origin_violated(target_id)
             || !refresh_visible_target(target_id, &root_session_id, state, policy).await
         {
             return Err(CoreError::NotFound(
@@ -544,6 +841,11 @@ async fn forward_rpc_request(
         return Err(CoreError::PathTraversal(
             "Browser automation cannot close a user tab".into(),
         ));
+    }
+
+    // Re-check control immediately before dispatching to Chromium
+    if let Some(blocked_reason) = state.control.is_blocked() {
+        return Err(CoreError::InvalidPath(blocked_reason.into()));
     }
 
     let send_params = if params.is_null() {
@@ -567,7 +869,13 @@ async fn forward_rpc_request(
                         if let Some(tid) =
                             is_visible_target(info, state.hidden_origin.as_deref())
                         {
-                            if p.owned_targets.contains(&tid) {
+                            let url = info.get("url").and_then(Value::as_str).unwrap_or("");
+                            let owned = p.owned_targets.contains(&tid)
+                                || state.control.has_owned_target(&tid);
+                            let allowed = url.is_empty()
+                                || url == "about:blank"
+                                || state.control.is_origin_allowed(url);
+                            if owned && allowed && !state.control.is_origin_violated(&tid) {
                                 p.visible_targets.insert(tid);
                                 return true;
                             }
@@ -591,16 +899,40 @@ async fn forward_rpc_request(
             let mut p = policy.lock().unwrap();
             p.owned_targets.insert(tid.to_string());
             p.visible_targets.insert(tid.to_string());
+            drop(p);
+            state.control.record_owned_target(tid);
         }
     }
 
     if method == "Target.attachToTarget" {
         if let Some(new_sid) = result.get("sessionId").and_then(Value::as_str) {
+            let target_id = params
+                .get("targetId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             let sid_owned = new_sid.to_string();
-            policy.lock().unwrap().sessions.insert(sid_owned.clone());
+            {
+                let mut p = policy.lock().unwrap();
+                p.sessions.insert(sid_owned.clone());
+                if !target_id.is_empty() {
+                    p.session_targets.insert(sid_owned.clone(), target_id);
+                }
+            }
             let _ = state
                 .transport
                 .claim_isolated_session(sid_owned, handler.clone());
+        }
+    }
+
+    if method == "Target.closeTarget" {
+        if let Some(tid) = params.get("targetId").and_then(Value::as_str) {
+            let mut p = policy.lock().unwrap();
+            p.owned_targets.remove(tid);
+            p.visible_targets.remove(tid);
+            p.session_targets.retain(|_, v| v != tid);
+            drop(p);
+            state.control.remove_owned_target(tid);
         }
     }
 
@@ -924,14 +1256,18 @@ mod tests {
         let policy = Arc::new(Mutex::new(ConnectionPolicyState {
             root_session_id: "root-1".into(),
             sessions,
+            session_targets: HashMap::new(),
             owned_targets: owned,
             visible_targets: HashSet::new(),
         }));
+        let control = Arc::new(BridgeControlState::default());
+        control.record_owned_target("owned-1");
         let (tx, mut rx) = mpsc::unbounded_channel();
         let handler = make_isolated_event_handler(
             Arc::clone(&policy),
             transport,
             Some("http://127.0.0.1:3002".into()),
+            control,
             tx,
         );
 
@@ -952,5 +1288,85 @@ mod tests {
         let forwarded = rx.try_recv().expect("expected opener-attributed popup event");
         assert!(forwarded.contains("popup-1"));
         assert!(policy.lock().unwrap().owned_targets.contains("popup-1"));
+    }
+
+    #[tokio::test]
+    async fn bridge_enforces_pause_revocation_origin_scope_and_protected_captures() {
+        let transport: Arc<dyn BridgeCdpTransport> = Arc::new(MockCdp::new(vec![
+            json!({ "targetId": "user-tab", "type": "page", "url": "https://user.example.com/" }),
+        ]));
+        let mut allowed = HashSet::new();
+        allowed.insert("https://example.org".to_string());
+        let control = Arc::new(BridgeControlState::new(Some(allowed)));
+        let bridge = CdpBridge::start_with_control(
+            Arc::clone(&transport),
+            Some("http://127.0.0.1:3002".into()),
+            Arc::clone(&control),
+        )
+        .await
+        .unwrap();
+
+        let (addr, cap_path) = bridge
+            .endpoint()
+            .strip_prefix("ws://")
+            .unwrap()
+            .split_once('/')
+            .unwrap();
+        let mut ws = ws_connect(addr, &format!("/{cap_path}")).await;
+
+        // Creating a target on an unauthorized origin or protected shell fails closed
+        ws_send_text(&mut ws, &json!({ "id": 1, "method": "Target.createTarget", "params": { "url": "https://evil.example.net/" } }).to_string()).await;
+        let denied_origin = ws_recv_text(&mut ws).await;
+        assert!(denied_origin["error"].is_object(), "unauthorized origin must be rejected: {denied_origin}");
+
+        ws_send_text(&mut ws, &json!({ "id": 2, "method": "Target.createTarget", "params": { "url": "http://127.0.0.1:3002/" } }).to_string()).await;
+        let denied_shell = ws_recv_text(&mut ws).await;
+        assert!(denied_shell["error"].is_object(), "protected shell origin must be rejected: {denied_shell}");
+
+        ws_send_text(&mut ws, &json!({ "id": 3, "method": "Target.createTarget", "params": { "url": "file:///etc/passwd" } }).to_string()).await;
+        let denied_file = ws_recv_text(&mut ws).await;
+        assert!(denied_file["error"].is_object(), "file:// URL must be rejected: {denied_file}");
+
+        // Allowed origin succeeds
+        ws_send_text(&mut ws, &json!({ "id": 4, "method": "Target.createTarget", "params": { "url": "https://example.org/start" } }).to_string()).await;
+        let created = ws_recv_text(&mut ws).await;
+        let owned_tid = created["result"]["targetId"].as_str().unwrap().to_string();
+        assert!(control.has_owned_target(&owned_tid));
+
+        ws_send_text(&mut ws, &json!({ "id": 5, "method": "Target.attachToTarget", "params": { "targetId": owned_tid, "flatten": true } }).to_string()).await;
+        let attached = ws_recv_text(&mut ws).await;
+        let page_sid = attached["result"]["sessionId"].as_str().unwrap().to_string();
+
+        // In-tab navigation to unauthorized origin or chrome:// is denied
+        ws_send_text(&mut ws, &json!({ "id": 6, "method": "Page.navigate", "sessionId": page_sid, "params": { "url": "https://evil.example.net/" } }).to_string()).await;
+        let bad_nav = ws_recv_text(&mut ws).await;
+        assert!(bad_nav["error"].is_object());
+
+        ws_send_text(&mut ws, &json!({ "id": 7, "method": "Page.navigate", "sessionId": page_sid, "params": { "url": "chrome://settings" } }).to_string()).await;
+        let bad_chrome = ws_recv_text(&mut ws).await;
+        assert!(bad_chrome["error"].is_object());
+
+        // Simulated redirect outside allowed scope marks target violated and blocks screenshot
+        control.mark_origin_violated(&owned_tid);
+        ws_send_text(&mut ws, &json!({ "id": 8, "method": "Page.captureScreenshot", "sessionId": page_sid, "params": {} }).to_string()).await;
+        let blocked_shot = ws_recv_text(&mut ws).await;
+        assert!(blocked_shot["error"].is_object(), "screenshot must fail after origin violation");
+        control.clear_origin_violated(&owned_tid);
+
+        // Human pause blocks commands immediately
+        control.set_paused(true);
+        ws_send_text(&mut ws, &json!({ "id": 9, "method": "Target.getTargets" }).to_string()).await;
+        let paused_err = ws_recv_text(&mut ws).await;
+        assert!(paused_err["error"]["message"].as_str().unwrap_or("").contains("paused"));
+
+        // Revocation permanently blocks commands
+        control.set_paused(false);
+        control.set_revoked();
+        ws_send_text(&mut ws, &json!({ "id": 10, "method": "Target.getTargets" }).to_string()).await;
+        let revoked_err = ws_recv_text(&mut ws).await;
+        assert!(revoked_err["error"]["message"].as_str().unwrap_or("").contains("revoked"));
+
+        drop(ws);
+        bridge.close().await;
     }
 }

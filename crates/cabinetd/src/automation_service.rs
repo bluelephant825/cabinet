@@ -10,15 +10,19 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, watch};
 use tracing::warn;
 
 use cabinet_core::assets::write_uploaded_asset_atomic;
 use cabinet_core::automation::{
-    AlohaJetManager, BrowserAutomationCallRequest, BrowserAutomationSettings,
-    BrowserAutomationStatus, BrowserRunContextRequest, BrowserToolDescriptor, BrowserToolResult,
-    UpdateBrowserAutomationSettingsRequest, browser_tool_descriptors, clean_download_filename,
-    content_disposition_filename, is_native_import_tool, map_aloha_tool_call, provenance_url,
+    AgentApprovalRequest, AgentApprovalStatus, AgentHumanInputResponse, AgentResumeRequest,
+    AgentResumeResponse, AgentRunState, AgentRunSummary, AgentRunsResponse, AgentTabControlInfo,
+    AgentTakeoverResponse, AlohaJetManager, BrowserAutomationCallRequest,
+    BrowserAutomationSettings, BrowserAutomationStatus, BrowserRunContextRequest,
+    BrowserToolDescriptor, BrowserToolResult, CreateAgentApprovalRequest,
+    DecideAgentApprovalRequest, UpdateBrowserAutomationSettingsRequest, browser_tool_descriptors,
+    clean_download_filename, content_disposition_filename, is_native_import_tool,
+    map_aloha_tool_call, normalize_allowed_origin, provenance_url, sanitize_action_label,
     sanitize_saved_page_markdown, scoped_room_directory, sha256_hex,
 };
 use cabinet_core::browser::{BridgeCdpTransport, ChromiumHostManager, LaunchChromiumRequest};
@@ -28,11 +32,15 @@ use cabinet_core::search::SearchEngine;
 use cabinet_core::ssrf::{resolve_and_validate_public_url, validate_public_http_url};
 use cabinet_core::tree::TreeCache;
 
-use crate::cdp_bridge::{CdpBridge, CdpBridgeHandle};
+use crate::cdp_bridge::{BridgeControlState, CdpBridge, CdpBridgeHandle};
 
 const DEFAULT_MAX_SESSIONS: usize = 8;
 const DEFAULT_IDLE_MS: u64 = 10 * 60 * 1000;
 const DEFAULT_RUN_TTL_MS: u64 = 30 * 60 * 1000;
+const DEFAULT_APPROVAL_TTL_MS: u64 = 120 * 1000;
+const MIN_APPROVAL_TTL_MS: u64 = 5 * 1000;
+const MAX_APPROVAL_TTL_MS: u64 = 600 * 1000;
+const MAX_RETAINED_TERMINAL_RUNS: usize = 50;
 const MAX_DOWNLOAD_BYTES: usize = 100 * 1024 * 1024;
 const REQUIRED_ALOHA_TOOLS: &[&str] = &[
     "manage_tabs",
@@ -61,6 +69,90 @@ pub struct BrowserRunContext {
     pub agent_slug: String,
     pub cabinet_path: Option<String>,
     pub expires_at_ms: u64,
+}
+
+struct RunRecord {
+    run_id: String,
+    agent_slug: String,
+    room: Option<String>,
+    state: AgentRunState,
+    grant_generation: u64,
+    created_at_ms: u64,
+    updated_at_ms: u64,
+    expires_at_ms: u64,
+    allowed_origins: Vec<String>,
+    control: Arc<BridgeControlState>,
+    gate: Arc<AsyncMutex<()>>,
+    cancel_tx: watch::Sender<u64>,
+    in_flight_action: Option<String>,
+    last_action: Option<String>,
+    dispatched_count: u64,
+    canceled_queued_count: u64,
+    last_error: Option<String>,
+    pause_reason: Option<String>,
+    reason: Option<String>,
+}
+
+impl RunRecord {
+    fn to_summary(&self) -> AgentRunSummary {
+        AgentRunSummary {
+            run_id: self.run_id.clone(),
+            agent_slug: self.agent_slug.clone(),
+            room: self.room.clone(),
+            state: self.state,
+            grant_generation: self.grant_generation,
+            created_at_ms: self.created_at_ms,
+            updated_at_ms: self.updated_at_ms,
+            expires_at_ms: self.expires_at_ms,
+            allowed_origins: self.allowed_origins.clone(),
+            owned_targets: self.control.owned_targets_snapshot(),
+            in_flight_action: self.in_flight_action.clone(),
+            last_action: self.last_action.clone(),
+            dispatched_count: self.dispatched_count,
+            canceled_queued_count: self.canceled_queued_count,
+            last_error: self.last_error.clone(),
+            pause_reason: self.pause_reason.clone(),
+            reason: self.reason.clone(),
+        }
+    }
+
+    fn to_tab_control(&self) -> AgentTabControlInfo {
+        AgentTabControlInfo {
+            run_id: self.run_id.clone(),
+            agent_slug: self.agent_slug.clone(),
+            state: self.state,
+            room: self.room.clone(),
+            allowed_origins: self.allowed_origins.clone(),
+            in_flight_action: self.in_flight_action.clone(),
+            grant_generation: self.grant_generation,
+        }
+    }
+
+    fn to_legacy_context(&self) -> BrowserRunContext {
+        BrowserRunContext {
+            run_id: self.run_id.clone(),
+            agent_slug: self.agent_slug.clone(),
+            cabinet_path: self.room.clone(),
+            expires_at_ms: self.expires_at_ms,
+        }
+    }
+
+    fn is_terminal(&self) -> bool {
+        matches!(
+            self.state,
+            AgentRunState::Revoked | AgentRunState::Completed | AgentRunState::Failed
+        )
+    }
+}
+
+fn is_origin_permitted(allowed_origins: &[String], raw_url: &str) -> bool {
+    if allowed_origins.is_empty() {
+        return true;
+    }
+    let Some(origin) = normalize_allowed_origin(raw_url) else {
+        return false;
+    };
+    allowed_origins.iter().any(|allowed| allowed == &origin)
 }
 
 struct McpProcess {
@@ -171,8 +263,9 @@ impl AutomationSession {
         env_vars: Vec<(String, String)>,
         transport: Arc<dyn BridgeCdpTransport>,
         hidden_origin: Option<String>,
+        control: Arc<BridgeControlState>,
     ) -> CoreResult<Self> {
-        let bridge = CdpBridge::start(transport, hidden_origin).await?;
+        let bridge = CdpBridge::start_with_control(transport, hidden_origin, control).await?;
         let endpoint = bridge.endpoint().to_string();
 
         let mut child = match Command::new(executable)
@@ -313,7 +406,8 @@ pub struct BrowserAutomationService {
     search: SearchEngine,
     tree: TreeCache,
     events: EventBus,
-    contexts: Arc<Mutex<HashMap<String, BrowserRunContext>>>,
+    runs: Arc<Mutex<HashMap<String, RunRecord>>>,
+    approvals: Arc<Mutex<HashMap<String, AgentApprovalRequest>>>,
     sessions: Arc<AsyncMutex<HashMap<String, Arc<AutomationSession>>>>,
     override_transport: Arc<Mutex<Option<Arc<dyn BridgeCdpTransport>>>>,
     override_hidden_origin: Arc<Mutex<Option<String>>>,
@@ -337,7 +431,8 @@ impl BrowserAutomationService {
             search,
             tree,
             events,
-            contexts: Arc::new(Mutex::new(HashMap::new())),
+            runs: Arc::new(Mutex::new(HashMap::new())),
+            approvals: Arc::new(Mutex::new(HashMap::new())),
             sessions: Arc::new(AsyncMutex::new(HashMap::new())),
             override_transport: Arc::new(Mutex::new(None)),
             override_hidden_origin: Arc::new(Mutex::new(None)),
@@ -360,29 +455,93 @@ impl BrowserAutomationService {
         hidden_origin: Option<String>,
         idle_ms: u64,
     ) -> Self {
-        let svc = Self {
+        Self {
             manager,
             chromium,
             data_dir,
             search,
             tree,
             events,
-            contexts: Arc::new(Mutex::new(HashMap::new())),
+            runs: Arc::new(Mutex::new(HashMap::new())),
+            approvals: Arc::new(Mutex::new(HashMap::new())),
             sessions: Arc::new(AsyncMutex::new(HashMap::new())),
             override_transport: Arc::new(Mutex::new(Some(transport))),
             override_hidden_origin: Arc::new(Mutex::new(hidden_origin)),
             max_sessions: DEFAULT_MAX_SESSIONS,
             idle_ms,
-        };
-        svc
+        }
+    }
+
+    fn publish_automation_event(&self) {
+        self.events.publish("browser", "browser:automation", None);
+    }
+
+    fn publish_tab_event(&self) {
+        self.events.publish("browser", "browser:tab", None);
+    }
+
+    fn reconcile_expiry_locked(
+        runs: &mut HashMap<String, RunRecord>,
+        approvals: &mut HashMap<String, AgentApprovalRequest>,
+        now: u64,
+    ) -> Vec<String> {
+        let mut expired_runs = Vec::new();
+        for rec in runs.values_mut() {
+            if !rec.is_terminal() && now >= rec.expires_at_ms {
+                rec.state = AgentRunState::Failed;
+                rec.reason = Some("expired".into());
+                rec.updated_at_ms = now;
+                rec.grant_generation = rec.grant_generation.saturating_add(1);
+                rec.control.set_revoked();
+                let _ = rec.cancel_tx.send(rec.grant_generation);
+                expired_runs.push(rec.run_id.clone());
+            }
+        }
+        let expired_set: HashSet<&str> = expired_runs.iter().map(String::as_str).collect();
+        for ap in approvals.values_mut() {
+            if ap.status == AgentApprovalStatus::Pending {
+                let run_inactive = runs
+                    .get(&ap.run_id)
+                    .map(|r| r.is_terminal() || expired_set.contains(r.run_id.as_str()))
+                    .unwrap_or(true);
+                let target_lost = ap.target_id.as_deref().is_some_and(|tid| {
+                    runs.get(&ap.run_id)
+                        .map(|r| !r.control.has_owned_target(tid))
+                        .unwrap_or(true)
+                });
+                if now >= ap.expires_at_ms || run_inactive || target_lost {
+                    ap.status = AgentApprovalStatus::Expired;
+                }
+            }
+        }
+        Self::prune_terminal_runs_locked(runs);
+        expired_runs
+    }
+
+    fn prune_terminal_runs_locked(runs: &mut HashMap<String, RunRecord>) {
+        let mut terminal: Vec<(String, u64)> = runs
+            .iter()
+            .filter(|(_, r)| r.is_terminal())
+            .map(|(k, r)| (k.clone(), r.updated_at_ms))
+            .collect();
+        if terminal.len() <= MAX_RETAINED_TERMINAL_RUNS {
+            return;
+        }
+        terminal.sort_by_key(|(_, ts)| *ts);
+        let to_remove = terminal.len() - MAX_RETAINED_TERMINAL_RUNS;
+        for (k, _) in terminal.into_iter().take(to_remove) {
+            runs.remove(&k);
+        }
     }
 
     fn spawn_idle_reaper(&self) {
         if tokio::runtime::Handle::try_current().is_err() {
             return;
         }
-        let contexts = Arc::downgrade(&self.contexts);
+        let runs = Arc::downgrade(&self.runs);
+        let approvals = Arc::downgrade(&self.approvals);
         let sessions = Arc::downgrade(&self.sessions);
+        let events = self.events.clone();
         let idle_ms = self.idle_ms;
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(30));
@@ -394,17 +553,15 @@ impl BrowserAutomationService {
                 };
                 let now = now_epoch_ms();
                 let mut expired_keys: HashSet<String> = HashSet::new();
-                if let Some(ctx_arc) = contexts.upgrade() {
-                    let mut ctx_map = ctx_arc.lock().unwrap();
-                    let ttl_expired: Vec<String> = ctx_map
-                        .iter()
-                        .filter(|(_, c)| now >= c.expires_at_ms)
-                        .map(|(k, _)| k.clone())
-                        .collect();
-                    for k in ttl_expired {
-                        ctx_map.remove(&k);
-                        expired_keys.insert(k);
+                if let (Some(runs_arc), Some(approvals_arc)) = (runs.upgrade(), approvals.upgrade())
+                {
+                    let mut runs_map = runs_arc.lock().unwrap();
+                    let mut approvals_map = approvals_arc.lock().unwrap();
+                    let expired = Self::reconcile_expiry_locked(&mut runs_map, &mut approvals_map, now);
+                    if !expired.is_empty() {
+                        events.publish("browser", "browser:automation", None);
                     }
+                    expired_keys.extend(expired);
                 }
                 let expired: Vec<Arc<AutomationSession>> = {
                     let mut map = map_arc.lock().await;
@@ -452,28 +609,521 @@ impl BrowserAutomationService {
             .filter(|s| !s.is_empty())
             .unwrap_or("agent")
             .to_string();
-        let cabinet_path = req
+        let room = req
             .cabinet_path
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let expires_at_ms = now_epoch_ms().saturating_add(resolve_run_ttl_ms());
-        self.contexts.lock().unwrap().insert(
-            run_id.clone(),
-            BrowserRunContext {
-                run_id,
-                agent_slug,
-                cabinet_path,
-                expires_at_ms,
-            },
-        );
+        let mut allowed_origins = Vec::new();
+        for raw in &req.allowed_origins {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let norm = normalize_allowed_origin(trimmed)
+                .ok_or_else(|| CoreError::InvalidPath(format!("Invalid allowed origin: {trimmed}")))?;
+            if !allowed_origins.contains(&norm) {
+                allowed_origins.push(norm);
+            }
+        }
+        allowed_origins.sort();
+        let origin_set = if allowed_origins.is_empty() {
+            None
+        } else {
+            Some(allowed_origins.iter().cloned().collect())
+        };
+        let control = Arc::new(BridgeControlState::new(origin_set));
+        let events_cb = self.events.clone();
+        let approvals_cb = Arc::clone(&self.approvals);
+        let runs_cb = Arc::downgrade(&self.runs);
+        control.set_on_targets_changed(Arc::new(move || {
+            let now = now_epoch_ms();
+            if let Some(runs_arc) = runs_cb.upgrade() {
+                let mut runs_map = runs_arc.lock().unwrap();
+                let mut approvals_map = approvals_cb.lock().unwrap();
+                Self::reconcile_expiry_locked(&mut runs_map, &mut approvals_map, now);
+            }
+            events_cb.publish("browser", "browser:automation", None);
+            events_cb.publish("browser", "browser:tab", None);
+        }));
+
+        let now = now_epoch_ms();
+        let expires_at_ms = now.saturating_add(resolve_run_ttl_ms());
+        let (cancel_tx, _) = watch::channel(1u64);
+        {
+            let mut runs_map = self.runs.lock().unwrap();
+            if let Some(prev) = runs_map.get(&run_id) {
+                if !prev.is_terminal() {
+                    prev.control.set_revoked();
+                    let _ = prev.cancel_tx.send(prev.grant_generation.saturating_add(1));
+                }
+            }
+            runs_map.insert(
+                run_id.clone(),
+                RunRecord {
+                    run_id,
+                    agent_slug,
+                    room,
+                    state: AgentRunState::Active,
+                    grant_generation: 1,
+                    created_at_ms: now,
+                    updated_at_ms: now,
+                    expires_at_ms,
+                    allowed_origins,
+                    control,
+                    gate: Arc::new(AsyncMutex::new(())),
+                    cancel_tx,
+                    in_flight_action: None,
+                    last_action: None,
+                    dispatched_count: 0,
+                    canceled_queued_count: 0,
+                    last_error: None,
+                    pause_reason: None,
+                    reason: None,
+                },
+            );
+            Self::prune_terminal_runs_locked(&mut runs_map);
+        }
+        self.publish_automation_event();
         Ok(())
     }
 
+    pub fn list_runs_and_approvals(&self) -> AgentRunsResponse {
+        let now = now_epoch_ms();
+        let (mut runs, mut approvals) = {
+            let mut runs_map = self.runs.lock().unwrap();
+            let mut approvals_map = self.approvals.lock().unwrap();
+            Self::reconcile_expiry_locked(&mut runs_map, &mut approvals_map, now);
+            let runs: Vec<AgentRunSummary> = runs_map.values().map(RunRecord::to_summary).collect();
+            let approvals: Vec<AgentApprovalRequest> = approvals_map.values().cloned().collect();
+            (runs, approvals)
+        };
+        runs.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+        approvals.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
+        AgentRunsResponse { runs, approvals }
+    }
+
+    pub fn tab_control_map(&self) -> HashMap<String, AgentTabControlInfo> {
+        let now = now_epoch_ms();
+        let mut map = HashMap::new();
+        let mut runs_map = self.runs.lock().unwrap();
+        let mut approvals_map = self.approvals.lock().unwrap();
+        Self::reconcile_expiry_locked(&mut runs_map, &mut approvals_map, now);
+        for rec in runs_map.values() {
+            if matches!(rec.state, AgentRunState::Active | AgentRunState::Paused) {
+                let info = rec.to_tab_control();
+                for tid in rec.control.owned_targets_snapshot() {
+                    map.insert(tid, info.clone());
+                }
+            }
+        }
+        map
+    }
+
     pub async fn release_run(&self, run_id: &str) {
-        self.contexts.lock().unwrap().remove(run_id);
+        self.release_run_with_status(run_id, AgentRunState::Completed, None)
+            .await;
+    }
+
+    pub async fn release_run_with_status(
+        &self,
+        run_id: &str,
+        status: AgentRunState,
+        reason: Option<String>,
+    ) {
+        let target_status = match status {
+            AgentRunState::Revoked | AgentRunState::Failed => status,
+            _ => AgentRunState::Completed,
+        };
+        let now = now_epoch_ms();
+        let changed = {
+            let mut runs_map = self.runs.lock().unwrap();
+            let mut approvals_map = self.approvals.lock().unwrap();
+            if let Some(rec) = runs_map.get_mut(run_id) {
+                if !rec.is_terminal() {
+                    rec.state = target_status;
+                    rec.reason = reason;
+                    rec.pause_reason = None;
+                    rec.in_flight_action = None;
+                    rec.updated_at_ms = now;
+                    rec.grant_generation = rec.grant_generation.saturating_add(1);
+                    rec.control.set_revoked();
+                    let _ = rec.cancel_tx.send(rec.grant_generation);
+                }
+                Self::reconcile_expiry_locked(&mut runs_map, &mut approvals_map, now);
+                true
+            } else {
+                false
+            }
+        };
         self.close_session(run_id).await;
+        if changed {
+            self.publish_automation_event();
+            self.publish_tab_event();
+        }
+    }
+
+    pub fn takeover_run(
+        &self,
+        run_id: &str,
+        reason: Option<String>,
+    ) -> CoreResult<AgentTakeoverResponse> {
+        let now = now_epoch_ms();
+        let resp = {
+            let mut runs_map = self.runs.lock().unwrap();
+            let mut approvals_map = self.approvals.lock().unwrap();
+            Self::reconcile_expiry_locked(&mut runs_map, &mut approvals_map, now);
+            let rec = runs_map
+                .get_mut(run_id)
+                .ok_or_else(|| CoreError::NotFound(format!("Browser automation run not found: {run_id}")))?;
+            if rec.is_terminal() {
+                return Err(CoreError::InvalidPath(format!(
+                    "Browser automation run is already {:?}",
+                    rec.state
+                )));
+            }
+            let already_dispatched = rec
+                .in_flight_action
+                .clone()
+                .or_else(|| rec.last_action.clone());
+            // Revoke new actions synchronously before acknowledging success.
+            rec.control.set_paused(true);
+            rec.state = AgentRunState::Paused;
+            rec.pause_reason = reason
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| Some("human_takeover".into()));
+            rec.updated_at_ms = now;
+            rec.grant_generation = rec.grant_generation.saturating_add(1);
+            let _ = rec.cancel_tx.send(rec.grant_generation);
+            let canceled_queued = rec.canceled_queued_count;
+            let summary = rec.to_summary();
+            for ap in approvals_map.values_mut() {
+                if ap.run_id == run_id && ap.status == AgentApprovalStatus::Pending {
+                    ap.status = AgentApprovalStatus::Expired;
+                }
+            }
+            AgentTakeoverResponse {
+                ok: true,
+                run: summary,
+                revoked_immediately: true,
+                canceled_queued,
+                already_dispatched,
+                fresh_grant_required: true,
+            }
+        };
+        self.publish_automation_event();
+        self.publish_tab_event();
+        Ok(resp)
+    }
+
+    pub async fn stop_run(
+        &self,
+        run_id: &str,
+        reason: Option<String>,
+    ) -> CoreResult<AgentTakeoverResponse> {
+        let now = now_epoch_ms();
+        let resp = {
+            let mut runs_map = self.runs.lock().unwrap();
+            let mut approvals_map = self.approvals.lock().unwrap();
+            Self::reconcile_expiry_locked(&mut runs_map, &mut approvals_map, now);
+            let rec = runs_map
+                .get_mut(run_id)
+                .ok_or_else(|| CoreError::NotFound(format!("Browser automation run not found: {run_id}")))?;
+            let already_dispatched = rec
+                .in_flight_action
+                .clone()
+                .or_else(|| rec.last_action.clone());
+            // Permanently revoke before closing the session.
+            rec.control.set_revoked();
+            if rec.state != AgentRunState::Revoked {
+                rec.state = AgentRunState::Revoked;
+                rec.reason = reason
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| Some("user_stopped".into()));
+                rec.pause_reason = None;
+                rec.in_flight_action = None;
+                rec.updated_at_ms = now;
+                rec.grant_generation = rec.grant_generation.saturating_add(1);
+                let _ = rec.cancel_tx.send(rec.grant_generation);
+            }
+            let canceled_queued = rec.canceled_queued_count;
+            let summary = rec.to_summary();
+            for ap in approvals_map.values_mut() {
+                if ap.run_id == run_id && ap.status == AgentApprovalStatus::Pending {
+                    ap.status = AgentApprovalStatus::Expired;
+                }
+            }
+            AgentTakeoverResponse {
+                ok: true,
+                run: summary,
+                revoked_immediately: true,
+                canceled_queued,
+                already_dispatched,
+                fresh_grant_required: true,
+            }
+        };
+        self.close_session(run_id).await;
+        self.publish_automation_event();
+        self.publish_tab_event();
+        Ok(resp)
+    }
+
+    pub fn resume_run(
+        &self,
+        run_id: &str,
+        req: AgentResumeRequest,
+    ) -> CoreResult<AgentResumeResponse> {
+        let now = now_epoch_ms();
+        let resp = {
+            let mut runs_map = self.runs.lock().unwrap();
+            let mut approvals_map = self.approvals.lock().unwrap();
+            Self::reconcile_expiry_locked(&mut runs_map, &mut approvals_map, now);
+            let rec = runs_map
+                .get_mut(run_id)
+                .ok_or_else(|| CoreError::NotFound(format!("Browser automation run not found: {run_id}")))?;
+            if rec.state != AgentRunState::Paused {
+                return Err(CoreError::InvalidPath(format!(
+                    "Only paused runs can resume (current state: {:?})",
+                    rec.state
+                )));
+            }
+            if let Some(ref expected_tid) = req.expected_target_id {
+                let tid = expected_tid.trim();
+                if !tid.is_empty() && !rec.control.has_owned_target(tid) {
+                    return Err(CoreError::NotFound(
+                        "Expected target is no longer owned by this run".into(),
+                    ));
+                }
+            }
+            if let Some(ref next_origins_raw) = req.allowed_origins {
+                let mut normalized = Vec::new();
+                for raw in next_origins_raw {
+                    let norm = normalize_allowed_origin(raw).ok_or_else(|| {
+                        CoreError::InvalidPath(format!("Invalid allowed origin: {raw}"))
+                    })?;
+                    if !normalized.contains(&norm) {
+                        normalized.push(norm);
+                    }
+                }
+                normalized.sort();
+                let set = if normalized.is_empty() {
+                    None
+                } else {
+                    Some(normalized.iter().cloned().collect())
+                };
+                rec.allowed_origins = normalized;
+                rec.control.set_allowed_origins(set);
+            }
+            if let Some(ref expected_origin) = req.expected_origin {
+                let norm = normalize_allowed_origin(expected_origin).ok_or_else(|| {
+                    CoreError::InvalidPath(format!("Invalid expected origin: {expected_origin}"))
+                })?;
+                if !rec.allowed_origins.is_empty() && !rec.allowed_origins.contains(&norm) {
+                    return Err(CoreError::PathTraversal(
+                        "Expected origin is outside authorized scope".into(),
+                    ));
+                }
+            }
+            rec.grant_generation = rec.grant_generation.saturating_add(1);
+            rec.control.set_paused(false);
+            rec.state = AgentRunState::Active;
+            rec.pause_reason = None;
+            rec.updated_at_ms = now;
+            let grant_generation = rec.grant_generation;
+            AgentResumeResponse {
+                ok: true,
+                run: rec.to_summary(),
+                grant_generation,
+            }
+        };
+        self.publish_automation_event();
+        self.publish_tab_event();
+        Ok(resp)
+    }
+
+    pub fn record_human_input_on_target(
+        &self,
+        target_id: &str,
+        kind: Option<String>,
+    ) -> AgentHumanInputResponse {
+        let tid = target_id.trim();
+        let input_kind = kind
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| matches!(*s, "click" | "scroll" | "type" | "navigate"))
+            .unwrap_or("input");
+        let run_ids: Vec<String> = {
+            let runs_map = self.runs.lock().unwrap();
+            runs_map
+                .values()
+                .filter(|r| r.state == AgentRunState::Active && r.control.has_owned_target(tid))
+                .map(|r| r.run_id.clone())
+                .collect()
+        };
+        let mut paused_runs = Vec::new();
+        let mut canceled_queued = 0u64;
+        for rid in run_ids {
+            if let Ok(res) = self.takeover_run(&rid, Some(format!("human_input:{input_kind}"))) {
+                canceled_queued = canceled_queued.saturating_add(res.canceled_queued);
+                paused_runs.push(res.run);
+            }
+        }
+        AgentHumanInputResponse {
+            ok: true,
+            paused_runs,
+            canceled_queued,
+        }
+    }
+
+    pub fn notify_target_closed(&self, target_id: &str) {
+        let tid = target_id.trim();
+        if tid.is_empty() {
+            return;
+        }
+        let now = now_epoch_ms();
+        let controls: Vec<Arc<BridgeControlState>> = {
+            let runs_map = self.runs.lock().unwrap();
+            runs_map
+                .values()
+                .filter(|rec| rec.control.has_owned_target(tid))
+                .map(|rec| Arc::clone(&rec.control))
+                .collect()
+        };
+        let mut changed = !controls.is_empty();
+        // Drop `runs` lock before invoking `remove_owned_target`, which triggers
+        // the `on_targets_changed` callback that locks `runs` and `approvals`.
+        for ctrl in controls {
+            ctrl.remove_owned_target(tid);
+        }
+        {
+            let mut runs_map = self.runs.lock().unwrap();
+            let mut approvals_map = self.approvals.lock().unwrap();
+            for ap in approvals_map.values_mut() {
+                if ap.status == AgentApprovalStatus::Pending
+                    && ap.target_id.as_deref() == Some(tid)
+                {
+                    ap.status = AgentApprovalStatus::Expired;
+                    changed = true;
+                }
+            }
+            Self::reconcile_expiry_locked(&mut runs_map, &mut approvals_map, now);
+        }
+        if changed {
+            self.publish_automation_event();
+            self.publish_tab_event();
+        }
+    }
+
+    pub fn create_approval_request(
+        &self,
+        req: CreateAgentApprovalRequest,
+    ) -> CoreResult<AgentApprovalRequest> {
+        let run_id = req.run_id.trim();
+        if run_id.is_empty() {
+            return Err(CoreError::InvalidPath("runId is required".into()));
+        }
+        let destination_origin = normalize_allowed_origin(&req.url)
+            .ok_or_else(|| CoreError::InvalidPath("Approval URL must be http(s)".into()))?;
+        let sanitized_url = provenance_url(&req.url);
+        let action = sanitize_action_label(&req.action);
+        let target_id = req
+            .target_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let ttl = req
+            .ttl_ms
+            .unwrap_or(DEFAULT_APPROVAL_TTL_MS)
+            .clamp(MIN_APPROVAL_TTL_MS, MAX_APPROVAL_TTL_MS);
+        let now = now_epoch_ms();
+        let approval = {
+            let mut runs_map = self.runs.lock().unwrap();
+            let mut approvals_map = self.approvals.lock().unwrap();
+            Self::reconcile_expiry_locked(&mut runs_map, &mut approvals_map, now);
+            let rec = runs_map
+                .get(run_id)
+                .ok_or_else(|| CoreError::NotFound(format!("Browser automation run not found: {run_id}")))?;
+            if rec.is_terminal() {
+                return Err(CoreError::InvalidPath(
+                    "Cannot create approval for an inactive run".into(),
+                ));
+            }
+            if let Some(ref tid) = target_id {
+                if !rec.control.has_owned_target(tid) {
+                    return Err(CoreError::NotFound(
+                        "Approval target is not owned by this run".into(),
+                    ));
+                }
+            }
+            static NEXT_APPROVAL_SEQ: AtomicU64 = AtomicU64::new(1);
+            let seq = NEXT_APPROVAL_SEQ.fetch_add(1, Ordering::Relaxed);
+            let ap = AgentApprovalRequest {
+                request_id: format!("apr-{now}-{seq}"),
+                run_id: rec.run_id.clone(),
+                agent_slug: rec.agent_slug.clone(),
+                room: rec.room.clone(),
+                target_id,
+                action,
+                destination_origin,
+                sanitized_url,
+                status: AgentApprovalStatus::Pending,
+                created_at_ms: now,
+                expires_at_ms: now.saturating_add(ttl),
+            };
+            approvals_map.insert(ap.request_id.clone(), ap.clone());
+            ap
+        };
+        self.publish_automation_event();
+        Ok(approval)
+    }
+
+    pub fn decide_approval(
+        &self,
+        request_id: &str,
+        req: DecideAgentApprovalRequest,
+    ) -> CoreResult<AgentApprovalRequest> {
+        let now = now_epoch_ms();
+        let updated = {
+            let mut runs_map = self.runs.lock().unwrap();
+            let mut approvals_map = self.approvals.lock().unwrap();
+            Self::reconcile_expiry_locked(&mut runs_map, &mut approvals_map, now);
+            let ap = approvals_map
+                .get_mut(request_id)
+                .ok_or_else(|| CoreError::NotFound(format!("Approval request not found: {request_id}")))?;
+            if ap.status != AgentApprovalStatus::Pending {
+                return Err(CoreError::InvalidPath(format!(
+                    "Approval request is no longer pending ({:?})",
+                    ap.status
+                )));
+            }
+            let rec = runs_map
+                .get_mut(&ap.run_id)
+                .ok_or_else(|| CoreError::NotFound("Originating run no longer exists".into()))?;
+            if rec.is_terminal() {
+                ap.status = AgentApprovalStatus::Expired;
+                return Err(CoreError::InvalidPath("Originating run is no longer active".into()));
+            }
+            if req.approve {
+                ap.status = AgentApprovalStatus::Approved;
+                if !rec.allowed_origins.is_empty()
+                    && !rec.allowed_origins.contains(&ap.destination_origin)
+                {
+                    rec.allowed_origins.push(ap.destination_origin.clone());
+                    rec.allowed_origins.sort();
+                    rec.control.add_allowed_origin(ap.destination_origin.clone());
+                }
+                rec.updated_at_ms = now;
+            } else {
+                ap.status = AgentApprovalStatus::Denied;
+            }
+            ap.clone()
+        };
+        self.publish_automation_event();
+        Ok(updated)
     }
 
     pub async fn update_settings(
@@ -518,7 +1168,11 @@ impl BrowserAutomationService {
         Ok((transport, hidden))
     }
 
-    async fn get_or_create_session(&self, run_id: &str) -> CoreResult<Arc<AutomationSession>> {
+    async fn get_or_create_session(
+        &self,
+        run_id: &str,
+        control: Arc<BridgeControlState>,
+    ) -> CoreResult<Arc<AutomationSession>> {
         if let Some(existing) = self.sessions.lock().await.get(run_id).cloned() {
             return Ok(existing);
         }
@@ -532,7 +1186,8 @@ impl BrowserAutomationService {
         let env_vars = self.manager.child_environment(&settings);
         let (transport, hidden_origin) = self.resolve_transport().await?;
         let created = Arc::new(
-            AutomationSession::start(&executable, env_vars, transport, hidden_origin).await?,
+            AutomationSession::start(&executable, env_vars, transport, hidden_origin, control)
+                .await?,
         );
 
         let mut map = self.sessions.lock().await;
@@ -558,21 +1213,6 @@ impl BrowserAutomationService {
         if run_id.is_empty() || name.is_empty() {
             return Err(CoreError::InvalidPath("runId and name are required".into()));
         }
-        let ctx = {
-            let ctx = self
-                .contexts
-                .lock()
-                .unwrap()
-                .get(&run_id)
-                .cloned()
-                .ok_or_else(|| CoreError::InvalidPath("Browser automation run is not active".into()))?;
-            if now_epoch_ms() >= ctx.expires_at_ms {
-                self.contexts.lock().unwrap().remove(&run_id);
-                self.close_session(&run_id).await;
-                return Err(CoreError::InvalidPath("Browser automation run has expired".into()));
-            }
-            ctx
-        };
         if !self.manager.read_settings().enabled {
             return Err(CoreError::InvalidPath("Browser automation is disabled".into()));
         }
@@ -581,10 +1221,136 @@ impl BrowserAutomationService {
             return Err(CoreError::InvalidPath(format!("Unknown browser tool: {name}")));
         }
 
-        if is_native_import_tool(&name) {
-            return self.call_native_import(&ctx, &name, &req.arguments).await;
+        let (initial_gen, gate, mut cancel_rx, control) = {
+            let now = now_epoch_ms();
+            let mut runs_map = self.runs.lock().unwrap();
+            let mut approvals_map = self.approvals.lock().unwrap();
+            Self::reconcile_expiry_locked(&mut runs_map, &mut approvals_map, now);
+            let rec = runs_map
+                .get(&run_id)
+                .ok_or_else(|| CoreError::InvalidPath("Browser automation run is not active".into()))?;
+            if rec.state == AgentRunState::Paused {
+                return Err(CoreError::InvalidPath(
+                    "Browser automation run is paused — human has control".into(),
+                ));
+            }
+            if rec.is_terminal() {
+                if rec.reason.as_deref() == Some("expired") {
+                    return Err(CoreError::InvalidPath("Browser automation run has expired".into()));
+                }
+                return Err(CoreError::InvalidPath(format!(
+                    "Browser automation run is not active ({:?})",
+                    rec.state
+                )));
+            }
+            if let Some(expected_gen) = req.grant_generation {
+                if expected_gen != rec.grant_generation {
+                    return Err(CoreError::InvalidPath(
+                        "Stale browser automation grant rejected".into(),
+                    ));
+                }
+            }
+            (
+                rec.grant_generation,
+                Arc::clone(&rec.gate),
+                rec.cancel_tx.subscribe(),
+                Arc::clone(&rec.control),
+            )
+        };
+
+        // Serialize per-run tool calls; queued calls abort cleanly on pause/stop/release.
+        let _guard = tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => {
+                if let Some(rec) = self.runs.lock().unwrap().get_mut(&run_id) {
+                    rec.canceled_queued_count = rec.canceled_queued_count.saturating_add(1);
+                    rec.updated_at_ms = now_epoch_ms();
+                }
+                self.publish_automation_event();
+                return Err(CoreError::InvalidPath("Browser automation action canceled by user control".into()));
+            }
+            g = gate.lock() => g,
+        };
+
+        let ctx = {
+            let now = now_epoch_ms();
+            let mut runs_map = self.runs.lock().unwrap();
+            let mut approvals_map = self.approvals.lock().unwrap();
+            Self::reconcile_expiry_locked(&mut runs_map, &mut approvals_map, now);
+            let Some(rec) = runs_map.get_mut(&run_id) else {
+                return Err(CoreError::InvalidPath("Browser automation run is not active".into()));
+            };
+            if rec.state != AgentRunState::Active
+                || rec.grant_generation != initial_gen
+                || !self.manager.read_settings().enabled
+            {
+                rec.canceled_queued_count = rec.canceled_queued_count.saturating_add(1);
+                rec.updated_at_ms = now;
+                drop(runs_map);
+                drop(approvals_map);
+                self.publish_automation_event();
+                return Err(CoreError::InvalidPath("Browser automation action canceled by user control".into()));
+            }
+
+            // Pre-dispatch origin scope verification for open/navigate.
+            if (name == "browser_tabs"
+                && req.arguments.get("action").and_then(Value::as_str) == Some("open"))
+                || (name == "browser_navigate"
+                    && req.arguments.get("action").and_then(Value::as_str) == Some("goto"))
+            {
+                if let Some(url) = req.arguments.get("url").and_then(Value::as_str) {
+                    let trimmed = url.trim();
+                    if !trimmed.is_empty() && trimmed != "about:blank" {
+                        let hidden = self.override_hidden_origin.lock().unwrap().clone().or_else(|| self.chromium.default_ui_origin());
+                        let norm_dest = normalize_allowed_origin(trimmed);
+                        let norm_hidden = hidden.as_deref().and_then(normalize_allowed_origin);
+                        if norm_hidden.is_some() && norm_dest == norm_hidden {
+                            return Err(CoreError::PathTraversal(
+                                "Browser automation cannot access Cabinet's protected surface".into(),
+                            ));
+                        }
+                        if !is_origin_permitted(&rec.allowed_origins, trimmed) {
+                            return Err(CoreError::PathTraversal(
+                                "Destination origin is outside this run's authorized scope".into(),
+                            ));
+                        }
+                    }
+                }
+            }
+
+            let action_label = sanitize_action_label(&name);
+            rec.in_flight_action = Some(action_label);
+            rec.dispatched_count = rec.dispatched_count.saturating_add(1);
+            rec.updated_at_ms = now;
+            rec.to_legacy_context()
+        };
+        self.publish_automation_event();
+
+        let result = if is_native_import_tool(&name) {
+            self.call_native_import(&ctx, &name, &req.arguments, Arc::clone(&control))
+                .await
+        } else {
+            self.call_aloha(&run_id, &name, &req.arguments, Arc::clone(&control))
+                .await
+        };
+
+        {
+            let mut runs_map = self.runs.lock().unwrap();
+            if let Some(rec) = runs_map.get_mut(&run_id) {
+                rec.in_flight_action = None;
+                rec.last_action = Some(sanitize_action_label(&name));
+                rec.updated_at_ms = now_epoch_ms();
+                if let Err(ref err) = result {
+                    rec.last_error = Some(err.to_string().chars().take(180).collect());
+                } else if result.as_ref().ok().and_then(|r| r.is_error) == Some(true) {
+                    rec.last_error = Some("Tool returned an error".into());
+                } else {
+                    rec.last_error = None;
+                }
+            }
         }
-        self.call_aloha(&run_id, &name, &req.arguments).await
+        self.publish_automation_event();
+        result
     }
 
     async fn call_aloha(
@@ -592,9 +1358,10 @@ impl BrowserAutomationService {
         run_id: &str,
         name: &str,
         args: &Value,
+        control: Arc<BridgeControlState>,
     ) -> CoreResult<BrowserToolResult> {
         let mapped = map_aloha_tool_call(name, args)?;
-        let session = self.get_or_create_session(run_id).await?;
+        let session = self.get_or_create_session(run_id, control).await?;
         session.touch();
 
         if let Some(ref tid) = mapped.select_tab_id {
@@ -636,9 +1403,10 @@ impl BrowserAutomationService {
         ctx: &BrowserRunContext,
         name: &str,
         args: &Value,
+        control: Arc<BridgeControlState>,
     ) -> CoreResult<BrowserToolResult> {
         match name {
-            "browser_save_page" => self.save_page(ctx, args).await,
+            "browser_save_page" => self.save_page(ctx, args, control).await,
             "browser_download" => self.download_public_file(ctx, args, false).await,
             "browser_import_pdf" => self.download_public_file(ctx, args, true).await,
             _ => Err(CoreError::InvalidPath(format!(
@@ -651,6 +1419,7 @@ impl BrowserAutomationService {
         &self,
         ctx: &BrowserRunContext,
         args: &Value,
+        control: Arc<BridgeControlState>,
     ) -> CoreResult<BrowserToolResult> {
         let tab_id = args
             .get("tabId")
@@ -666,7 +1435,7 @@ impl BrowserAutomationService {
         let requested_title = args.get("title").and_then(Value::as_str);
 
         let read_res = self
-            .call_aloha(&ctx.run_id, "browser_read", &json!({ "tabId": tab_id }))
+            .call_aloha(&ctx.run_id, "browser_read", &json!({ "tabId": tab_id }), control)
             .await?;
         if read_res.is_error == Some(true) {
             return Ok(read_res);
@@ -825,13 +1594,25 @@ impl BrowserAutomationService {
 
     fn ensure_run_active(&self, run_id: &str) -> CoreResult<()> {
         let now = now_epoch_ms();
-        let mut map = self.contexts.lock().unwrap();
-        let Some(ctx) = map.get(run_id) else {
+        let mut runs_map = self.runs.lock().unwrap();
+        let mut approvals_map = self.approvals.lock().unwrap();
+        Self::reconcile_expiry_locked(&mut runs_map, &mut approvals_map, now);
+        let Some(rec) = runs_map.get(run_id) else {
             return Err(CoreError::InvalidPath("Browser automation run is not active".into()));
         };
-        if now >= ctx.expires_at_ms {
-            map.remove(run_id);
-            return Err(CoreError::InvalidPath("Browser automation run has expired".into()));
+        if rec.state == AgentRunState::Paused {
+            return Err(CoreError::InvalidPath(
+                "Browser automation run is paused — human has control".into(),
+            ));
+        }
+        if rec.is_terminal() {
+            if rec.reason.as_deref() == Some("expired") {
+                return Err(CoreError::InvalidPath("Browser automation run has expired".into()));
+            }
+            return Err(CoreError::InvalidPath(format!(
+                "Browser automation run is not active ({:?})",
+                rec.state
+            )));
         }
         Ok(())
     }
@@ -1288,6 +2069,7 @@ rl.on("line", async (line) => {
             run_id: "run-1".into(),
             agent_slug: Some("researcher".into()),
             cabinet_path: Some("research".into()),
+            allowed_origins: Vec::new(),
         })
         .unwrap();
 
@@ -1297,6 +2079,7 @@ rl.on("line", async (line) => {
                 run_id: "run-1".into(),
                 name: "browser_tabs".into(),
                 arguments: json!({ "action": "list" }),
+                grant_generation: None,
             })
             .await
             .unwrap();
@@ -1310,6 +2093,7 @@ rl.on("line", async (line) => {
                 run_id: "run-1".into(),
                 name: "browser_tabs".into(),
                 arguments: json!({ "action": "close", "tabId": "user-1" }),
+                grant_generation: None,
             })
             .await
             .unwrap();
@@ -1321,6 +2105,7 @@ rl.on("line", async (line) => {
                 run_id: "run-1".into(),
                 name: "browser_tabs".into(),
                 arguments: json!({ "action": "open", "url": "https://example.org" }),
+                grant_generation: None,
             })
             .await
             .unwrap();
@@ -1331,6 +2116,7 @@ rl.on("line", async (line) => {
                 run_id: "run-1".into(),
                 name: "browser_tabs".into(),
                 arguments: json!({ "action": "list" }),
+                grant_generation: None,
             })
             .await
             .unwrap();
@@ -1344,6 +2130,7 @@ rl.on("line", async (line) => {
             run_id: "run-2".into(),
             agent_slug: Some("other".into()),
             cabinet_path: Some("research".into()),
+            allowed_origins: Vec::new(),
         })
         .unwrap();
         let run2_list = svc
@@ -1351,6 +2138,7 @@ rl.on("line", async (line) => {
                 run_id: "run-2".into(),
                 name: "browser_tabs".into(),
                 arguments: json!({ "action": "list" }),
+                grant_generation: None,
             })
             .await
             .unwrap();
@@ -1360,6 +2148,7 @@ rl.on("line", async (line) => {
                 run_id: "run-2".into(),
                 name: "browser_tabs".into(),
                 arguments: json!({ "action": "close", "tabId": "owned-1" }),
+                grant_generation: None,
             })
             .await
             .unwrap();
@@ -1372,6 +2161,7 @@ rl.on("line", async (line) => {
                 run_id: "run-1".into(),
                 name: "browser_save_page".into(),
                 arguments: json!({ "tabId": "owned-1", "destinationDir": "clips" }),
+                grant_generation: None,
             })
             .await
             .unwrap();
@@ -1388,6 +2178,7 @@ rl.on("line", async (line) => {
                 run_id: "run-1".into(),
                 name: "browser_tabs".into(),
                 arguments: json!({ "action": "close", "tabId": "owned-1" }),
+                grant_generation: None,
             })
             .await
             .unwrap();
@@ -1404,6 +2195,7 @@ rl.on("line", async (line) => {
                     run_id: "run-1".into(),
                     name: "browser_download".into(),
                     arguments: json!({ "url": bad_url, "destinationDir": "clips" }),
+                    grant_generation: None,
                 })
                 .await;
             assert!(res.is_err(), "expected SSRF rejection for {bad_url}");
@@ -1418,6 +2210,7 @@ rl.on("line", async (line) => {
                     "url": "https://example.com/report.pdf",
                     "destinationDir": "../outside"
                 }),
+                grant_generation: None,
             })
             .await;
         assert!(bad_dest.is_err());
@@ -1430,32 +2223,37 @@ rl.on("line", async (line) => {
                 run_id: "run-1".into(),
                 name: "browser_tabs".into(),
                 arguments: json!({ "action": "list" }),
+                grant_generation: None,
             })
             .await;
         assert!(after_release.is_err(), "expected released run to be rejected");
 
-        // Expired run is rejected and evicted
-        svc.contexts.lock().unwrap().insert(
-            "run-expired".into(),
-            BrowserRunContext {
-                run_id: "run-expired".into(),
-                agent_slug: "researcher".into(),
-                cabinet_path: Some("research".into()),
-                expires_at_ms: now_epoch_ms().saturating_sub(1),
-            },
-        );
+        // Expired run is rejected and marked Failed (reason = "expired")
+        svc.register_run(BrowserRunContextRequest {
+            run_id: "run-expired".into(),
+            agent_slug: Some("researcher".into()),
+            cabinet_path: Some("research".into()),
+            allowed_origins: Vec::new(),
+        })
+        .unwrap();
+        svc.runs.lock().unwrap().get_mut("run-expired").unwrap().expires_at_ms =
+            now_epoch_ms().saturating_sub(1);
         let expired_res = svc
             .call(BrowserAutomationCallRequest {
                 run_id: "run-expired".into(),
                 name: "browser_tabs".into(),
                 arguments: json!({ "action": "list" }),
+                grant_generation: None,
             })
             .await;
         assert!(
             expired_res.is_err_and(|e| e.to_string().contains("expired")),
             "expected expired run rejection"
         );
-        assert!(!svc.contexts.lock().unwrap().contains_key("run-expired"));
+        assert_eq!(
+            svc.runs.lock().unwrap().get("run-expired").unwrap().state,
+            AgentRunState::Failed
+        );
     }
 
     #[tokio::test]
@@ -1542,9 +2340,16 @@ rl.on("line", async (line) => {
             run_id: "pdf-run".into(),
             agent_slug: Some("researcher".into()),
             cabinet_path: Some("research".into()),
+            allowed_origins: Vec::new(),
         })
         .unwrap();
-        let active_ctx = svc.contexts.lock().unwrap().get("pdf-run").unwrap().clone();
+        let active_ctx = svc
+            .runs
+            .lock()
+            .unwrap()
+            .get("pdf-run")
+            .unwrap()
+            .to_legacy_context();
         let imported = svc
             .persist_fetched_download(
                 &active_ctx,
@@ -1596,5 +2401,221 @@ rl.on("line", async (line) => {
         }
 
         svc.release_run("pdf-run").await;
+    }
+
+    #[tokio::test]
+    async fn a1_takeover_stop_resume_queued_cancel_approvals_and_secret_hygiene() {
+        let tmp = tempdir().unwrap();
+        let data_dir = tmp.path().join("cabinet");
+        fs::create_dir_all(data_dir.join("research")).unwrap();
+
+        let mock_bin = tmp.path().join("mock-alohajet-a1.js");
+        write_mock_alohajet_mcp(&mock_bin);
+
+        let settings_path = data_dir.join(".devin/browser-automation.json");
+        let mgr = AlohaJetManager::with_paths(
+            "darwin".into(),
+            "arm64".into(),
+            tmp.path().join("alohajet"),
+            settings_path,
+            Some(mock_bin.clone()),
+            None,
+        );
+        mgr.update_settings(UpdateBrowserAutomationSettingsRequest {
+            enabled: Some(true),
+            max_observation_tokens: None,
+            compact_tools: None,
+        })
+        .await
+        .unwrap();
+
+        let search = SearchEngine::open_in_memory(data_dir.clone()).unwrap();
+        let tree = TreeCache::new(data_dir.clone());
+        let events = EventBus::new(32);
+        let chromium = ChromiumHostManager::from_env(&data_dir);
+        let transport: Arc<dyn BridgeCdpTransport> = Arc::new(ScriptedCdp::new(vec![]));
+        let svc = BrowserAutomationService::with_test_transport(
+            mgr,
+            chromium,
+            data_dir,
+            search,
+            tree,
+            events,
+            transport,
+            Some("http://127.0.0.1:3002".into()),
+            600_000,
+        );
+
+        // Register two scoped runs
+        svc.register_run(BrowserRunContextRequest {
+            run_id: "run-a".into(),
+            agent_slug: Some("researcher".into()),
+            cabinet_path: Some("research".into()),
+            allowed_origins: vec!["https://example.org".into()],
+        })
+        .unwrap();
+        svc.register_run(BrowserRunContextRequest {
+            run_id: "run-b".into(),
+            agent_slug: Some("summarizer".into()),
+            cabinet_path: Some("notes".into()),
+            allowed_origins: vec!["https://docs.example.net".into()],
+        })
+        .unwrap();
+
+        // Unauthorized navigation on run-a is blocked before dispatch
+        let unauth_nav = svc
+            .call(BrowserAutomationCallRequest {
+                run_id: "run-a".into(),
+                name: "browser_tabs".into(),
+                arguments: json!({ "action": "open", "url": "https://other.example.com/" }),
+                grant_generation: Some(1),
+            })
+            .await;
+        assert!(unauth_nav.is_err());
+
+        // Authorized open succeeds and attaches run-a control to target
+        let open_res = svc
+            .call(BrowserAutomationCallRequest {
+                run_id: "run-a".into(),
+                name: "browser_tabs".into(),
+                arguments: json!({ "action": "open", "url": "https://example.org/page" }),
+                grant_generation: Some(1),
+            })
+            .await
+            .unwrap();
+        assert!(extract_result_text(&open_res).contains("owned-1"));
+        let ctrl_map = svc.tab_control_map();
+        assert_eq!(ctrl_map["owned-1"].run_id, "run-a");
+        assert_eq!(ctrl_map["owned-1"].state, AgentRunState::Active);
+
+        // Secret hygiene: typed password must never appear in run summary or last_action
+        let _ = svc
+            .call(BrowserAutomationCallRequest {
+                run_id: "run-a".into(),
+                name: "browser_type".into(),
+                arguments: json!({ "tabId": "owned-1", "alohaId": "pw", "text": "ULTRA_SECRET_PW_123" }),
+                grant_generation: Some(1),
+            })
+            .await
+            .unwrap();
+        let snapshot_json = serde_json::to_string(&svc.list_runs_and_approvals()).unwrap();
+        assert!(!snapshot_json.contains("ULTRA_SECRET_PW_123"));
+
+        // Queued action cancels immediately on human takeover without dispatching
+        let gate_arc = Arc::clone(&svc.runs.lock().unwrap().get("run-a").unwrap().gate);
+        let held_gate = gate_arc.lock().await;
+        let svc_q = svc.clone();
+        let queued = tokio::spawn(async move {
+            svc_q
+                .call(BrowserAutomationCallRequest {
+                    run_id: "run-a".into(),
+                    name: "browser_tabs".into(),
+                    arguments: json!({ "action": "list" }),
+                    grant_generation: Some(1),
+                })
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let human = svc.record_human_input_on_target("owned-1", Some("click".into()));
+        assert_eq!(human.paused_runs.len(), 1);
+        assert_eq!(human.paused_runs[0].state, AgentRunState::Paused);
+        drop(held_gate);
+        let q_res = queued.await.unwrap();
+        assert!(q_res.is_err_and(|e| e.to_string().contains("canceled")));
+
+        // Stale grant generation rejected after explicit resume
+        let resumed = svc
+            .resume_run(
+                "run-a",
+                AgentResumeRequest {
+                    expected_target_id: Some("owned-1".into()),
+                    expected_origin: Some("https://example.org".into()),
+                    allowed_origins: None,
+                },
+            )
+            .unwrap();
+        assert!(resumed.grant_generation > 1);
+        let stale_err = svc
+            .call(BrowserAutomationCallRequest {
+                run_id: "run-a".into(),
+                name: "browser_tabs".into(),
+                arguments: json!({ "action": "list" }),
+                grant_generation: Some(1),
+            })
+            .await;
+        assert!(stale_err.is_err_and(|e| e.to_string().contains("Stale")));
+
+        // Two distinct pending approvals; approving run-a's does NOT grant run-b
+        let ap1 = svc
+            .create_approval_request(CreateAgentApprovalRequest {
+                run_id: "run-a".into(),
+                target_id: Some("owned-1".into()),
+                action: "browser_navigate".into(),
+                url: "https://approved.example.com/path?access_token=SECRET_TOK#frag".into(),
+                ttl_ms: Some(60_000),
+            })
+            .unwrap();
+        let ap2 = svc
+            .create_approval_request(CreateAgentApprovalRequest {
+                run_id: "run-b".into(),
+                target_id: None,
+                action: "browser_navigate".into(),
+                url: "https://other.example.com/".into(),
+                ttl_ms: Some(60_000),
+            })
+            .unwrap();
+        assert_ne!(ap1.request_id, ap2.request_id);
+        assert!(!ap1.sanitized_url.contains("SECRET_TOK"));
+        assert!(!ap1.sanitized_url.contains("#frag"));
+        let decided = svc
+            .decide_approval(&ap1.request_id, DecideAgentApprovalRequest { approve: true, reason: None })
+            .unwrap();
+        assert_eq!(decided.status, AgentApprovalStatus::Approved);
+        assert!(
+            svc.runs
+                .lock()
+                .unwrap()
+                .get("run-a")
+                .unwrap()
+                .allowed_origins
+                .contains(&"https://approved.example.com".to_string())
+        );
+        assert!(
+            !svc.runs
+                .lock()
+                .unwrap()
+                .get("run-b")
+                .unwrap()
+                .allowed_origins
+                .contains(&"https://approved.example.com".to_string())
+        );
+
+        // Closing target removes ownership and expires linked pending approval
+        let ap3 = svc
+            .create_approval_request(CreateAgentApprovalRequest {
+                run_id: "run-a".into(),
+                target_id: Some("owned-1".into()),
+                action: "browser_navigate".into(),
+                url: "https://third.example.com/".into(),
+                ttl_ms: Some(60_000),
+            })
+            .unwrap();
+        svc.notify_target_closed("owned-1");
+        assert!(svc.tab_control_map().is_empty());
+        assert_eq!(
+            svc.approvals.lock().unwrap().get(&ap3.request_id).unwrap().status,
+            AgentApprovalStatus::Expired
+        );
+
+        // Stop permanently revokes run-a and refuses resume; also expires run-b's approval on stop
+        let stopped = svc.stop_run("run-a", Some("user_stopped".into())).await.unwrap();
+        assert_eq!(stopped.run.state, AgentRunState::Revoked);
+        assert!(svc.resume_run("run-a", AgentResumeRequest::default()).is_err());
+
+        svc.stop_run("run-b", Some("user_stopped".into())).await.unwrap();
+        assert_eq!(
+            svc.approvals.lock().unwrap().get(&ap2.request_id).unwrap().status,
+            AgentApprovalStatus::Expired
+        );
     }
 }

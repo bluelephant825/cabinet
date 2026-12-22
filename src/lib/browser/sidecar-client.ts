@@ -1,6 +1,15 @@
 "use client";
 
-import type { BrowserAutomationSettings, BrowserAutomationStatus } from "./automation-types";
+import type {
+  AgentApprovalRequest,
+  AgentHumanInputResponse,
+  AgentResumeResponse,
+  AgentRunsResponse,
+  AgentTabControlInfo,
+  AgentTakeoverResponse,
+  BrowserAutomationSettings,
+  BrowserAutomationStatus,
+} from "./automation-types";
 import type {
   CreateSessionSnapshotInput,
   ResearchSessionSettings,
@@ -53,6 +62,7 @@ export type SidecarTab = {
   private?: boolean;
   incognito?: boolean;
   agentOwned?: boolean;
+  agentControl?: AgentTabControlInfo;
 };
 
 export type TabNavigationEntry = {
@@ -215,6 +225,44 @@ export const downloadBrowser = () => post<{ ok: boolean; status: SidecarStatusNa
 export const getBrowserAutomationStatus = () => api<BrowserAutomationStatus>("automation/status");
 export const updateBrowserAutomationSettings = (settings: Partial<BrowserAutomationSettings>) =>
   post<{ settings: BrowserAutomationSettings; status: BrowserAutomationStatus }>("automation/settings", settings);
+
+export const fetchAutomationRuns = () => api<AgentRunsResponse>("automation/runs");
+export const takeoverAutomationRun = (runId: string, reason?: string) =>
+  post<AgentTakeoverResponse>(
+    `automation/runs/${encodeURIComponent(runId)}/takeover`,
+    reason ? { reason } : {},
+  );
+export const stopAutomationRun = (runId: string, reason?: string) =>
+  post<AgentTakeoverResponse>(
+    `automation/runs/${encodeURIComponent(runId)}/stop`,
+    reason ? { reason } : {},
+  );
+export const resumeAutomationRun = (
+  runId: string,
+  payload?: {
+    expectedTargetId?: string;
+    expectedOrigin?: string;
+    allowedOrigins?: string[];
+  },
+) =>
+  post<AgentResumeResponse>(
+    `automation/runs/${encodeURIComponent(runId)}/resume`,
+    payload ?? {},
+  );
+export const notifyHumanInputOnTarget = (targetId: string, kind?: string) =>
+  post<AgentHumanInputResponse>(
+    `automation/targets/${encodeURIComponent(targetId)}/human-input`,
+    kind ? { kind } : {},
+  );
+export const decideAutomationApproval = (
+  requestId: string,
+  approve: boolean,
+  reason?: string,
+) =>
+  post<AgentApprovalRequest>(
+    `automation/approvals/${encodeURIComponent(requestId)}/decide`,
+    reason ? { approve, reason } : { approve },
+  );
 
 export const listTabs = async () => (await api<{ tabs: SidecarTab[] }>("tabs")).tabs;
 export const openTab = async (url: string, room?: string) =>
